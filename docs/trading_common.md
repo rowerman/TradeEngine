@@ -1,0 +1,40 @@
+# trading_common
+
+`trading_common` 是 `TradeEngine` 下各交易子模块共同依赖的 C++20 纯头文件库。
+
+## 职责
+
+- 统一价格、数量、订单、成交、账户、标的和序列号类型。
+- 统一买卖方向、订单类型、命令类型和拒单原因编码。
+- 提供无浮点误差的定点价格换算和按最小价位舍入。
+- 提供 A 股 10% 和 20% 涨跌停价格计算。
+- 提供订单、风控、成交、回执和 48 字节行情帧的公共事件契约。
+
+## 依赖关系
+
+- 被 `FeedHub`、`MatchEngine`、`OmsLedger` 和 `PretradeRisk` 引用。
+- 不依赖任何业务子模块或第三方运行库。
+
+## 使用方式
+
+在父工程的 `CMakeLists.txt` 中添加公共库：
+
+```cmake
+add_subdirectory(trading_common)
+target_link_libraries(your_target PRIVATE trading_common::trading_common)
+```
+
+代码中通过公共 include 前缀引用：
+
+```cpp
+#include <trading_common/events.h>
+#include <trading_common/fixed_point.h>
+#include <trading_common/types.h>
+```
+
+## 修改约束
+
+- 类型宽度、枚举值和价格缩放属于跨模块二进制契约，修改前必须评估所有子模块。
+- 价格计算必须保持整数运算；`FromFixedPrice` 仅用于展示和测试。
+- 事件结构统一由 `events.h` 定义，业务子模块不得重复定义。
+- 事件结构的大小、对齐和平凡可拷贝性质由 `static_assert` 锁定，字段布局变更必须同步全部子模块。
