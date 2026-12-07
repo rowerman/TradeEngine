@@ -4,12 +4,14 @@
 #include <concepts>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory_resource>
 #include <optional>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "matchcore/book/order_node.h"
 #include "matchcore/book/pmr_pool.h"
@@ -19,9 +21,11 @@
 namespace matchcore {
 
 template <typename Sink>
-concept MatchEventSink =
-    requires(Sink& sink, const trading::MatchEvent& event) {
+concept MatchOutputSink =
+    requires(Sink& sink, const trading::MatchEvent& event,
+             const trading::L2LevelDelta& delta) {
       { sink.OnMatchEvent(event) } -> std::same_as<void>;
+      { sink.OnL2Delta(delta) } -> std::same_as<void>;
     };
 
 namespace detail {
@@ -69,7 +73,7 @@ class OrderBook {
   OrderBook& operator=(OrderBook&&) = delete;
 
   // 处理一条新单或撤单命令，并通过 sink 按发生顺序发布事件。
-  template <MatchEventSink Sink>
+  template <MatchOutputSink Sink>
   bool Process(const trading::OrderCommand& command, Sink& sink) {
     if (command.symbol_id != symbol_id_) {
       return Reject(command, trading::RejectReason::kInvalidOrder, sink);
@@ -116,6 +120,19 @@ class OrderBook {
     return orders_.contains(order_id);
   }
 
+  // 按最佳价格优先导出 Top-N；不传 max_levels 时导出全部档位。
+  [[nodiscard]] std::vector<trading::L2LevelDelta> ExportL2Snapshot(
+      trading::Side side,
+      std::optional<size_type> max_levels = std::nullopt) const {
+    if (side == trading::Side::kBuy) {
+      return BuildL2Snapshot(bids_, side, max_levels);
+    }
+    if (side == trading::Side::kSell) {
+      return BuildL2Snapshot(asks_, side, max_levels);
+    }
+    return {};
+  }
+
  private:
   using LevelValue = std::pair<const trading::Price, PriceLevel>;
   using LevelAllocator = std::pmr::polymorphic_allocator<LevelValue>;
@@ -128,7 +145,7 @@ class OrderBook {
   using OrderIndex =
       std::pmr::unordered_map<trading::OrderId, OrderNode*>;
 
-  template <MatchEventSink Sink>
+  template <MatchOutputSink Sink>
   bool SubmitNewOrder(const trading::OrderCommand& command, Sink& sink) {
     if (!detail::IsValidNewOrderCommand(command, symbol_id_) ||
         orders_.contains(command.order_id)) {
@@ -157,7 +174,7 @@ class OrderBook {
         taker.leaves_qty > 0 &&
         command.order_type == trading::OrderType::kLimit;
     if (rests_on_book) {
-      AddRestingOrder(&taker, taker.price);
+      AddRestingOrder(&taker, taker.price, sink);
     } else if (taker.leaves_qty > 0) {
       sink.OnMatchEvent(detail::MakeCanceledEvent(
           command, taker.order_id, taker.account_id, taker.side,
@@ -170,7 +187,7 @@ class OrderBook {
     return true;
   }
 
-  template <MatchEventSink Sink>
+  template <MatchOutputSink Sink>
   bool CancelOrder(const trading::OrderCommand& command, Sink& sink) {
     if (!detail::IsValidCancelCommand(command, symbol_id_)) {
       return Reject(command, trading::RejectReason::kInvalidOrder, sink);
@@ -193,6 +210,7 @@ class OrderBook {
 
     PriceLevel* level = node->level;
     level->Remove(node);
+    EmitLevelDelta(side, *level, sink);
     if (level->Empty()) {
       if (side == trading::Side::kBuy) {
         bids_.erase(price);
@@ -221,25 +239,30 @@ class OrderBook {
     node.level = nullptr;
   }
 
-  void AddRestingOrder(OrderNode* node, trading::Price price) {
+  template <MatchOutputSink Sink>
+  void AddRestingOrder(OrderNode* node, trading::Price price, Sink& sink) {
     node->price = price;
+    PriceLevel* level = nullptr;
     if (node->side == trading::Side::kBuy) {
       auto [level_it, inserted] = bids_.try_emplace(price);
       if (inserted) {
         level_it->second.price = price;
       }
       level_it->second.PushBack(node);
+      level = &level_it->second;
     } else {
       auto [level_it, inserted] = asks_.try_emplace(price);
       if (inserted) {
         level_it->second.price = price;
       }
       level_it->second.PushBack(node);
+      level = &level_it->second;
     }
     orders_.emplace(node->order_id, node);
+    EmitLevelDelta(node->side, *level, sink);
   }
 
-  template <MatchEventSink Sink>
+  template <MatchOutputSink Sink>
   void Match(OrderNode& taker, const trading::OrderCommand& command,
              Sink& sink) {
     if (taker.side == trading::Side::kBuy) {
@@ -249,7 +272,7 @@ class OrderBook {
     }
   }
 
-  template <typename Levels, MatchEventSink Sink>
+  template <typename Levels, MatchOutputSink Sink>
   void MatchAgainst(Levels& levels, OrderNode& taker,
                     const trading::OrderCommand& command, Sink& sink) {
     while (taker.leaves_qty > 0 && !levels.empty()) {
@@ -283,12 +306,16 @@ class OrderBook {
       };
 
       if (maker->leaves_qty == 0) {
+        const trading::Side maker_side = maker->side;
         level.Remove(maker);
+        EmitLevelDelta(maker_side, level, sink);
         if (level.Empty()) {
           levels.erase(level_it);
         }
         orders_.erase(maker->order_id);
         order_pool_.Release(maker);
+      } else {
+        EmitLevelDelta(maker->side, level, sink);
       }
       sink.OnMatchEvent(trade);
     }
@@ -339,7 +366,42 @@ class OrderBook {
     return level_it == asks_.end() ? nullptr : &level_it->second;
   }
 
-  template <MatchEventSink Sink>
+  template <typename Levels>
+  [[nodiscard]] std::vector<trading::L2LevelDelta> BuildL2Snapshot(
+      const Levels& levels, trading::Side side,
+      std::optional<size_type> max_levels) const {
+    const size_type limit =
+        max_levels.value_or(std::numeric_limits<size_type>::max());
+    std::vector<trading::L2LevelDelta> snapshot;
+    snapshot.reserve(std::min(levels.size(), limit));
+    for (const auto& [price, level] : levels) {
+      if (snapshot.size() == limit) {
+        break;
+      }
+      snapshot.push_back({
+          .symbol_id = symbol_id_,
+          .side = side,
+          .price = price,
+          .new_total_qty = level.total_qty,
+          .new_order_count = level.order_count,
+      });
+    }
+    return snapshot;
+  }
+
+  template <MatchOutputSink Sink>
+  void EmitLevelDelta(trading::Side side, const PriceLevel& level,
+                      Sink& sink) const {
+    sink.OnL2Delta({
+        .symbol_id = symbol_id_,
+        .side = side,
+        .price = level.price,
+        .new_total_qty = level.total_qty,
+        .new_order_count = level.order_count,
+    });
+  }
+
+  template <MatchOutputSink Sink>
   bool Reject(const trading::OrderCommand& command,
               trading::RejectReason reason, Sink& sink) {
     sink.OnMatchEvent(detail::MakeRejectedEvent(command, reason));

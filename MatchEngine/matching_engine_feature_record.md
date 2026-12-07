@@ -52,7 +52,7 @@
 - **文件位置**：`include/matchcore/book/order_book.h`、`src/book/order_book.cc`
 - **测试验收**：覆盖跨多档吃单、FOK 失败零改动、IOC 余量撤单、重复 `order_id` 拒绝等 15+ 用例。
 
-### [ ] F2.3 L2 档位增量（`L2LevelDelta`）与盘口快照导出
+### [x] F2.3 L2 档位增量（`L2LevelDelta`）与盘口快照导出
 
 - **目标**：在每次挂单、撤单、成交改变价位总量时精确产出 `L2LevelDelta`（档位清空时 `new_total_qty = 0`），并支持导出全量 Top-N / 全档位初始快照供 `FeedHub` 启动对齐。
 - **文件位置**：`src/book/order_book.cc`

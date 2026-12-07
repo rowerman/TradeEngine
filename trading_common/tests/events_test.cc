@@ -78,6 +78,22 @@ TEST(EventsTest, SupportsAllMatchEventAlternatives) {
   EXPECT_TRUE(std::holds_alternative<trading::OrderRejectedEvent>(event));
 }
 
+TEST(EventsTest, EncodesL2LevelDeltaWithin32Bytes) {
+  trading::L2LevelDelta delta{};
+  delta.symbol_id = 7;
+  delta.side = trading::Side::kSell;
+  delta.price = trading::ToFixedPrice(12.34);
+  delta.new_total_qty = 300;
+  delta.new_order_count = 3;
+
+  EXPECT_EQ(sizeof(delta), 32U);
+  EXPECT_EQ(delta.symbol_id, 7U);
+  EXPECT_EQ(delta.side, trading::Side::kSell);
+  EXPECT_EQ(delta.price, 123'400);
+  EXPECT_EQ(delta.new_total_qty, 300);
+  EXPECT_EQ(delta.new_order_count, 3U);
+}
+
 TEST(EventsTest, CarriesOrderIdentityThroughRiskDecision) {
   trading::RiskDecision decision{};
   decision.req_id = 99;
@@ -100,6 +116,7 @@ static_assert(std::is_trivially_copyable_v<trading::TradeEvent>);
 static_assert(std::is_trivially_copyable_v<trading::OrderAckEvent>);
 static_assert(std::is_trivially_copyable_v<trading::OrderCanceledEvent>);
 static_assert(std::is_trivially_copyable_v<trading::OrderRejectedEvent>);
+static_assert(std::is_trivially_copyable_v<trading::L2LevelDelta>);
 static_assert(std::is_trivially_copyable_v<trading::MarketFeedFrame>);
 static_assert(std::is_trivially_copyable_v<trading::MatchEvent>);
 

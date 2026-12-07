@@ -137,6 +137,17 @@ struct alignas(8) OrderRejectedEvent {
   std::uint64_t timestamp_ns{0};  // 拒绝时间，单位纳秒
 };
 
+// L2 单档聚合变化；数量归零表示删除该价位。
+struct alignas(8) L2LevelDelta {
+  SymbolId symbol_id{0};             // 交易标的
+  Side side{Side::kBuy};             // 买卖方向
+  std::array<std::uint8_t, 3> reserved{};  // 对齐保留，必须置零
+  Price price{0};                    // 档位价格
+  Qty new_total_qty{0};              // 变化后的档位总量
+  std::uint32_t new_order_count{0};  // 变化后的订单数量
+  std::array<std::uint8_t, 4> reserved_tail{};  // 尾部保留，必须置零
+};
+
 // 订单处理链路统一事件容器，便于回传通道传递不同结果类型。
 using MatchEvent =
     std::variant<OrderAckEvent, TradeEvent, OrderCanceledEvent,
@@ -186,6 +197,14 @@ static_assert(alignof(OrderCanceledEvent) == 8);
 static_assert(std::is_trivially_copyable_v<OrderRejectedEvent>);
 static_assert(sizeof(OrderRejectedEvent) == 56);
 static_assert(alignof(OrderRejectedEvent) == 8);
+
+static_assert(std::is_standard_layout_v<L2LevelDelta>);
+static_assert(std::is_trivially_copyable_v<L2LevelDelta>);
+static_assert(sizeof(L2LevelDelta) == 32);
+static_assert(alignof(L2LevelDelta) == 8);
+static_assert(offsetof(L2LevelDelta, price) == 8);
+static_assert(offsetof(L2LevelDelta, new_total_qty) == 16);
+static_assert(offsetof(L2LevelDelta, new_order_count) == 24);
 
 static_assert(std::is_standard_layout_v<MarketFeedFrame>);
 static_assert(std::is_trivially_copyable_v<MarketFeedFrame>);

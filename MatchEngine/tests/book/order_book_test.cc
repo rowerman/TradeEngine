@@ -1,4 +1,8 @@
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <random>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -11,9 +15,24 @@ namespace {
 
 struct EventCollector {
   std::vector<trading::MatchEvent> events;
+  std::vector<trading::L2LevelDelta> deltas;
 
   void OnMatchEvent(const trading::MatchEvent& event) {
     events.push_back(event);
+  }
+
+  void OnL2Delta(const trading::L2LevelDelta& delta) {
+    deltas.push_back(delta);
+  }
+};
+
+struct DeltaCollector {
+  std::vector<trading::L2LevelDelta> deltas;
+
+  void OnMatchEvent(const trading::MatchEvent&) {}
+
+  void OnL2Delta(const trading::L2LevelDelta& delta) {
+    deltas.push_back(delta);
   }
 };
 
@@ -585,6 +604,174 @@ TEST(OrderBookTest, CancelRemovesBestPriceLevel) {
   EXPECT_EQ(book.BestAsk(), std::nullopt);
   EXPECT_EQ(book.LevelQuantity(trading::Side::kSell, 100), 0);
   EXPECT_FALSE(book.ContainsOrder(1));
+}
+
+TEST(OrderBookTest, EmitsL2DeltaWhenRestingOrderIsAddedAndCanceled) {
+  matchcore::OrderBook<64> book{1};
+  EventCollector events;
+
+  EXPECT_TRUE(book.Process(
+      MakeNewOrder(1, trading::Side::kBuy, trading::OrderType::kLimit, 100, 10),
+      events));
+
+  ASSERT_EQ(events.deltas.size(), 1U);
+  EXPECT_EQ(events.deltas.front().symbol_id, 1U);
+  EXPECT_EQ(events.deltas.front().side, trading::Side::kBuy);
+  EXPECT_EQ(events.deltas.front().price, 100);
+  EXPECT_EQ(events.deltas.front().new_total_qty, 10);
+  EXPECT_EQ(events.deltas.front().new_order_count, 1U);
+
+  events.deltas.clear();
+  EXPECT_TRUE(book.Process(MakeCancel(1), events));
+  ASSERT_EQ(events.deltas.size(), 1U);
+  EXPECT_EQ(events.deltas.front().new_total_qty, 0);
+  EXPECT_EQ(events.deltas.front().new_order_count, 0U);
+}
+
+TEST(OrderBookTest, EmitsL2DeltasForPartialFillAndLevelClear) {
+  matchcore::OrderBook<64> book{1};
+  EventCollector events;
+  EXPECT_TRUE(book.Process(
+      MakeNewOrder(10, trading::Side::kSell, trading::OrderType::kLimit, 100,
+                   100),
+      events));
+
+  events.deltas.clear();
+  EXPECT_TRUE(book.Process(
+      MakeNewOrder(20, trading::Side::kBuy, trading::OrderType::kLimit, 100, 40),
+      events));
+  ASSERT_EQ(events.deltas.size(), 1U);
+  EXPECT_EQ(events.deltas.front().side, trading::Side::kSell);
+  EXPECT_EQ(events.deltas.front().new_total_qty, 60);
+  EXPECT_EQ(events.deltas.front().new_order_count, 1U);
+
+  events.deltas.clear();
+  EXPECT_TRUE(book.Process(
+      MakeNewOrder(21, trading::Side::kBuy, trading::OrderType::kLimit, 100, 60),
+      events));
+  ASSERT_EQ(events.deltas.size(), 1U);
+  EXPECT_EQ(events.deltas.front().new_total_qty, 0);
+  EXPECT_EQ(events.deltas.front().new_order_count, 0U);
+}
+
+TEST(OrderBookTest, ExportsTopNAndFullL2Snapshots) {
+  matchcore::OrderBook<64> book{1};
+  EventCollector events;
+  EXPECT_TRUE(book.Process(
+      MakeNewOrder(1, trading::Side::kBuy, trading::OrderType::kLimit, 100, 10),
+      events));
+  EXPECT_TRUE(book.Process(
+      MakeNewOrder(2, trading::Side::kBuy, trading::OrderType::kLimit, 102, 20),
+      events));
+  EXPECT_TRUE(book.Process(
+      MakeNewOrder(3, trading::Side::kBuy, trading::OrderType::kLimit, 101, 30),
+      events));
+  EXPECT_TRUE(book.Process(
+      MakeNewOrder(4, trading::Side::kSell, trading::OrderType::kLimit, 105, 40),
+      events));
+  EXPECT_TRUE(book.Process(
+      MakeNewOrder(5, trading::Side::kSell, trading::OrderType::kLimit, 103, 50),
+      events));
+  EXPECT_TRUE(book.Process(
+      MakeNewOrder(6, trading::Side::kSell, trading::OrderType::kLimit, 104, 60),
+      events));
+
+  const auto bid_top_two = book.ExportL2Snapshot(trading::Side::kBuy, 2);
+  ASSERT_EQ(bid_top_two.size(), 2U);
+  EXPECT_EQ(bid_top_two[0].price, 102);
+  EXPECT_EQ(bid_top_two[0].new_total_qty, 20);
+  EXPECT_EQ(bid_top_two[1].price, 101);
+
+  const auto ask_top_two = book.ExportL2Snapshot(trading::Side::kSell, 2);
+  ASSERT_EQ(ask_top_two.size(), 2U);
+  EXPECT_EQ(ask_top_two[0].price, 103);
+  EXPECT_EQ(ask_top_two[1].price, 104);
+
+  const auto full_bids = book.ExportL2Snapshot(trading::Side::kBuy);
+  ASSERT_EQ(full_bids.size(), 3U);
+  EXPECT_EQ(full_bids[2].price, 100);
+}
+
+TEST(OrderBookTest, ReplaysDeltasForOneHundredThousandCommands) {
+  constexpr std::uint64_t kCommandCount = 100'000;
+  constexpr trading::SymbolId kSymbolId = 1;
+  auto book = std::make_unique<matchcore::OrderBook<8192>>(kSymbolId);
+  DeltaCollector deltas;
+  std::mt19937_64 random{0x4d41544348434f52ULL};
+  std::uniform_int_distribution<int> action_distribution(0, 99);
+  std::uniform_int_distribution<int> side_distribution(0, 1);
+  std::uniform_int_distribution<int> order_type_distribution(0, 99);
+  std::uniform_int_distribution<int> price_distribution(0, 200);
+  std::uniform_int_distribution<trading::Qty> qty_distribution(1, 100);
+  trading::OrderId next_order_id = 1;
+
+  for (std::uint64_t index = 0; index < kCommandCount; ++index) {
+    trading::OrderCommand command{};
+    command.req_id = 1'000'000 + index;
+    command.symbol_id = kSymbolId;
+    command.account_id = 1 + index % 32;
+    command.timestamp_ns = index + 1;
+
+    const int action = action_distribution(random);
+    if (action < 15 && next_order_id > 1) {
+      command.cmd_type = trading::CmdType::kCancelOrder;
+      command.order_id =
+          1 + random() % static_cast<std::uint64_t>(next_order_id - 1);
+    } else {
+      const int order_type_roll = order_type_distribution(random);
+      command.cmd_type = trading::CmdType::kNewOrder;
+      command.order_id = next_order_id++;
+      command.side = side_distribution(random) == 0
+                         ? trading::Side::kBuy
+                         : trading::Side::kSell;
+      if (order_type_roll < 85) {
+        command.order_type = trading::OrderType::kLimit;
+      } else if (order_type_roll < 92) {
+        command.order_type = trading::OrderType::kMarket;
+      } else if (order_type_roll < 97) {
+        command.order_type = trading::OrderType::kIOC;
+      } else {
+        command.order_type = trading::OrderType::kFOK;
+      }
+      command.qty = qty_distribution(random);
+      command.price =
+          command.order_type == trading::OrderType::kMarket
+              ? 0
+              : 9'000 + 10 * price_distribution(random);
+    }
+    static_cast<void>(book->Process(command, deltas));
+  }
+
+  using LevelKey = std::tuple<trading::Side, trading::Price>;
+  using LevelValue =
+      std::pair<trading::Qty, std::uint32_t>;
+  std::map<LevelKey, LevelValue> replayed;
+  for (const auto& delta : deltas.deltas) {
+    const LevelKey key{delta.side, delta.price};
+    if (delta.new_total_qty == 0 && delta.new_order_count == 0) {
+      replayed.erase(key);
+    } else {
+      replayed[key] = {delta.new_total_qty, delta.new_order_count};
+    }
+  }
+
+  const auto bids =
+      book->ExportL2Snapshot(trading::Side::kBuy);
+  const auto asks =
+      book->ExportL2Snapshot(trading::Side::kSell);
+  ASSERT_EQ(replayed.size(), bids.size() + asks.size());
+  for (const auto& level : bids) {
+    const auto level_it = replayed.find({level.side, level.price});
+    ASSERT_NE(level_it, replayed.end());
+    EXPECT_EQ(level_it->second.first, level.new_total_qty);
+    EXPECT_EQ(level_it->second.second, level.new_order_count);
+  }
+  for (const auto& level : asks) {
+    const auto level_it = replayed.find({level.side, level.price});
+    ASSERT_NE(level_it, replayed.end());
+    EXPECT_EQ(level_it->second.first, level.new_total_qty);
+    EXPECT_EQ(level_it->second.second, level.new_order_count);
+  }
 }
 
 }  // namespace
