@@ -46,7 +46,7 @@
 - **文件位置**：`include/matchcore/book/order_node.h`、`include/matchcore/book/price_level.h`
 - **测试验收**：单测覆盖头/中/尾节点摘除与 `total_qty`/`order_count` 精确更新。
 
-### [ ] F2.2 `OrderBook` 撮合核心与双边 `TradeEvent` 产出
+### [x] F2.2 `OrderBook` 撮合核心与双边 `TradeEvent` 产出
 
 - **目标**：基于 `trading::OrderCommand` 实现 Limit / Market / IOC / FOK / Cancel 全套撮合规则，成交时产出完整双边 `trading::TradeEvent`（含买卖双方 `order_id`/`account_id`/`leaves_qty`）。
 - **文件位置**：`include/matchcore/book/order_book.h`、`src/book/order_book.cc`

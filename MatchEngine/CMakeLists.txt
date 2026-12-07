@@ -32,20 +32,32 @@ if(NOT TARGET trading_common::trading_common)
   )
 endif()
 
-add_library(matchcore INTERFACE)
+add_library(
+  matchcore
+  STATIC
+    src/book/order_book.cc
+)
 add_library(matchcore::matchcore ALIAS matchcore)
 
-target_compile_features(matchcore INTERFACE cxx_std_20)
+target_compile_features(matchcore PUBLIC cxx_std_20)
 target_include_directories(
   matchcore
-  INTERFACE
+  PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
 target_link_libraries(
   matchcore
-  INTERFACE
+  PUBLIC
     trading_common::trading_common
+)
+target_compile_options(
+  matchcore
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
 )
 
 include(CTest)

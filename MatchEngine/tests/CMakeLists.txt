@@ -113,3 +113,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(price_level_test)
+
+add_executable(
+  order_book_test
+  book/order_book_test.cc
+)
+
+target_link_libraries(
+  order_book_test
+  PRIVATE
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  order_book_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(order_book_test)
