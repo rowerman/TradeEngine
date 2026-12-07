@@ -16,7 +16,7 @@
 
 ## Phase 1：并发队列与 PMR 内存基座
 
-### [ ] F1.1 防伪共享 SPSC 无锁环形队列（`SpscRingBuffer`）
+### [x] F1.1 防伪共享 SPSC 无锁环形队列（`SpscRingBuffer`）
 
 - **目标**：实现单生产者单消费者无锁队列，供 `Sequencer -> MatchingShard` 与 `MatchingShard -> Egress/Persist` 内部高速通道使用。
 - **文件位置**：`include/matchcore/common/spsc_queue.h`

@@ -11,7 +11,7 @@
 
 - `include/matchcore/`：对外头文件根目录。
 - `src/`：实现文件根目录，后续按 `common`、`book`、`engine`、`persist` 分层。
-- `tests/`：测试入口；当前仅包含 Phase 0 的契约冒烟测试。
+- `tests/`：测试入口；包含公共契约冒烟测试和按模块划分的单元测试。
 - `CMakeLists.txt`：工程目标及依赖定义。
 - `CMakePresets.json`：常规与 Sanitizer 构建预设。
 
