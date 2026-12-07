@@ -67,3 +67,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(mpsc_queue_test)
+
+add_executable(
+  pmr_pool_test
+  book/pmr_pool_test.cc
+)
+
+target_link_libraries(
+  pmr_pool_test
+  PRIVATE
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  pmr_pool_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(pmr_pool_test)

@@ -30,7 +30,7 @@
 - **必写函数**：`Push(const T&)`、`PopBatch(std::vector<T>& out, size_t max_batch)`。
 - **测试验收**：4 个生产者线程各写 250 万条指令，1 个消费者线程批量读取，总数与校验和一致，TSan 零告警。
 
-### [ ] F1.3 `std::pmr` 预分配对象池（`OrderPool`）
+### [x] F1.3 `std::pmr` 预分配对象池（`OrderPool`）
 
 - **目标**：消除撮合热路径动态堆分配，保证百万次下单撤单零 `malloc`/`free` 抖动。
 - **文件位置**：`include/matchcore/book/pmr_pool.h`
