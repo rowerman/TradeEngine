@@ -40,7 +40,7 @@
 
 ## Phase 2：限价订单簿与核心撮合逻辑
 
-### [ ] F2.1 侵入式价位链表 `PriceLevel` 与 `OrderNode`
+### [x] F2.1 侵入式价位链表 `PriceLevel` 与 `OrderNode`
 
 - **目标**：实现同价位内 FIFO 双向链表，支持 $O(1)$ 尾部挂单、头部吃单与任意节点撤单。
 - **文件位置**：`include/matchcore/book/order_node.h`、`include/matchcore/book/price_level.h`

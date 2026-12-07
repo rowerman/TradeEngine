@@ -90,3 +90,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(pmr_pool_test)
+
+add_executable(
+  price_level_test
+  book/price_level_test.cc
+)
+
+target_link_libraries(
+  price_level_test
+  PRIVATE
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  price_level_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(price_level_test)
