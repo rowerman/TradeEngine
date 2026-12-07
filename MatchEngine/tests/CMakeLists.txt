@@ -44,3 +44,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(spsc_queue_test)
+
+add_executable(
+  mpsc_queue_test
+  common/mpsc_queue_test.cc
+)
+
+target_link_libraries(
+  mpsc_queue_test
+  PRIVATE
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  mpsc_queue_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(mpsc_queue_test)

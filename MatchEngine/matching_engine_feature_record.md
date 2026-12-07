@@ -23,7 +23,7 @@
 - **核心数据结构**：`alignas(64) std::atomic<size_t> head_`、`tail_` + 本地索引缓存，C++20 `requires` 约束容量为 2 的幂。
 - **测试验收**：2 线程压测 1,000 万条消息零丢失，TSan 零告警。
 
-### [ ] F1.2 多生产者单消费者入口队列（`MpscQueue`）
+### [x] F1.2 多生产者单消费者入口队列（`MpscQueue`）
 
 - **目标**：承接上游 `OmsLedger` 多协程工作线程向唯一 `Sequencer` 线程并发投递已落盘冻结的 `OrderCommand`。
 - **文件位置**：`include/matchcore/common/mpsc_queue.h`
