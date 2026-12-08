@@ -11,6 +11,7 @@
 - 依赖 C++20 `std::pmr` 内存资源。
 - 后续由 `OrderBook` 或 `MatchingShard` 为订单对象提供存储。
 - 被测试目标通过 `matchcore::matchcore` 公共目标引用。
+- 撮合基准将它与标准堆分配策略对拍，量化订单节点分配开销。
 
 ## 使用约束
 

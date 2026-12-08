@@ -6,7 +6,7 @@ namespace matchcore {
 
 struct PriceLevel;
 
-// 价位内订单节点；对象由 OrderPool 管理，链表只保存非拥有指针。
+// 价位内订单节点；对象由节点分配策略管理，链表只保存非拥有指针。
 struct OrderNode {
   trading::OrderId order_id{0};
   trading::AccountId account_id{0};

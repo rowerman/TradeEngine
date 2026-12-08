@@ -61,8 +61,34 @@ target_compile_options(
     -Werror
 )
 
+option(
+  MATCHCORE_BUILD_BENCHMARKS
+  "Build MatchCore performance benchmarks"
+  OFF
+)
+
 include(CTest)
 if(BUILD_TESTING)
   find_package(GTest CONFIG REQUIRED)
   add_subdirectory(tests)
+endif()
+
+if(MATCHCORE_BUILD_BENCHMARKS)
+  add_executable(
+    match_bench
+    tests/bench/match_bench.cc
+  )
+  target_link_libraries(
+    match_bench
+    PRIVATE
+      matchcore::matchcore
+  )
+  target_compile_options(
+    match_bench
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
 endif()

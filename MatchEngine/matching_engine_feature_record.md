@@ -74,7 +74,7 @@
 - **文件位置**：`include/matchcore/engine/egress_router.h`、`src/engine/egress_router.cc`
 - **测试验收**：多标的并发跨档成交下，校验输出流的 `feed_seq_num` 严格从 1 开始连续递增，零跳号、零乱序。
 
-### [ ] F3.3 纯撮合百万级吞吐与延迟基准测试
+### [x] F3.3 纯撮合百万级吞吐与延迟基准测试
 
 - **目标**：使用 `std::chrono::steady_clock` 统计 100 万笔指令的吞吐与 P50/P99/P99.9 延迟。
 - **文件位置**：`tests/bench/match_bench.cc`

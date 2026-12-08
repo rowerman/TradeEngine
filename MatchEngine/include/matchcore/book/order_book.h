@@ -28,6 +28,16 @@ concept MatchOutputSink =
       { sink.OnL2Delta(delta) } -> std::same_as<void>;
     };
 
+template <typename Allocator>
+concept OrderNodeAllocatorPolicy =
+    std::default_initializable<Allocator> &&
+    requires(Allocator& allocator) {
+      { allocator.Acquire() } -> std::same_as<OrderNode*>;
+      {
+        allocator.Release(std::declval<OrderNode*>())
+      } noexcept -> std::same_as<void>;
+    };
+
 namespace detail {
 
 [[nodiscard]] bool IsValidNewOrderCommand(
@@ -50,9 +60,12 @@ namespace detail {
 
 }  // namespace detail
 
-// 单标的、单线程独占的限价订单簿。
-template <std::size_t OrderCapacity>
-  requires(OrderCapacity > 0)
+// 单标的、单线程独占的限价订单簿，订单节点分配策略可注入。
+template <
+    std::size_t OrderCapacity,
+    typename NodeAllocator = OrderPool<OrderNode, OrderCapacity>>
+  requires(OrderCapacity > 0 &&
+           OrderNodeAllocatorPolicy<NodeAllocator>)
 class OrderBook {
  public:
   using value_type = trading::OrderCommand;
@@ -179,16 +192,16 @@ class OrderBook {
       return Reject(command, trading::RejectReason::kInvalidOrder, sink);
     }
 
-    OrderNode* pooled_node = nullptr;
+    OrderNode* allocated_node = nullptr;
     if (command.order_type == trading::OrderType::kLimit) {
-      pooled_node = order_pool_.Acquire();
-      if (pooled_node == nullptr) {
+      allocated_node = node_allocator_.Acquire();
+      if (allocated_node == nullptr) {
         return Reject(command, trading::RejectReason::kSystemUnavailable, sink);
       }
     }
 
     OrderNode local_node;
-    OrderNode& taker = pooled_node != nullptr ? *pooled_node : local_node;
+    OrderNode& taker = allocated_node != nullptr ? *allocated_node : local_node;
     const trading::SeqNum order_seq_num =
         seq_num.has_value() ? *seq_num : next_sequence_++;
     InitializeTaker(taker, command, order_seq_num);
@@ -206,8 +219,8 @@ class OrderBook {
           taker.leaves_qty));
     }
 
-    if (pooled_node != nullptr && !rests_on_book) {
-      order_pool_.Release(pooled_node);
+    if (allocated_node != nullptr && !rests_on_book) {
+      node_allocator_.Release(allocated_node);
     }
     return true;
   }
@@ -245,7 +258,7 @@ class OrderBook {
     }
 
     orders_.erase(order_it);
-    order_pool_.Release(node);
+    node_allocator_.Release(node);
     sink.OnMatchEvent(canceled_event);
     return true;
   }
@@ -338,7 +351,7 @@ class OrderBook {
           levels.erase(level_it);
         }
         orders_.erase(maker->order_id);
-        order_pool_.Release(maker);
+        node_allocator_.Release(maker);
       } else {
         EmitLevelDelta(maker->side, level, sink);
       }
@@ -436,7 +449,7 @@ class OrderBook {
   trading::SymbolId symbol_id_;
   trading::TradeId next_trade_id_;
   trading::SeqNum next_sequence_{1};
-  OrderPool<OrderNode, OrderCapacity> order_pool_;
+  NodeAllocator node_allocator_;
   std::pmr::unsynchronized_pool_resource book_resource_;
   BidLevels bids_;
   AskLevels asks_;

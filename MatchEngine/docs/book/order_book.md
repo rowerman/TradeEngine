@@ -11,6 +11,7 @@
 ## 依赖关系
 
 - 依赖 `OrderNode`、`PriceLevel` 和 `OrderPool` 管理订单与价位内 FIFO。
+- 订单节点分配策略可注入，默认使用 `OrderPool`，性能基准可替换为标准堆分配。
 - 使用 `std::pmr` 有序价位表和活动订单索引。
 - 依赖 `trading_common/events.h` 的订单命令与公共事件契约。
 - 由 `MatchingShard` 独占调用，并使用其传入的全局定序号记录挂单。
@@ -27,7 +28,9 @@
 ## 修改注意事项
 
 - `OrderBook` 不是线程安全的，每个实例只能由一个撮合线程访问。
-- 活动订单只允许一个 `order_id`，节点由 `OrderPool` 释放。
+- 活动订单只允许一个 `order_id`，节点由注入的分配策略释放。
+- 自定义节点分配策略必须提供默认构造、`Acquire()` 和 `Release(OrderNode*)`。
+- 自定义策略的分配失败应返回空指针，`Release` 不得抛出异常。
 - 已定序命令应调用带 `seq_num` 的 `Process` 重载，避免订单节点使用局部序号。
 - 输出接收器必须同时实现 `OnMatchEvent` 和 `OnL2Delta`。
 - 后续修改 L2 增量逻辑时必须保持当前成交和订单状态更新顺序。
