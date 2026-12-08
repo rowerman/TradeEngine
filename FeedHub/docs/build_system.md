@@ -1,0 +1,44 @@
+# 构建系统
+
+## 基础要求
+
+- CMake 3.20 或更高版本
+- 支持 C++20 的编译器
+- Ninja
+- GoogleTest，由共享 vcpkg 环境提供
+- 同仓库 `../trading_common`
+- 同仓库 `../MatchEngine`
+
+登录 shell 会加载共享开发环境；非登录 shell 可先执行
+`source /home/devtools/env.sh`。
+
+## 常用命令
+
+```bash
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug
+```
+
+`CMakePresets.json` 还提供 `asan`、`ubsan` 和 `tsan` 预设。TSan 测试通过
+`setarch x86_64 -R` 关闭进程地址随机化，避免运行时的影子内存映射冲突。
+
+## 外部依赖开关
+
+以下选项默认关闭，默认构建不访问外部数据或客户端仓库：
+
+| 选项 | 作用 | 关联路径 |
+| :--- | :--- | :--- |
+| `FEEDHUB_WITH_DUCKDB` | 预留 DuckDB 日线读取接入 | `FEEDHUB_DUCKDB_INCLUDE_DIR`、`FEEDHUB_DUCKDB_LIBRARY` |
+| `FEEDHUB_WITH_KV_STORE` | 预留 KV-store 客户端接入 | `FEEDHUB_KV_STORE_SOURCE_DIR` |
+| `FEEDHUB_WITH_RAFT_PROXY` | 预留 RaftProxy 客户端接入 | `FEEDHUB_RAFT_PROXY_SOURCE_DIR` |
+
+当前 Phase 0 只保留并校验配置入口；具体客户端适配目标在
+Phase 3 和 Phase 4 中实现。
+
+## 测试范围
+
+`smoke_test` 验证工程元数据、C++20 标准、`std::ranges` 和 `std::span` 可用；
+`matchcore_feed_sink_test` 验证 MatchCore 行情入口的字段保持、顺序、反压和
+关闭行为。后续每次修改只运行受影响模块的单元测试及对应 Sanitizer 测试。
+

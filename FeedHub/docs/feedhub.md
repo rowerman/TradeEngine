@@ -1,0 +1,23 @@
+# FeedHub 根模块
+
+## 职责
+
+`feedhub::feedhub` 是当前工程的静态库目标，向后续协议、总线、盘口、聚合、
+存储和恢复模块提供统一的 C++20 标准、公共头文件路径及基础依赖。
+
+当前包含工程名称/版本常量，以及 MatchCore Egress 行情入口适配器。
+
+## 调用关系
+
+- 被 `tests/smoke_test.cc` 和 `tests/integration/` 下的测试直接链接。
+- 被后续所有 FeedHub 子模块链接。
+- 调用 `matchcore::matchcore`，间接使用 `trading_common`。
+- 不调用 DuckDB、KV-store 或 RaftProxy。
+
+## 修改注意
+
+- 保持 `feedhub::feedhub` 别名不变，新增业务源文件直接加入静态库目标。
+- 编译告警通过 `feedhub_build_options` 私有绑定到业务库，测试目标也直接
+  链接该选项目标。
+- 外部依赖默认关闭，任何可选依赖都必须通过独立目标隔离，不能污染核心目标。
+- 引入 MatchCore 时关闭其测试子目录，避免 FeedHub 构建重复运行上游测试。

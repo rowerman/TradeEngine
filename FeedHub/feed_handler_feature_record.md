@@ -4,7 +4,7 @@
 
 ## Phase 0：工程脚手架
 
-### \[ \] F0.1 初始化 C++20 工程结构
+### \[x\] F0.1 初始化 C++20 工程结构
 
 * **目标**：搭建 `feedhub` 工程骨架，启用 C++20、ASan/TSan 编译预设与 GoogleTest，保留可选接入本地 DuckDB 库与 `KV-store`/`RaftProxy` 客户端的 CMake 开关。
 
@@ -12,7 +12,7 @@
 
 * **测试验收**：`smoke_test` 编译运行通过。
 
-### \[ \] F0.2 MatchCore Egress 行情适配器
+### \[x\] F0.2 MatchCore Egress 行情适配器
 
 * **目标**：实现 `feedhub::MatchCoreFeedSinkAdapter`，作为 `matchcore::MarketFeedSink` 接入 `MatchCore::EgressRouter`。收到 `trading::MarketFeedFrame` 后立即复制到 FeedHub 有界入口队列，保持 FIFO 和原始 `feed_seq_num`，不得依赖 Egress 调用栈上的临时引用。
 

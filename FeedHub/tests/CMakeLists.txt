@@ -1,0 +1,31 @@
+add_executable(
+  smoke_test
+  smoke_test.cc
+)
+
+target_link_libraries(
+  smoke_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+include(GoogleTest)
+gtest_discover_tests(smoke_test)
+
+add_executable(
+  matchcore_feed_sink_test
+  integration/matchcore_feed_sink_test.cc
+)
+
+target_link_libraries(
+  matchcore_feed_sink_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(matchcore_feed_sink_test)
+
