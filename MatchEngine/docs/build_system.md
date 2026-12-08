@@ -7,6 +7,8 @@
 - 为工程定义 Debug、ASan、UBSan 和 TSan 的配置、构建及测试预设。
 - 提供 Release 类型的 `bench` 预设，按需构建百万级撮合性能基准。
 - 提供可选的 RaftPD 成交号段适配器目标及 `raftpd` 预设。
+- 编译 Phase 4 的 KV 世代快照存储及对应单元测试。
+- 提供可选的 RaftKV 快照客户端适配器及 `raftkv` 预设。
 - 通过 `smoke_test` 验证公共事件契约可被正常包含和使用。
 
 ## 目录
@@ -58,10 +60,22 @@ RaftPD 默认从 `../../Raft/RaftPD` 读取，可通过 `RAFTPD_SOURCE_DIR` 覆�
 适配器构建使用独立的外部构建目录，不把 RaftPD 类型加入核心 `matchcore`
 目标。
 
+构建并测试 RaftKV 快照客户端适配器：
+
+```bash
+cmake --preset raftkv
+cmake --build --preset raftkv
+ctest --preset raftkv
+```
+
+RaftKV 默认从 `../../Raft/RaftKV` 读取，可通过 `RAFTKV_SOURCE_DIR` 覆盖。
+
 ## 修改注意事项
 
 - 公共类型和事件结构只能修改 `trading_common`，不得在 `matchcore` 内重复定义。
 - `trading_common` 源码位置可通过 `TRADING_COMMON_SOURCE_DIR` 覆盖。
 - 新增实现目标应私有链接 `matchcore::matchcore`，并保持 C++20 与 `-Werror` 检查。
+- `KvSnapshotStore` 通过 `SnapshotKvClient` 注入 KV 能力，测试使用内存实现。
 - 基准目标由 `MATCHCORE_BUILD_BENCHMARKS` 控制，常规测试预设默认关闭。
 - RaftPD 适配器由 `MATCHCORE_BUILD_RAFTPD_ADAPTER` 控制，默认关闭。
+- RaftKV 快照适配器由 `MATCHCORE_BUILD_RAFTKV_SNAPSHOT` 控制，默认关闭。

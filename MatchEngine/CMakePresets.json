@@ -87,6 +87,20 @@
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
       }
+    },
+    {
+      "name": "raftkv",
+      "displayName": "MatchCore with RaftKV snapshot adapter",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "MATCHCORE_BUILD_RAFTKV_SNAPSHOT": "ON",
+        "RAFTKV_SOURCE_DIR": "${sourceDir}/../../Raft/RaftKV",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+      }
     }
   ],
   "buildPresets": [
@@ -113,6 +127,10 @@
     {
       "name": "raftpd",
       "configurePreset": "raftpd"
+    },
+    {
+      "name": "raftkv",
+      "configurePreset": "raftkv"
     }
   ],
   "testPresets": [
@@ -159,6 +177,16 @@
     {
       "name": "raftpd",
       "configurePreset": "raftpd",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "raftkv",
+      "configurePreset": "raftkv",
       "output": {
         "outputOnFailure": true
       },

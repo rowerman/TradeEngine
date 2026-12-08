@@ -91,10 +91,13 @@
 
 ## Phase 4：带 `snap_id` 的异步 KV 快照与崩溃恢复
 
-### [ ] F4.1 `SnapshotBackend` 适配器（世代快照 + 旧世代清理）
+### [x] F4.1 `SnapshotBackend` 适配器（世代快照 + 旧世代清理）
 
 - **目标**：对接 `KV-store` / `RaftProxy`，实现 `mc/snap/{symbol_id}/{snap_id:012d}/ord/{seq_num:020d}`、`mc/snap/{symbol_id}/meta` 与 `mc/wal/{symbol_id}/{seq_num:020d}` 的读写与旧快照清理。
-- **文件位置**：`include/matchcore/persist/kv_snapshot_store.h`、`src/persist/kv_snapshot_store.cc`
+- **文件位置**：`include/matchcore/persist/kv_snapshot_store.h`、
+  `src/persist/kv_snapshot_store.cc`、
+  `include/matchcore/integration/raftkv_snapshot_kv_client.h`、
+  `src/integration/raftkv_snapshot_kv_client.cc`
 - **测试验收**：连续生成 `snap_id = 1` 与 `snap_id = 2`（期间撤掉旧单），验证旧世代被清理且读回仅含最新活跃挂单。
 
 ### [ ] F4.2 异步冷路径线程与 `RecoveryLoader` 重放恢复

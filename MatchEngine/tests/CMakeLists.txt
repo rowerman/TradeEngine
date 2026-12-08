@@ -183,6 +183,29 @@ target_compile_options(
 
 gtest_discover_tests(egress_router_test)
 
+add_executable(
+  kv_snapshot_store_test
+  persist/kv_snapshot_store_test.cc
+)
+
+target_link_libraries(
+  kv_snapshot_store_test
+  PRIVATE
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  kv_snapshot_store_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(kv_snapshot_store_test)
+
 if(MATCHCORE_BUILD_RAFTPD_ADAPTER)
   add_executable(
     raft_trade_id_adapter_test
@@ -206,4 +229,29 @@ if(MATCHCORE_BUILD_RAFTPD_ADAPTER)
   )
 
   gtest_discover_tests(raft_trade_id_adapter_test)
+endif()
+
+if(MATCHCORE_BUILD_RAFTKV_SNAPSHOT)
+  add_executable(
+    raftkv_snapshot_kv_client_test
+    integration/raftkv_snapshot_kv_client_test.cc
+  )
+
+  target_link_libraries(
+    raftkv_snapshot_kv_client_test
+    PRIVATE
+      matchcore::raftkv_snapshot
+      GTest::gtest_main
+  )
+
+  target_compile_options(
+    raftkv_snapshot_kv_client_test
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+
+  gtest_discover_tests(raftkv_snapshot_kv_client_test)
 endif()

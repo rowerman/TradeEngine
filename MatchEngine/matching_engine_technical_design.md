@@ -148,7 +148,7 @@ matchcore/
 │   ├── common/              # spsc_queue.h, mpsc_queue.h, timing.h
 │   ├── book/                # order_node.h, price_level.h, order_book.h, pmr_pool.h
 │   ├── engine/              # matching_shard.h, sequencer.h, egress_router.h, engine.h
-│   ├── integration/         # raft_trade_id_adapter.h
+│   ├── integration/         # raft_trade_id_adapter.h, raftkv_snapshot_kv_client.h
 │   └── persist/             # kv_snapshot_store.h, recovery_loader.h
 ├── src/
 └── tests/
@@ -182,18 +182,42 @@ class TradeIdRangeAllocator {
   virtual bool Acquire(std::size_t min_count, TradeIdRange& output) = 0;
 };
 
+struct SnapshotMetadata {
+  uint64_t latest_snap_id;
+  trading::SeqNum last_seq_num;
+  trading::SeqNum last_feed_seq_num;
+  std::optional<trading::Price> best_bid;
+  std::optional<trading::Price> best_ask;
+};
+
+struct OrderSnapshot {
+  trading::SeqNum seq_num;
+  trading::OrderId order_id;
+  trading::AccountId account_id;
+  trading::Price price;
+  trading::Qty leaves_qty;
+  trading::Side side;
+};
+
+struct JournalEntry {
+  trading::SeqNum seq_num;
+  std::vector<std::byte> command;
+};
+
 // 快照与日志持久化后端（生产接 KV-store/RaftProxy，单测用内存 Mock）
 class SnapshotBackend {
  public:
   virtual ~SnapshotBackend() = default;
-  virtual bool SaveSnapshot(uint32_t symbol_id, uint64_t snap_id, uint64_t seq_num,
+  virtual bool SaveSnapshot(uint32_t symbol_id, uint64_t snap_id,
+                            trading::SeqNum seq_num,
+                            trading::SeqNum feed_seq_num,
                             std::span<const OrderSnapshot> orders) = 0;
   virtual bool CleanupOldSnapshot(uint32_t symbol_id, uint64_t old_snap_id) = 0;
   virtual bool AppendJournal(uint32_t symbol_id, uint64_t seq_num,
                              std::span<const std::byte> cmd_bytes) = 0;
-  virtual bool LoadLatest(uint32_t symbol_id, uint64_t* out_seq,
+  virtual bool LoadLatest(uint32_t symbol_id, SnapshotMetadata* out_meta,
                           std::vector<OrderSnapshot>* out_orders,
-                          std::vector<std::vector<std::byte>>* out_journal) = 0;
+                          std::vector<JournalEntry>* out_journal) = 0;
 };
 
 } // namespace matchcore
