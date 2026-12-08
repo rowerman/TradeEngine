@@ -139,6 +139,24 @@ class OrderBook {
     return orders_.contains(order_id);
   }
 
+  // 按全局定序号访问全部活跃订单，可恢复同价位 FIFO 顺序。
+  template <typename Visitor>
+  void ForEachActiveOrderBySequence(Visitor&& visitor) const {
+    std::vector<const OrderNode*> active_orders;
+    active_orders.reserve(orders_.size());
+    for (const auto& [order_id, node] : orders_) {
+      static_cast<void>(order_id);
+      active_orders.push_back(node);
+    }
+    std::sort(active_orders.begin(), active_orders.end(),
+              [](const OrderNode* lhs, const OrderNode* rhs) {
+                return lhs->seq_num < rhs->seq_num;
+              });
+    for (const OrderNode* node : active_orders) {
+      visitor(*node);
+    }
+  }
+
   // 按最佳价格优先导出 Top-N；不传 max_levels 时导出全部档位。
   [[nodiscard]] std::vector<trading::L2LevelDelta> ExportL2Snapshot(
       trading::Side side,

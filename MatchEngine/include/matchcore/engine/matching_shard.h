@@ -1,10 +1,14 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <stop_token>
 #include <thread>
 #include <type_traits>
@@ -15,6 +19,7 @@
 #include "matchcore/book/order_book.h"
 #include "matchcore/common/spsc_queue.h"
 #include "matchcore/engine/sequencer.h"
+#include "matchcore/persist/recovery_loader.h"
 
 namespace matchcore {
 
@@ -36,6 +41,7 @@ class MatchingShard {
   using InputQueue = SequencerChannel<InputCapacity>;
   using OutputQueue = SpscRingBuffer<ShardOutput, OutputCapacity>;
   using Book = OrderBook<OrderCapacity>;
+  using FeedSequenceProvider = std::function<trading::SeqNum()>;
   using size_type = std::size_t;
 
   explicit MatchingShard(InputQueue& input)
@@ -59,6 +65,37 @@ class MatchingShard {
     }
   }
 
+  // 启动前安装恢复后的订单簿和已有快照世代。
+  void RestoreBook(trading::SymbolId symbol_id,
+                   std::unique_ptr<Book> book,
+                   std::uint64_t latest_snap_id,
+                   trading::SeqNum last_seq_num = 0) {
+    if (book == nullptr || book->symbol_id() != symbol_id) {
+      throw std::invalid_argument("恢复订单簿与标的号不匹配");
+    }
+    books_.insert_or_assign(symbol_id, std::move(book));
+    snapshot_generations_.insert_or_assign(symbol_id, latest_snap_id);
+    trading::SeqNum current =
+        last_seq_num_.load(std::memory_order_relaxed);
+    while (current < last_seq_num &&
+           !last_seq_num_.compare_exchange_weak(
+               current, last_seq_num, std::memory_order_relaxed)) {
+    }
+  }
+
+  // 启动前启用异步 WAL 和周期快照；回调只在快照边界执行。
+  void EnablePersistence(SnapshotPersistenceSink& sink,
+                         size_type snapshot_interval,
+                         FeedSequenceProvider feed_sequence_provider = {}) {
+    if (snapshot_interval == 0) {
+      throw std::invalid_argument("快照间隔不能为 0");
+    }
+    persistence_sink_ = &sink;
+    snapshot_interval_ = snapshot_interval;
+    feed_sequence_provider_ = std::move(feed_sequence_provider);
+    commands_since_snapshot_ = 0;
+  }
+
   // 处理一条已定序命令；无输入时返回 false。
   bool ProcessOne() {
     SequencedCommand sequenced;
@@ -66,11 +103,24 @@ class MatchingShard {
       return false;
     }
 
+    if (persistence_sink_ != nullptr &&
+        !persistence_sink_->PublishJournal(
+            sequenced.command.symbol_id, sequenced.seq_num,
+            sequenced.command)) {
+      throw std::runtime_error("WAL 持久化队列不可用");
+    }
+
     sink_.SetSequence(sequenced.seq_num);
     BookFor(sequenced.command.symbol_id)
         .Process(sequenced.command, sequenced.seq_num, sink_);
     last_seq_num_.store(sequenced.seq_num, std::memory_order_relaxed);
     processed_count_.fetch_add(1, std::memory_order_relaxed);
+    ++commands_since_snapshot_;
+    if (persistence_sink_ != nullptr &&
+        commands_since_snapshot_ >= snapshot_interval_) {
+      CaptureSnapshots(sequenced.seq_num);
+      commands_since_snapshot_ = 0;
+    }
     return true;
   }
 
@@ -109,6 +159,13 @@ class MatchingShard {
 
   [[nodiscard]] trading::SeqNum last_seq_num() const noexcept {
     return last_seq_num_.load(std::memory_order_relaxed);
+  }
+
+  [[nodiscard]] std::uint64_t latest_snapshot_id(
+      trading::SymbolId symbol_id) const noexcept {
+    const auto iterator = snapshot_generations_.find(symbol_id);
+    return iterator == snapshot_generations_.end() ? 0
+                                                   : iterator->second;
   }
 
   // 仅供线程停止后检查盘口状态。
@@ -154,10 +211,59 @@ class MatchingShard {
                 .first->second;
   }
 
+  void CaptureSnapshots(trading::SeqNum last_seq_num) {
+    const trading::SeqNum last_feed_seq_num =
+        feed_sequence_provider_ ? feed_sequence_provider_() : 0;
+    for (auto& [symbol_id, book] : books_) {
+      std::uint64_t& generation =
+          snapshot_generations_[symbol_id];
+      if (generation >= kMaxSnapshotId) {
+        throw std::overflow_error("快照世代号已耗尽");
+      }
+      ++generation;
+
+      // 两块缓冲区交替使用，保留已导出的容量给下一次快照。
+      std::vector<OrderSnapshot>& orders =
+          snapshot_buffers_[snapshot_buffer_index_];
+      snapshot_buffer_index_ = (snapshot_buffer_index_ + 1) %
+                               snapshot_buffers_.size();
+      orders.clear();
+      orders.reserve(book->ActiveOrderCount());
+      book->ForEachActiveOrderBySequence(
+          [&orders](const OrderNode& order) {
+            orders.push_back({
+                .seq_num = order.seq_num,
+                .order_id = order.order_id,
+                .account_id = order.account_id,
+                .price = order.price,
+                .leaves_qty = order.leaves_qty,
+                .side = order.side,
+            });
+          });
+      if (!persistence_sink_->PublishSnapshot({
+              .symbol_id = symbol_id,
+              .snap_id = generation,
+              .last_seq_num = last_seq_num,
+              .last_feed_seq_num = last_feed_seq_num,
+              .orders = orders,
+          })) {
+        throw std::runtime_error("快照持久化队列不可用");
+      }
+    }
+  }
+
   InputQueue& input_;
   OutputQueue output_;
   OutputSink sink_;
   std::unordered_map<trading::SymbolId, std::unique_ptr<Book>> books_;
+  std::unordered_map<trading::SymbolId, std::uint64_t>
+      snapshot_generations_;
+  std::array<std::vector<OrderSnapshot>, 2> snapshot_buffers_;
+  std::size_t snapshot_buffer_index_{0};
+  SnapshotPersistenceSink* persistence_sink_{nullptr};
+  size_type snapshot_interval_{0};
+  size_type commands_since_snapshot_{0};
+  FeedSequenceProvider feed_sequence_provider_;
   std::atomic<size_type> processed_count_{0};
   std::atomic<trading::SeqNum> last_seq_num_{0};
 };

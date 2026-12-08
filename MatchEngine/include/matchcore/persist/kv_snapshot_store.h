@@ -12,6 +12,9 @@
 
 namespace matchcore {
 
+// 快照 Key 使用 12 位十进制世代号。
+inline constexpr std::uint64_t kMaxSnapshotId = 999999999999ULL;
+
 // 盘口快照元信息，best_bid/best_ask 在对应方向无挂单时为空。
 struct SnapshotMetadata {
   std::uint64_t latest_snap_id{0};

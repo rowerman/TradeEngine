@@ -7,6 +7,7 @@
 - 支持按订单号撤单，并维护价位总量、订单数及最佳买卖价。
 - 通过 `MatchOutputSink` 发布订单事件和 `L2LevelDelta` 档位增量。
 - 支持按最佳价格优先导出 Top-N 或全量买卖盘快照。
+- 支持按全局定序号遍历活跃订单，供世代快照导出和恢复对拍。
 
 ## 依赖关系
 
@@ -32,6 +33,7 @@
 - 自定义节点分配策略必须提供默认构造、`Acquire()` 和 `Release(OrderNode*)`。
 - 自定义策略的分配失败应返回空指针，`Release` 不得抛出异常。
 - 已定序命令应调用带 `seq_num` 的 `Process` 重载，避免订单节点使用局部序号。
+- 快照导出必须使用 `ForEachActiveOrderBySequence`，不能依赖哈希索引顺序。
 - 输出接收器必须同时实现 `OnMatchEvent` 和 `OnL2Delta`。
 - 后续修改 L2 增量逻辑时必须保持当前成交和订单状态更新顺序。
 - 修改成交事件字段时需同步 `trading_common` 契约和下游 OMS/RiskGate。

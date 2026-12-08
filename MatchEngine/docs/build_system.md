@@ -8,6 +8,7 @@
 - 提供 Release 类型的 `bench` 预设，按需构建百万级撮合性能基准。
 - 提供可选的 RaftPD 成交号段适配器目标及 `raftpd` 预设。
 - 编译 Phase 4 的 KV 世代快照存储及对应单元测试。
+- 编译异步快照写入与 `RecoveryLoader` 恢复测试。
 - 提供可选的 RaftKV 快照客户端适配器及 `raftkv` 预设。
 - 通过 `smoke_test` 验证公共事件契约可被正常包含和使用。
 
@@ -76,6 +77,8 @@ RaftKV 默认从 `../../Raft/RaftKV` 读取，可通过 `RAFTKV_SOURCE_DIR` 覆�
 - `trading_common` 源码位置可通过 `TRADING_COMMON_SOURCE_DIR` 覆盖。
 - 新增实现目标应私有链接 `matchcore::matchcore`，并保持 C++20 与 `-Werror` 检查。
 - `KvSnapshotStore` 通过 `SnapshotKvClient` 注入 KV 能力，测试使用内存实现。
+- `recovery_loader_test` 覆盖快照导出、异步世代切换、WAL 重放，以及 5 万条命令、
+  两次快照后执行 `SIGKILL` 的进程恢复。
 - 基准目标由 `MATCHCORE_BUILD_BENCHMARKS` 控制，常规测试预设默认关闭。
 - RaftPD 适配器由 `MATCHCORE_BUILD_RAFTPD_ADAPTER` 控制，默认关闭。
 - RaftKV 快照适配器由 `MATCHCORE_BUILD_RAFTKV_SNAPSHOT` 控制，默认关闭。

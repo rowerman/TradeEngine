@@ -1,6 +1,6 @@
 # 核心撮合引擎（MatchCore）逐特性开发与验收清单（v2 对齐版）
 
-本清单将 `MatchCore` 拆分为 **5 个阶段、13 个可独立编码与验证的 Feature**，严格对齐 `trading_common` 公共契约与全系统联调规范。
+本清单将 `MatchCore` 拆分为 **5 个阶段、15 个可独立编码与验证的 Feature**，严格对齐 `trading_common` 公共契约与全系统联调规范。
 
 ---
 
@@ -100,7 +100,7 @@
   `src/integration/raftkv_snapshot_kv_client.cc`
 - **测试验收**：连续生成 `snap_id = 1` 与 `snap_id = 2`（期间撤掉旧单），验证旧世代被清理且读回仅含最新活跃挂单。
 
-### [ ] F4.2 异步冷路径线程与 `RecoveryLoader` 重放恢复
+### [x] F4.2 异步冷路径线程与 `RecoveryLoader` 重放恢复
 
 - **目标**：在撮合间隙双缓冲导出快照至持久化线程；重启时先加载最新 `snap_id` 盘口，再重放 `last_seq_num` 之后的增量 WAL，并向 `FeedHub` 发送初始 L2 快照帧。
 - **文件位置**：`include/matchcore/persist/recovery_loader.h`

@@ -135,6 +135,12 @@ struct PriceLevel {
 2. **原子切换与垃圾回收**：`SnapshotThread` 先写完所有 `mc/snap/{symbol_id}/{snap_id:012d}/ord/...`，再更新 `mc/snap/{symbol_id}/meta`；切换成功后异步删除旧世代 `snap_id - 1` 下的键。
 3. **重启恢复与初始化同步**：启动时先读 `meta` 得到 `latest_snap_id` 与 `last_seq_num`，严格按前缀 `mc/snap/{symbol_id}/{latest_snap_id:012d}/ord/` 扫描重建 `OrderBook`，再 Scan 重放 `mc/wal/{symbol_id}/{last_seq_num+1}` 之后的日志；恢复完成后向 `FeedHub` 发送 `SnapshotBegin / L2LevelUpdate / SnapshotEnd` 帧对齐初始盘口。
 
+实现时 `MatchingShard` 先向 `SnapshotPersistenceSink` 投递 WAL，再处理命令；周期边界
+使用两块 `OrderSnapshot` 缓冲区按 `seq_num` 导出活跃订单。`AsyncSnapshotWriter`
+通过单消费者 MPSC 队列接收多个 shard 的工作并在独立线程写入。恢复后的
+`SnapshotBegin / L2LevelUpdate / SnapshotEnd` 帧从快照元信息中的
+`last_feed_seq_num + 1` 开始连续编号。
+
 ---
 
 ## 5. 核心 C++ 接口抽象与项目目录结构
@@ -218,6 +224,22 @@ class SnapshotBackend {
   virtual bool LoadLatest(uint32_t symbol_id, SnapshotMetadata* out_meta,
                           std::vector<OrderSnapshot>* out_orders,
                           std::vector<JournalEntry>* out_journal) = 0;
+};
+
+struct SnapshotRequest {
+  trading::SymbolId symbol_id;
+  uint64_t snap_id;
+  trading::SeqNum last_seq_num;
+  trading::SeqNum last_feed_seq_num;
+  std::span<const OrderSnapshot> orders;
+};
+
+class SnapshotPersistenceSink {
+ public:
+  virtual bool PublishJournal(trading::SymbolId symbol_id,
+                              trading::SeqNum seq_num,
+                              const trading::OrderCommand& command) = 0;
+  virtual bool PublishSnapshot(const SnapshotRequest& request) = 0;
 };
 
 } // namespace matchcore

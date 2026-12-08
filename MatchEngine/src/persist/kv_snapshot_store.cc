@@ -14,7 +14,6 @@
 namespace matchcore {
 namespace {
 
-constexpr std::uint64_t kMaxSnapshotId = 999999999999ULL;
 constexpr std::size_t kKvBatchSize = 512;
 constexpr std::size_t kMetaValueSize = 45;
 constexpr std::size_t kOrderValueSize = 45;

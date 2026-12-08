@@ -206,6 +206,29 @@ target_compile_options(
 
 gtest_discover_tests(kv_snapshot_store_test)
 
+add_executable(
+  recovery_loader_test
+  persist/recovery_loader_test.cc
+)
+
+target_link_libraries(
+  recovery_loader_test
+  PRIVATE
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  recovery_loader_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(recovery_loader_test)
+
 if(MATCHCORE_BUILD_RAFTPD_ADAPTER)
   add_executable(
     raft_trade_id_adapter_test
