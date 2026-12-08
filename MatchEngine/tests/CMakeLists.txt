@@ -182,3 +182,28 @@ target_compile_options(
 )
 
 gtest_discover_tests(egress_router_test)
+
+if(MATCHCORE_BUILD_RAFTPD_ADAPTER)
+  add_executable(
+    raft_trade_id_adapter_test
+    integration/raft_trade_id_adapter_test.cc
+  )
+
+  target_link_libraries(
+    raft_trade_id_adapter_test
+    PRIVATE
+      matchcore::raftpd_adapter
+      GTest::gtest_main
+  )
+
+  target_compile_options(
+    raft_trade_id_adapter_test
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+
+  gtest_discover_tests(raft_trade_id_adapter_test)
+endif()

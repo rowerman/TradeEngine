@@ -80,7 +80,7 @@
 - **文件位置**：`tests/bench/match_bench.cc`
 - **测试验收**：产出 `std::allocator` vs `std::pmr` 对象池的延迟对比数据。
 
-### [ ] F3.4 RaftPD 成交号段适配器
+### [x] F3.4 RaftPD 成交号段适配器
 
 - **目标**：实现 `RaftPDTradeIdRangeAdapter`，将 `raftpd::IdAllocator::AllocateRange(count, first_id, last_id)` 适配为 `TradeIdRangeAllocator`，供 Egress 预取连续成交号段；RaftPD 返回不可用或状态错误时向 Egress 传播失败，由 Egress 保留待处理成交。
 - **文件位置**：`include/matchcore/integration/raft_trade_id_adapter.h`、`src/integration/raft_trade_id_adapter.cc`、`CMakeLists.txt`

@@ -73,6 +73,20 @@
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
       }
+    },
+    {
+      "name": "raftpd",
+      "displayName": "MatchCore with RaftPD trade ID adapter",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "MATCHCORE_BUILD_RAFTPD_ADAPTER": "ON",
+        "RAFTPD_SOURCE_DIR": "${sourceDir}/../../Raft/RaftPD",
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+      }
     }
   ],
   "buildPresets": [
@@ -95,6 +109,10 @@
     {
       "name": "bench",
       "configurePreset": "bench"
+    },
+    {
+      "name": "raftpd",
+      "configurePreset": "raftpd"
     }
   ],
   "testPresets": [
@@ -131,6 +149,16 @@
     {
       "name": "tsan",
       "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "raftpd",
+      "configurePreset": "raftpd",
       "output": {
         "outputOnFailure": true
       },

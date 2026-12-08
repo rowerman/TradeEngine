@@ -6,6 +6,7 @@
 - 从同级 `trading_common` 源码目录引入 `trading_common::trading_common`。
 - 为工程定义 Debug、ASan、UBSan 和 TSan 的配置、构建及测试预设。
 - 提供 Release 类型的 `bench` 预设，按需构建百万级撮合性能基准。
+- 提供可选的 RaftPD 成交号段适配器目标及 `raftpd` 预设。
 - 通过 `smoke_test` 验证公共事件契约可被正常包含和使用。
 
 ## 目录
@@ -14,6 +15,7 @@
 - `src/`：实现文件根目录，按 `common`、`book`、`engine`、`persist` 分层。
 - `tests/`：测试入口；包含公共契约冒烟测试和按模块划分的单元测试。
 - `tests/bench/`：独立的性能基准入口，默认不进入常规测试构建。
+- `tests/integration/`：跨模块适配器与外部依赖集成测试。
 - `CMakeLists.txt`：工程目标及依赖定义。
 - `CMakePresets.json`：常规、Sanitizer 与性能基准构建预设。
 
@@ -44,9 +46,22 @@ cmake --build --preset bench
 ./build/bench/match_bench
 ```
 
+构建并测试 RaftPD 成交号段适配器：
+
+```bash
+cmake --preset raftpd
+cmake --build --preset raftpd
+ctest --preset raftpd
+```
+
+RaftPD 默认从 `../../Raft/RaftPD` 读取，可通过 `RAFTPD_SOURCE_DIR` 覆盖。
+适配器构建使用独立的外部构建目录，不把 RaftPD 类型加入核心 `matchcore`
+目标。
+
 ## 修改注意事项
 
 - 公共类型和事件结构只能修改 `trading_common`，不得在 `matchcore` 内重复定义。
 - `trading_common` 源码位置可通过 `TRADING_COMMON_SOURCE_DIR` 覆盖。
 - 新增实现目标应私有链接 `matchcore::matchcore`，并保持 C++20 与 `-Werror` 检查。
 - 基准目标由 `MATCHCORE_BUILD_BENCHMARKS` 控制，常规测试预设默认关闭。
+- RaftPD 适配器由 `MATCHCORE_BUILD_RAFTPD_ADAPTER` 控制，默认关闭。

@@ -67,6 +67,133 @@ option(
   OFF
 )
 
+option(
+  MATCHCORE_BUILD_RAFTPD_ADAPTER
+  "Build the RaftPD trade ID range adapter"
+  OFF
+)
+set(
+  RAFTPD_SOURCE_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../Raft/RaftPD"
+  CACHE PATH
+  "RaftPD source directory for the trade ID range adapter"
+)
+
+if(MATCHCORE_BUILD_RAFTPD_ADAPTER)
+  if(NOT EXISTS "${RAFTPD_SOURCE_DIR}/CMakeLists.txt")
+    message(
+      FATAL_ERROR
+      "RaftPD not found at ${RAFTPD_SOURCE_DIR}; "
+      "set RAFTPD_SOURCE_DIR to its source directory"
+    )
+  endif()
+  if(NOT RAFTKV_SOURCE_DIR)
+    if(EXISTS "${RAFTPD_SOURCE_DIR}/../RaftKV/CMakeLists.txt")
+      set(
+        RAFTKV_SOURCE_DIR
+        "${RAFTPD_SOURCE_DIR}/../RaftKV"
+        CACHE PATH
+        "RaftKV source directory used by RaftPD"
+      )
+    elseif(EXISTS "${RAFTPD_SOURCE_DIR}/../KV-store/CMakeLists.txt")
+      set(
+        RAFTKV_SOURCE_DIR
+        "${RAFTPD_SOURCE_DIR}/../KV-store"
+        CACHE PATH
+        "RaftKV source directory used by RaftPD"
+      )
+    else()
+      message(
+        FATAL_ERROR
+        "RaftKV not found next to ${RAFTPD_SOURCE_DIR}; "
+        "set RAFTKV_SOURCE_DIR to its source directory"
+      )
+    endif()
+  endif()
+  if(NOT EXISTS "${RAFTKV_SOURCE_DIR}/CMakeLists.txt")
+    message(
+      FATAL_ERROR
+      "RaftKV not found at ${RAFTKV_SOURCE_DIR}; "
+      "set RAFTKV_SOURCE_DIR to its source directory"
+    )
+  endif()
+
+  include(ExternalProject)
+  set(MATCHCORE_RAFTPD_BUILD_DIR "${CMAKE_BINARY_DIR}/_deps/raftpd")
+  set(
+    MATCHCORE_RAFTPD_METADATA_LIBRARY
+    "${MATCHCORE_RAFTPD_BUILD_DIR}/libraftpd_metadata.a"
+  )
+  set(MATCHCORE_RAFTPD_CMAKE_ARGS
+    "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+    "-DRAFTKV_SOURCE_DIR=${RAFTKV_SOURCE_DIR}"
+    "-DVCPKG_MANIFEST_INSTALL=OFF"
+  )
+  if(CMAKE_TOOLCHAIN_FILE)
+    list(APPEND MATCHCORE_RAFTPD_CMAKE_ARGS
+      "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+    )
+  endif()
+  if(VCPKG_INSTALLED_DIR)
+    list(APPEND MATCHCORE_RAFTPD_CMAKE_ARGS
+      "-DVCPKG_INSTALLED_DIR=${VCPKG_INSTALLED_DIR}"
+    )
+  endif()
+
+  ExternalProject_Add(
+    matchcore_raftpd_external
+    SOURCE_DIR "${RAFTPD_SOURCE_DIR}"
+    BINARY_DIR "${MATCHCORE_RAFTPD_BUILD_DIR}"
+    CMAKE_ARGS ${MATCHCORE_RAFTPD_CMAKE_ARGS}
+    BUILD_COMMAND
+      "${CMAKE_COMMAND}" --build <BINARY_DIR>
+      --config <CONFIG> --target raftpd_metadata
+    BUILD_BYPRODUCTS "${MATCHCORE_RAFTPD_METADATA_LIBRARY}"
+    INSTALL_COMMAND ""
+    UPDATE_COMMAND ""
+    EXCLUDE_FROM_ALL
+  )
+
+  add_library(matchcore_raftpd_metadata STATIC IMPORTED GLOBAL)
+  set_target_properties(
+    matchcore_raftpd_metadata
+    PROPERTIES
+      IMPORTED_LOCATION "${MATCHCORE_RAFTPD_METADATA_LIBRARY}"
+  )
+  target_include_directories(
+    matchcore_raftpd_metadata
+    INTERFACE
+      "${RAFTPD_SOURCE_DIR}/include"
+      "${RAFTKV_SOURCE_DIR}/include"
+  )
+
+  add_library(
+    matchcore_raftpd_adapter
+    STATIC
+      src/integration/raft_trade_id_adapter.cc
+  )
+  add_library(matchcore::raftpd_adapter ALIAS matchcore_raftpd_adapter)
+  target_compile_features(matchcore_raftpd_adapter PUBLIC cxx_std_20)
+  target_link_libraries(
+    matchcore_raftpd_adapter
+    PUBLIC
+      matchcore::matchcore
+      matchcore_raftpd_metadata
+  )
+  target_compile_options(
+    matchcore_raftpd_adapter
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+  add_dependencies(
+    matchcore_raftpd_adapter
+    matchcore_raftpd_external
+  )
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
   find_package(GTest CONFIG REQUIRED)

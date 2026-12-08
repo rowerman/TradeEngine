@@ -12,8 +12,8 @@
 ## 依赖关系
 
 - 依赖 `MatchingShard` 提供的 `ShardOutput` SPSC 输出通道。
-- 通过 `TradeIdRangeAllocator` 解耦 `RaftPD::IdAllocator`；F3.4 使用
-  `AllocateRange(count, first_id, last_id)` 实现实际适配器。
+- 通过 `TradeIdRangeAllocator` 解耦 `RaftPD::IdAllocator`；
+  `RaftPDTradeIdRangeAdapter` 使用 `AllocateRange` 提供实际号段。
 - 通过 `MarketFeedSink` 对接 FeedHub。
 - 通过两个 `MatchEventSink` 分别对接 RiskGate 和 OmsLedger。
 
@@ -29,6 +29,7 @@
 - 接入的 shard 输出队列必须是容量为 `kEgressQueueCapacity` 的 `EgressQueue`。
 - 首个 `feed_seq_num` 应为持久化行情断点加 1，且不能为 0。
 - 成交号段分配器必须返回非零、递增且不小于请求数量的闭区间。
+- 成交号段暂时不可用时，Egress 返回 0 并保留当前成交，不向任何下游发布。
 - 下游 sink 需要自行保证线程安全或提供有界队列；Egress 不丢弃事件。
 - 停止前应先停止上游 Sequencer 和所有 shard，确认输出队列不再新增数据。
 - `snapshot_id` 在 F3.2 中固定为 0，初始快照由 Phase 4 接管。
