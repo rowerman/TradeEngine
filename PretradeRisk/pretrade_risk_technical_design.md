@@ -1,0 +1,155 @@
+# 基于编译期规则链与双缓冲无锁热更新的盘前风控网关技术设计文档（v2 架构对齐版）
+
+## 1. 项目概述与设计目标
+
+本项目旨在使用现代 C++（**C++20**）从零构建一个高可靠、低延迟的金融交易盘前风控与实时头寸预检网关（**Pre-Trade Risk Gateway**，下文简称 **RiskGate**）。
+
+为彻底消除“多模块各自落盘导致的资金两本账与崩溃状态撕裂”，`RiskGate` 在全局架构中明确收口为**纯内存高频风控与实时预冻结网关**：
+- **权威持久化账本归口 `OmsLedger`**，`RiskGate` 不直接向 `KV-store` 写账户余额/持仓（仅持久化风控全局配置 `rg/cfg/risk_rules`）；
+- 启动时由联动层从 `OmsLedger` 权威账本一次性加载各账户初始资金、持仓及未决挂单冻结额度，重建内存 `AccountContext`；
+- 运行期热路径按 `account_id` 分片串行执行编译期风控规则链与内存预冻结，同时完整支持**新单校验**与**撤单频率/撤单比统计**两条分支。
+
+### 1.1 核心能力清单
+
+- **全指令覆盖（新单 + 撤单）**：新单走完整风控流水线（速率限制 → 价格笼子 → 自成交防范 STP → 资金/持仓预冻结）；撤单走轻量级撤单比监控分支，不触发重复冻结。
+- **市价单防穿仓预冻结**：限价买单按 `limit_price * qty + est_fee` 预冻结；市价买单强制按当日**涨停价（`upper_limit_price`）**预冻结，杜绝 `price == 0` 绕过余额检查。
+- **价格改善（Price Improvement）精确解冻**：记录每笔订单的原始冻结单价 `orig_freeze_price`，当实际成交价优于委托价时，实时将差额 `(orig_freeze_price - exec_price) * qty` 退还至内存 `available_cash`。
+- **双缓冲配置无锁热更新**：支持盘中动态更新涨跌停价、单笔限额与限流阈值，热路径读取零锁、零撕裂。
+- **编译期零开销规则链**：基于 C++20 `Concepts` 与模板折叠表达式静态编排风控规则，消除虚函数调用开销。
+- **MatchCore Egress 回报适配**：实现 `MatchEventSink` 适配器，复制成交与订单事件，并将成交按 maker/taker 账户分别路由到对应 `RiskShard`。
+
+### 1.2 核心技术选型总览
+
+| 架构层次 | 核心技术方案 | 关键设计考量 |
+| :--- | :--- | :--- |
+| 开发语言与构建 | C++20 + CMake + GoogleTest + `trading_common` | 实战 `Concepts`、折叠表达式、`std::chrono`、`std::atomic` 内存序 |
+| 规则引擎抽象 | C++20 `Concepts` + `RiskPipeline<Rules...>` | 编译期静态展开与短路求值，零虚函数表开销 |
+| 配置热更新模型 | 双缓冲（`DoubleBuffer<RiskConfig>`）+ 读计数守卫 | 读多写少热路径完全无锁；配置变更持久化至 `rg/cfg/risk_rules` |
+| 并发分片模型 | 按 `account_id % M` 分片（M 个 `RiskShard` 线程） | 保证同一账户跨多标的下单/成交/撤单的资金与 STP 校验严格串行 |
+| 下游对接方式 | M 个 `RiskShard` 共同写入 `MatchCore` 的 MPSC 入口队列 | 彻底解决 `account_id` 分片与 `symbol_id` 分片的 M:N 并发对接 |
+| 上游回报接入 | `MatchEventSink` 适配器 + 每 shard 有界队列 | Egress 单线程调用时复制并拆分 maker/taker 双边回报，队列满形成反压 |
+
+---
+
+## 2. 整体分层架构与数据流
+
+### 2.1 系统分层架构
+
+```text
++-------------------------------------------------------------------+
+| 上游输入: OmsLedger (OrderCommand: NewOrder / CancelOrder) |
+| & 撮合回报: MatchCore::Egress -> MatchCoreEventAdapter |
+|   (MatchEvent: Trade / Cancel / Ack，按 account_id 拆入 RiskShard) |
++-------------------------------------------------------------------+
+ | 按 account_id % M 路由至对应 RiskShard 的 MPSC 队列
+ v
++-------------------------------------------------------------------+
+| [Layer 1] 账户分片上下文 (RiskShard 0..M-1) |
+| - 独占该分片内所有 AccountContext (Available/Frozen/Positions/STP)|
+| - 维护订单冻结表 active_order_freeze_[order_id] (含 orig_price) |
++-------------------------------------------------------------------+
+ |
+ +--> [分支 A: NewOrder] --> RiskPipeline<Rate, PriceLimit, STP, Balance>
+ |     ├─ 通过 -> 内存扣减可用/增加冻结 -> 回传 RiskDecision(Pass, req_id) 给 OmsLedger 落盘冻结后再入 MatchCore
+ |     └─ 拒绝 -> 立即返回 RiskDecision(Rejected) 给 OmsLedger
+ |
+ +--> [分支 B: CancelOrder] -> RateAndCancelRatioRule (仅统计撤单比)
+ |     ├─ 通过 -> 回传 RiskDecision(Pass, req_id) 给 OmsLedger 转发 MatchCore
+ |     └─ 拒绝 -> 返回 RiskDecision(CancelRatioExceeded) 给 OmsLedger
+ |
+ +--> [分支 C: MatchEvent (Trade / Canceled)] -> 按 orig_freeze_price
+       精确解冻差额、更新内存持仓与 STP 活跃价位
+```
+
+### 2.2 为什么 `RiskGate` 不再独立写 KV 账户余额？
+
+1. **避免两本账冲突**：权威资金与持仓仅由 `OmsLedger` 在 `RaftProxy` MVCC 事务中维护（`oms/acct/...`）。
+2. **避免崩溃恢复撕裂**：热路径只做微秒级内存预检与冻结，无需等待异步 KV 落盘；进程重启时由联动层从 `OmsLedger` 权威账本 + 活跃订单表一次性灌入 `RiskGate` 内存，保证重启后 100% 与权威账本一致。
+
+### 2.3 MatchCore Egress 回报适配器
+
+`riskgate::MatchCoreEventAdapter` 实现 `matchcore::MatchEventSink`，由联动层注入 `EgressRouter`：
+
+1. `PublishMatchEvent(const trading::MatchEvent&)` 在 Egress 单线程中同步调用，适配器必须在返回前复制事件到目标 `RiskShard` 队列。
+2. `TradeEvent` 是双边回报：适配器分别按 `maker_account_id % M` 和 `taker_account_id % M` 投递一次，即使双方账户相同也不能省略任一角色。
+3. `OrderAckEvent`、`OrderCanceledEvent` 和 `OrderRejectedEvent` 按 `account_id % M` 投递。
+4. 任一目标队列满时必须阻塞反压，不得丢弃资金与持仓更新；所有适配器对象必须存活到 Egress 线程停止并汇合。
+
+---
+
+## 3. 核心 C++20 机制与风控逻辑设计
+
+### 3.1 基于 `Concepts` 的编译期风控流水线
+
+```cpp
+namespace riskgate {
+
+template <typename Rule>
+concept RiskRule = requires(const Rule& rule, const trading::OrderCommand& cmd,
+                            AccountContext& ctx, const RiskConfig& cfg) {
+  { rule.Check(cmd, ctx, cfg) } -> std::same_as<trading::RiskDecision>;
+};
+
+template <RiskRule... Rules>
+class RiskPipeline {
+ public:
+  explicit RiskPipeline(Rules... rules) : rules_(std::move(rules)...) {}
+
+  trading::RiskDecision Evaluate(const trading::OrderCommand& cmd,
+                                 AccountContext& ctx,
+                                 const RiskConfig& cfg) const {
+    trading::RiskDecision res = trading::RiskDecision::Pass();
+    std::apply([&](const auto&... rule) {
+      (((res = rule.Check(cmd, ctx, cfg)).passed) && ...);
+    }, rules_);
+    return res;
+  }
+
+ private:
+  std::tuple<Rules...> rules_;
+};
+
+} // namespace riskgate
+```
+
+### 3.2 关键边界规则修复
+
+1. **市价单冻结定价**：
+   - `OrderType::kLimit / kIOC / kFOK` 买单：`freeze_price = cmd.price`。
+   - `OrderType::kMarket` 买单：`freeze_price = cfg.GetSymbolLimit(cmd.symbol_id).upper_limit_price`（从 A 股昨收价 + 涨停幅度加载），彻底堵死市价单 `price == 0` 穿仓漏洞。
+2. **价格改善与差额退还**：
+   - 冻结时记录 `OrderFreezeRecord{order_id, symbol_id, side, freeze_price, orig_qty, leaves_qty, est_fee_rate}`。
+   - 收到双边 `trading::TradeEvent` 时，路由层将其分别投递给 `maker_account_id` 和 `taker_account_id` 所在的 `RiskShard`：
+     - 买方释放冻结 `freeze_price * trade_qty`，实扣 `exec_price * trade_qty + actual_fee`，差额退回 `available_cash`，并增加对应 `symbol_id` 持仓。
+     - 卖方释放冻结持仓 `trade_qty`，增加 `available_cash += exec_price * trade_qty - actual_fee`。
+3. **双缓冲配置持久化**：
+   - `DoubleBuffer<RiskConfig>` 负责内存无锁切换；配置更新接口同时将新 `RiskConfig` 写入 `KV-store` 唯一配置键 `rg/cfg/risk_rules`，供重启时自动加载涨跌停和限流参数。
+
+---
+
+## 4. 工程目录结构与分阶段开发路线图
+
+### 4.1 工程目录结构
+
+```text
+riskgate/
+├── CMakeLists.txt           # 依赖 trading_common 与 MatchCore 接口
+├── include/riskgate/
+│   ├── common/              # double_buffer.h, sliding_window.h, risk_config.h
+│   ├── rules/               # concepts.h, price_limit_rule.h, stp_rule.h, rate_limit_rule.h, balance_rule.h, pipeline.h
+│   ├── account/             # account_context.h, risk_shard.h
+│   └── gateway/             # risk_gateway.h, config_kv_store.h, matchcore_event_adapter.h
+├── src/
+└── tests/
+    ├── unit/                # 新单/撤单双分支、市价单防穿仓、价格改善退差额、双缓冲 TSan 测试
+    └── bench/               # RiskPipeline 编译期静态组合 vs 虚函数动态多态性能对比
+```
+
+### 4.2 分阶段开发路线图
+
+| 阶段 | 里程碑名称 | 核心交付物 | 阶段验收标准 |
+| :--- | :--- | :--- | :--- |
+| M1 | 并发原语与双缓冲配置 | `DoubleBuffer<RiskConfig>`、环形时间桶 `SlidingWindow`、`rg/cfg/risk_rules` 加载器 | 4 读 1 写高并发配置切换 TSan 零告警 |
+| M2 | `Concepts` 规则流水线 | `RiskPipeline`、价格笼子、STP 自成交、撤单比、限价/市价资金预冻结规则 | 覆盖新单 + 撤单 + 市价买单按涨停价冻结全部单测 |
+| M3 | 多分片 `RiskShard` 与闭环 | `MatchCoreEventAdapter`、按 `account_id % M` 分片、`OrderFreezeRecord` 差额退还、双边 `TradeEvent` 路由 | Egress 回报零丢失且 maker/taker 均准确路由，联动 `MatchCore` 跑 10 万笔混合交易资金与持仓严格守恒 |
+| M4 | 性能基准与重启加载接口 | `LoadInitialState(accounts, active_orders)` 恢复接口 + 静态/动态多态压测 | 验证重启重建内存头寸 100% 精确，输出编译期展开延迟提升报告 |

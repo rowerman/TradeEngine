@@ -9,7 +9,7 @@
 ## 依赖关系
 
 - 仅依赖 C++20 标准库。
-- 后续由 `Sequencer -> MatchingShard` 和 `MatchingShard -> Egress/Persist` 通道使用。
+- 用于 `Sequencer -> MatchingShard` 和 `MatchingShard -> Egress` 通道。
 - 被测试目标通过 `matchcore::matchcore` 公共目标引用。
 
 ## 使用约束

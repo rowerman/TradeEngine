@@ -1,0 +1,103 @@
+# 盘前风控网关（RiskGate）逐特性开发与验收清单（v2 对齐版）
+
+本清单将 `RiskGate` 拆分为 **4 个阶段、13 个可独立编码与验证的 Feature**。账本持久化已统一归口至 `OmsLedger`，本模块聚焦纯内存微秒级风控、新单/撤单双分支、市价单防穿仓与双缓冲配置热更新。
+
+---
+
+## Phase 0：工程脚手架
+
+### [ ] F0.1 初始化 C++20 工程并接入 `trading_common`
+
+- **目标**：创建 `riskgate` 目录树与 `CMakeLists.txt`，链接 `trading_common`，开启 ASan / TSan 编译开关。
+- **文件位置**：`CMakeLists.txt`、`include/riskgate/`、`src/`、`tests/`
+- **测试验收**：`smoke_test` 编译通过并运行成功。
+
+---
+
+## Phase 1：无锁双缓冲与滑动时间窗原语
+
+### [ ] F1.1 无锁双缓冲配置容器 `DoubleBuffer<RiskConfig>`
+
+- **目标**：实现读写无锁的配置热更新容器，并支持从 `KV-store` 键 `rg/cfg/risk_rules` 读取/保存配置。
+- **文件位置**：`include/riskgate/common/double_buffer.h`、`include/riskgate/gateway/config_kv_store.h`
+- **必写函数**：`ReadGuard AcquireRead()`、`void Update(const RiskConfig& new_cfg)`。
+- **测试验收**：4 个读线程高频读取 + 1 个写线程每 10ms 切换配置，TSan 零告警、零字段撕裂。
+
+### [ ] F1.2 高精度滑动时间窗计数器 `SlidingWindowCounter`
+
+- **目标**：基于 `std::chrono::steady_clock` 实现毫秒级环形时间桶，分别统计下单频率与撤单频率。
+- **文件位置**：`include/riskgate/common/sliding_window.h`
+- **测试验收**：模拟跨时间窗边界推进，验证过期桶计数精确清零。
+
+---
+
+## Phase 2：基于 `Concepts` 的编译期风控流水线
+
+### [ ] F2.1 `RiskRule` Concept 与 `RiskPipeline` 组合器
+
+- **目标**：用 C++20 `Concepts` 和折叠表达式实现编译期短路风控链。
+- **文件位置**：`include/riskgate/rules/concepts.h`、`include/riskgate/rules/pipeline.h`
+- **测试验收**：构造 3 条规则验证失败时立即短路，后续规则不执行。
+
+### [ ] F2.2 价格笼子校验（涨跌停与基准价偏离）
+
+- **目标**：结合标的基准价（支持从 A 股日线昨收价加载）校验限价单价格是否在涨跌停范围内。
+- **文件位置**：`include/riskgate/rules/price_limit_rule.h`
+- **测试验收**：边界值测试（涨停价通过、超出 1 tick 拒绝）。
+
+### [ ] F2.3 自成交防范规则（`SelfTradePreventionRule`）
+
+- **目标**：维护账户在各标的上的活跃最高买价与最低卖价，拦截同账户交叉自成交挂单。
+- **文件位置**：`include/riskgate/rules/stp_rule.h`
+- **测试验收**：同账户挂 10.00 卖单后再发 10.00 买单被拒；撤掉卖单后再发买单放行。
+
+### [ ] F2.4 速率限制与撤单比规则（同时覆盖新单与撤单分支）
+
+- **目标**：新单校验每秒最大委托数；撤单校验最近窗口内撤单数与撤单比（如 > 80% 拒绝异常刷撤）。
+- **文件位置**：`include/riskgate/rules/rate_limit_rule.h`
+- **测试验收**：分别测试高频新单拦截与高频恶意撤单拦截。
+
+### [ ] F2.5 资金/持仓预冻结规则（含市价单涨停价防穿仓）
+
+- **目标**：限价买单按 `cmd.price * qty + est_fee` 冻结；**市价买单按 `upper_limit_price * qty + est_fee` 冻结**；卖单校验并冻结可用持仓；同时在 `AccountContext` 记录 `OrderFreezeRecord{orig_freeze_price, ...}`。
+- **文件位置**：`include/riskgate/rules/balance_rule.h`
+- **测试验收**：验证市价买单 `price == 0` 仍按涨停价扣减可用资金，余额不足时精确拒绝。
+
+---
+
+## Phase 3：按 `account_id` 分片与双边回报精准解冻
+
+### [ ] F3.1 `AccountContext` 价格改善差额退还与撤单解冻
+
+- **目标**：处理双边 `trading::TradeEvent`（按买方/卖方分别路由）与 `OrderCanceledEvent`，按 `orig_freeze_price` 释放冻结并将 `(orig_freeze_price - exec_price) * qty` 退回 `available_cash`。
+- **文件位置**：`include/riskgate/account/account_context.h`、`src/account/account_context.cc`
+- **测试验收**：10.50 挂买单冻结 1050 元，分别以 10.20 成交 60 股、撤单 40 股，验证实扣 612 元、退还 438 元，冻结余额精确归零。
+
+### [ ] F3.2 M 个 `RiskShard` 线程组装与 `MatchCore` MPSC 对接
+
+- **目标**：实现按 `account_id % M` 路由的多分片风控网关，校验完成后携带 `req_id` 回传 `RiskDecision` 唤醒 `OmsLedger`（由 `OmsLedger` 落盘冻结后统一投递 `MatchCore` 的 MPSC 入口队列）。
+- **文件位置**：`include/riskgate/account/risk_shard.h`、`include/riskgate/gateway/risk_gateway.h`
+- **测试验收**：与 `MatchCore` 联调跑通 10 万笔多账户交叉订单，TSan 零竞态且全账户资金守恒。
+
+### [ ] F3.3 MatchCore Egress 回报适配器
+
+- **目标**：实现 `riskgate::MatchCoreEventAdapter`，作为 `matchcore::MatchEventSink` 接收 Egress 分发的 `trading::MatchEvent`。适配器在 Egress 返回前复制事件，并将成交回报分别路由到 `maker_account_id % M` 与 `taker_account_id % M` 对应 `RiskShard`；单边订单事件按 `account_id % M` 路由。
+- **文件位置**：`include/riskgate/gateway/matchcore_event_adapter.h`、`src/gateway/matchcore_event_adapter.cc`、`tests/integration/matchcore_event_adapter_test.cc`、`CMakeLists.txt`
+- **核心约束**：所有 RiskShard 入口队列均有界，队列满时阻塞反压；同一 `TradeEvent` 必须向买卖双方各投递一次，不能因账户相同而漏掉任一角色。
+- **测试验收**：覆盖 Ack、Canceled、Rejected 和跨不同账户的 TradeEvent；验证路由目标、事件复制、FIFO 与会话计数一致；并发投递测试通过 TSan 和 ASan。
+
+---
+
+## Phase 4：冷启动头寸同步接口与性能基准
+
+### [ ] F4.1 启动状态灌入接口（`LoadInitialState`）
+
+- **目标**：提供由联动层调用的初始化接口，从 `OmsLedger` 权威账本批量加载初始资金、持仓及未决挂单的 `OrderFreezeRecord`，确保重启后与持久化账本 100% 一致。
+- **文件位置**：`src/gateway/risk_gateway.cc`
+- **测试验收**：注入含活跃挂单的初始快照后，补发成交/撤单回报，验证解冻与资金计算零误差。
+
+### [ ] F4.2 编译期静态组合 vs 虚函数多态延迟基准测试
+
+- **目标**：量化对比 `RiskPipeline<Rules...>` 与传统虚函数列表在 1,000 万次校验下的延迟差异。
+- **文件位置**：`tests/bench/pipeline_bench.cc`
+- **测试验收**：输出单次校验纳秒级对比报告。

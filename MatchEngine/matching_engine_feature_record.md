@@ -68,7 +68,7 @@
 - **文件位置**：`include/matchcore/engine/sequencer.h`、`include/matchcore/engine/matching_shard.h`
 - **测试验收**：4 个分片线程并发撮合 100 万笔多标的订单，TSan 零告警。
 
-### [ ] F3.2 `EgressRouter` 单线程汇总与 `feed_seq_num` 全局连续重编
+### [x] F3.2 `EgressRouter` 单线程汇总与 `feed_seq_num` 全局连续重编
 
 - **目标**：轮询 N 个分片的输出 SPSC 队列，从持久化断点续接并统一分配严格单调递增（步长 +1）的 `feed_seq_num`（同时 `trade_id` 使用 `RaftPD::IdAllocator` 预分配号段，重启不归零），封装为 48 字节 `trading::MarketFeedFrame` 推送给 `FeedHub`，同时分发 `trading::MatchEvent` 给 `RiskGate` 与 `OmsLedger`。
 - **文件位置**：`include/matchcore/engine/egress_router.h`、`src/engine/egress_router.cc`
@@ -79,6 +79,13 @@
 - **目标**：使用 `std::chrono::steady_clock` 统计 100 万笔指令的吞吐与 P50/P99/P99.9 延迟。
 - **文件位置**：`tests/bench/match_bench.cc`
 - **测试验收**：产出 `std::allocator` vs `std::pmr` 对象池的延迟对比数据。
+
+### [ ] F3.4 RaftPD 成交号段适配器
+
+- **目标**：实现 `RaftPDTradeIdRangeAdapter`，将 `raftpd::IdAllocator::AllocateRange(count, first_id, last_id)` 适配为 `TradeIdRangeAllocator`，供 Egress 预取连续成交号段；RaftPD 返回不可用或状态错误时向 Egress 传播失败，由 Egress 保留待处理成交。
+- **文件位置**：`include/matchcore/integration/raft_trade_id_adapter.h`、`src/integration/raft_trade_id_adapter.cc`、`CMakeLists.txt`
+- **核心约束**：通过可配置的 `RAFTPD_SOURCE_DIR` 接入 RaftPD 元数据目标；Egress 核心不直接包含 RaftPD 类型。适配器负责把状态码映射为 `Acquire` 的布尔结果，并保证切换后的号段不回退。
+- **测试验收**：使用内存 `ReserveBatch` 构造 `raftpd::IdAllocator`，覆盖首批号段、号段耗尽、跨号段范围和 `StepDown` 失败；验证 Egress 输出成交 ID 严格唯一且递增。
 
 ---
 

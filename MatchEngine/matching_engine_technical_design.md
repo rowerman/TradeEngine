@@ -143,11 +143,12 @@ struct PriceLevel {
 
 ```text
 matchcore/
-├── CMakeLists.txt           # 依赖 trading_common (INTERFACE 库)
+├── CMakeLists.txt           # 依赖 trading_common；适配器可选依赖 RaftPD
 ├── include/matchcore/
 │   ├── common/              # spsc_queue.h, mpsc_queue.h, timing.h
 │   ├── book/                # order_node.h, price_level.h, order_book.h, pmr_pool.h
 │   ├── engine/              # matching_shard.h, sequencer.h, egress_router.h, engine.h
+│   ├── integration/         # raft_trade_id_adapter.h
 │   └── persist/             # kv_snapshot_store.h, recovery_loader.h
 ├── src/
 └── tests/
@@ -167,6 +168,18 @@ concept MatchOutputSink = requires(T sink, const trading::MatchEvent& ev,
                                    const trading::L2LevelDelta& l2) {
   { sink.OnMatchEvent(ev) } -> std::same_as<void>;
   { sink.OnL2Delta(l2) } -> std::same_as<void>;
+};
+
+// Egress 成交号段来源；生产实现适配 raftpd::IdAllocator::AllocateRange。
+struct TradeIdRange {
+  trading::TradeId first;
+  trading::TradeId last;
+};
+
+class TradeIdRangeAllocator {
+ public:
+  virtual ~TradeIdRangeAllocator() = default;
+  virtual bool Acquire(std::size_t min_count, TradeIdRange& output) = 0;
 };
 
 // 快照与日志持久化后端（生产接 KV-store/RaftProxy，单测用内存 Mock）
@@ -202,5 +215,5 @@ class SnapshotBackend {
 | :--- | :--- | :--- | :--- |
 | M1 | 并发队列与 PMR 对象池 | `alignas(64)` SPSC 队列、MPSC 入口队列、`std::pmr` 对象池 | 千万级消息并发零丢失，TSan 零告警，热路径零 `operator new` |
 | M2 | `OrderBook` 与双边事件 | 侵入式价位链表、Limit/Market/IOC/FOK/Cancel、双边 `TradeEvent` 与 `L2LevelDelta` | 全套撮合规则单测与 L2 增量对拍 100% 一致 |
-| M3 | 多分片与 `Egress` 连续重编 | `Sequencer` + N 个 `MatchingShard` + `EgressRouter`（统一赋 `feed_seq_num`） | 多分片高并发下 `feed_seq_num` 严格连续单调，百万压测输出延迟分位 |
+| M3 | 多分片、`Egress` 连续重编与外部适配 | `Sequencer` + N 个 `MatchingShard` + `EgressRouter` + `RaftPDTradeIdRangeAdapter` | 多分片高并发下 `feed_seq_num` 严格连续单调，RaftPD 号段续接无重复 |
 | M4 | 带 `snap_id` 的 KV 持久化 | `SnapshotBackend` 对接 `KV-store`，实现世代快照、旧快照清理与崩溃重放 | 多次快照切换后强杀重启，盘口零僵尸单且 100% 还原 |

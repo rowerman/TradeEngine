@@ -11,7 +11,7 @@
 
 - 依赖 `OrderBook` 执行订单撮合、撤单和 L2 增量生成。
 - 输入队列由 `Sequencer` 持有并通过构造函数注入。
-- 输出通道后续由 `EgressRouter` 消费。
+- 输出通道由 `EgressRouter` 单线程轮询消费。
 
 ## 使用约束
 

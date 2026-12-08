@@ -36,6 +36,7 @@ add_library(
   matchcore
   STATIC
     src/book/order_book.cc
+    src/engine/egress_router.cc
 )
 add_library(matchcore::matchcore ALIAS matchcore)
 
