@@ -75,17 +75,23 @@ class OrderBook {
   // 处理一条新单或撤单命令，并通过 sink 按发生顺序发布事件。
   template <MatchOutputSink Sink>
   bool Process(const trading::OrderCommand& command, Sink& sink) {
-    if (command.symbol_id != symbol_id_) {
-      return Reject(command, trading::RejectReason::kInvalidOrder, sink);
-    }
+    return ProcessCommand(command, std::nullopt, sink);
+  }
 
-    switch (command.cmd_type) {
-      case trading::CmdType::kNewOrder:
-        return SubmitNewOrder(command, sink);
-      case trading::CmdType::kCancelOrder:
-        return CancelOrder(command, sink);
-    }
-    return Reject(command, trading::RejectReason::kInvalidOrder, sink);
+  // 使用 Sequencer 分配的全局序号处理命令。
+  template <MatchOutputSink Sink>
+  bool Process(const trading::OrderCommand& command,
+               trading::SeqNum seq_num, Sink& sink) {
+    return ProcessCommand(command, seq_num, sink);
+  }
+
+  // 返回活动订单的全局定序号，订单不存在时返回空。
+  [[nodiscard]] std::optional<trading::SeqNum> OrderSequence(
+      trading::OrderId order_id) const noexcept {
+    const auto order_it = orders_.find(order_id);
+    return order_it == orders_.end()
+               ? std::nullopt
+               : std::optional<trading::SeqNum>(order_it->second->seq_num);
   }
 
   [[nodiscard]] trading::SymbolId symbol_id() const noexcept {
@@ -134,6 +140,22 @@ class OrderBook {
   }
 
  private:
+  template <MatchOutputSink Sink>
+  bool ProcessCommand(const trading::OrderCommand& command,
+                      std::optional<trading::SeqNum> seq_num, Sink& sink) {
+    if (command.symbol_id != symbol_id_) {
+      return Reject(command, trading::RejectReason::kInvalidOrder, sink);
+    }
+
+    switch (command.cmd_type) {
+      case trading::CmdType::kNewOrder:
+        return SubmitNewOrder(command, seq_num, sink);
+      case trading::CmdType::kCancelOrder:
+        return CancelOrder(command, sink);
+    }
+    return Reject(command, trading::RejectReason::kInvalidOrder, sink);
+  }
+
   using LevelValue = std::pair<const trading::Price, PriceLevel>;
   using LevelAllocator = std::pmr::polymorphic_allocator<LevelValue>;
   using BidLevels =
@@ -146,7 +168,8 @@ class OrderBook {
       std::pmr::unordered_map<trading::OrderId, OrderNode*>;
 
   template <MatchOutputSink Sink>
-  bool SubmitNewOrder(const trading::OrderCommand& command, Sink& sink) {
+  bool SubmitNewOrder(const trading::OrderCommand& command,
+                      std::optional<trading::SeqNum> seq_num, Sink& sink) {
     if (!detail::IsValidNewOrderCommand(command, symbol_id_) ||
         orders_.contains(command.order_id)) {
       return Reject(command, trading::RejectReason::kInvalidOrder, sink);
@@ -166,7 +189,9 @@ class OrderBook {
 
     OrderNode local_node;
     OrderNode& taker = pooled_node != nullptr ? *pooled_node : local_node;
-    InitializeTaker(taker, command, next_sequence_++);
+    const trading::SeqNum order_seq_num =
+        seq_num.has_value() ? *seq_num : next_sequence_++;
+    InitializeTaker(taker, command, order_seq_num);
     sink.OnMatchEvent(detail::MakeAckEvent(command));
     Match(taker, command, sink);
 

@@ -62,7 +62,7 @@
 
 ## Phase 3：多分片引擎与 `Egress` 连续编号汇总
 
-### [ ] F3.1 `Sequencer` 与 N 个 `MatchingShard` 流水线
+### [x] F3.1 `Sequencer` 与 N 个 `MatchingShard` 流水线
 
 - **目标**：实现 `MpscQueue -> Sequencer(赋 seq_num) -> N 条 SPSC -> MatchingShard(按 symbol_id % N)`。
 - **文件位置**：`include/matchcore/engine/sequencer.h`、`include/matchcore/engine/matching_shard.h`

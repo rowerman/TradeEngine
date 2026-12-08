@@ -136,3 +136,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(order_book_test)
+
+add_executable(
+  engine_pipeline_test
+  engine/pipeline_test.cc
+)
+
+target_link_libraries(
+  engine_pipeline_test
+  PRIVATE
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  engine_pipeline_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(engine_pipeline_test)

@@ -13,7 +13,7 @@
 - 依赖 `OrderNode`、`PriceLevel` 和 `OrderPool` 管理订单与价位内 FIFO。
 - 使用 `std::pmr` 有序价位表和活动订单索引。
 - 依赖 `trading_common/events.h` 的订单命令与公共事件契约。
-- 后续由 `MatchingShard` 独占调用。
+- 由 `MatchingShard` 独占调用，并使用其传入的全局定序号记录挂单。
 
 ## 撮合规则
 
@@ -28,6 +28,7 @@
 
 - `OrderBook` 不是线程安全的，每个实例只能由一个撮合线程访问。
 - 活动订单只允许一个 `order_id`，节点由 `OrderPool` 释放。
+- 已定序命令应调用带 `seq_num` 的 `Process` 重载，避免订单节点使用局部序号。
 - 输出接收器必须同时实现 `OnMatchEvent` 和 `OnL2Delta`。
 - 后续修改 L2 增量逻辑时必须保持当前成交和订单状态更新顺序。
 - 修改成交事件字段时需同步 `trading_common` 契约和下游 OMS/RiskGate。
