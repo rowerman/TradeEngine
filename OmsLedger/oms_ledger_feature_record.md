@@ -63,7 +63,7 @@
 - **文件位置**：`include/omsledger/coro/report_dispatcher.h`
 - **测试验收**：端到端模拟挂单 → 部分成交 → 撤单事件流，验证状态机同步推进。
 
-### [ ] F2.4 MatchCore Egress 回报适配器
+### [x] F2.4 MatchCore Egress 回报适配器
 
 - **目标**：实现 `omsledger::MatchCoreEventAdapter`，作为 `matchcore::MatchEventSink` 接收 Egress 分发的 `trading::MatchEvent`；在 Egress 调用返回前复制事件并写入 `ReportDispatcher` 的有界输入队列，保持 FIFO 与完整 variant 类型。
 - **文件位置**：`include/omsledger/integration/matchcore_event_adapter.h`、`src/integration/matchcore_event_adapter.cc`、`tests/integration/matchcore_event_adapter_test.cc`、`CMakeLists.txt`

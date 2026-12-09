@@ -19,6 +19,13 @@ set(
   "trading_common source directory"
 )
 
+set(
+  OMSLEDGER_MATCHCORE_SOURCE_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../MatchEngine"
+  CACHE PATH
+  "MatchCore source directory"
+)
+
 if(NOT TARGET trading_common::trading_common)
   if(NOT EXISTS "${TRADING_COMMON_SOURCE_DIR}/CMakeLists.txt")
     message(
@@ -30,6 +37,15 @@ if(NOT TARGET trading_common::trading_common)
   add_subdirectory(
     "${TRADING_COMMON_SOURCE_DIR}"
     "${CMAKE_BINARY_DIR}/_deps/trading_common"
+  )
+endif()
+
+if(NOT EXISTS
+   "${OMSLEDGER_MATCHCORE_SOURCE_DIR}/include/matchcore/engine/egress_router.h")
+  message(
+    FATAL_ERROR
+    "MatchCore headers not found at ${OMSLEDGER_MATCHCORE_SOURCE_DIR}; "
+    "set OMSLEDGER_MATCHCORE_SOURCE_DIR to its source directory"
   )
 endif()
 
@@ -229,6 +245,7 @@ add_library(
     src/coro/order_pipeline.cc
     src/coro/report_dispatcher.cc
     src/coro/risk_awaiter.cc
+    src/integration/matchcore_event_adapter.cc
     src/state/state_machine.cc
     src/state/idempotency.cc
 )
@@ -240,6 +257,7 @@ target_include_directories(
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
+    $<BUILD_INTERFACE:${OMSLEDGER_MATCHCORE_SOURCE_DIR}/include>
 )
 target_link_libraries(
   omsledger

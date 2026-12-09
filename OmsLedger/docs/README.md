@@ -12,15 +12,17 @@ Phase 0 已建立可链接 `trading_common` 与 `RaftProxy` 客户端的工程�
 - [风控协程唤醒桥](coro/risk_awaiter.md)
 - [订单协程流水线](coro/order_pipeline.md)
 - [回报分发器](coro/report_dispatcher.md)
+- [MatchCore Egress 回报适配器](integration/matchcore_event_adapter.md)
 - [构建系统](build_system.md)
 
 ## 依赖关系
 
 - 依赖同级 `trading_common` 的公共交易类型。
+- 复用同级 `MatchEngine` 的 `MatchEventSink` 接口。
 - 通过 `raftproxy_txn` 接入 RaftProxy MVCC 客户端能力。
 - 通过 `raftpd_metadata` 接入全局订单号段分配。
-- 风控唤醒桥、订单协程流水线和回报分发器已实现；清结算事务和权威账本
-  存储尚未实现。
+- 风控唤醒桥、订单协程流水线、回报分发器和 MatchCore 回报适配器已实现；
+  清结算事务和权威账本存储尚未实现。
 
 ## 修改约束
 

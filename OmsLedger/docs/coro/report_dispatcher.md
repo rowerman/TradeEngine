@@ -5,6 +5,7 @@
 `ReportDispatcher` 消费 `trading::MatchEvent`，并维护已接单订单的
 `OrderStateMachine`：
 
+- 提供有界输入队列，生产端满队列时阻塞，消费端按 FIFO 读取；
 - 订单 Ack、撤单完成和新单拒绝按单边 `order_id` 路由；
 - 双边 `TradeEvent` 同时路由给 maker 与 taker；
 - 双边状态均成功推进后，调用一次清结算事务端口；
@@ -17,13 +18,15 @@
 ## 调用关系
 
 - 被哪些模块调用：后续 MatchCore Egress 适配器或回报消费线程调用
-  `Dispatch()`。
+  `Enqueue()` 和 `Dispatch()`。
 - 调用了哪些模块：`OrderStateMachine` 执行状态跃迁，并通过
   `ReportTransactionSink` 接入 RaftProxy 持久化与清结算。
 
 ## 修改注意事项
 
 - 同一订单的事件必须串行进入分发器。
+- 队列采用单生产、单消费模型；读取事件后由消费线程调用 `Dispatch()`。
+- 队列满时生产端必须等待，不能跳过、合并或覆盖事件。
 - 双边成交必须同时在两个副本上应用成功后才能触发清算。
 - 清算或单边状态提交失败时不能替换原状态机。
 - 重复成交和终态迟到事件不得重复触发清算。

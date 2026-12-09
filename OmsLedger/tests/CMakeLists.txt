@@ -159,3 +159,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(report_dispatcher_test)
+
+add_executable(
+  matchcore_event_adapter_test
+  integration/matchcore_event_adapter_test.cc
+)
+
+target_link_libraries(
+  matchcore_event_adapter_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  matchcore_event_adapter_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(matchcore_event_adapter_test)

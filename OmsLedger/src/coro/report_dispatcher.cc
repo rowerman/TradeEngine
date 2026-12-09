@@ -1,5 +1,6 @@
 #include "omsledger/coro/report_dispatcher.h"
 
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -23,8 +24,12 @@ trading::OrderId EventOrderId(const trading::MatchEvent& event) noexcept {
 }  // namespace
 
 ReportDispatcher::ReportDispatcher(
-    ReportTransactionSink& transaction)
-    : transaction_(transaction) {}
+    ReportTransactionSink& transaction, std::size_t queue_capacity)
+    : transaction_(transaction), queue_(queue_capacity) {
+  if (queue_capacity == 0) {
+    throw std::invalid_argument("ReportDispatcher 队列容量不能为 0");
+  }
+}
 
 bool ReportDispatcher::RegisterOrder(
     OrderMachineContext context, OrderState initial_state) {
@@ -42,6 +47,67 @@ const OrderStateMachine* ReportDispatcher::FindOrder(
     trading::OrderId order_id) const noexcept {
   const auto found = orders_.find(order_id);
   return found == orders_.end() ? nullptr : &found->second;
+}
+
+void ReportDispatcher::Enqueue(trading::MatchEvent event) {
+  {
+    std::unique_lock lock{queue_mutex_};
+    not_full_.wait(lock, [this] {
+      return queue_size_ < queue_.size();
+    });
+    queue_[(queue_head_ + queue_size_) % queue_.size()] =
+        std::move(event);
+    ++queue_size_;
+  }
+  not_empty_.notify_one();
+}
+
+bool ReportDispatcher::TryPop(trading::MatchEvent& event) {
+  {
+    std::lock_guard lock{queue_mutex_};
+    if (queue_size_ == 0) {
+      return false;
+    }
+    event = std::move(queue_[queue_head_]);
+    queue_head_ = (queue_head_ + 1) % queue_.size();
+    --queue_size_;
+  }
+  not_full_.notify_one();
+  return true;
+}
+
+std::optional<trading::MatchEvent> ReportDispatcher::WaitPop(
+    std::stop_token stop_token) {
+  std::optional<trading::MatchEvent> event;
+  {
+    std::unique_lock lock{queue_mutex_};
+    not_empty_.wait(lock, stop_token, [this] {
+      return queue_size_ != 0;
+    });
+    if (queue_size_ == 0) {
+      return std::nullopt;
+    }
+    event.emplace(std::move(queue_[queue_head_]));
+    queue_head_ = (queue_head_ + 1) % queue_.size();
+    --queue_size_;
+  }
+  not_full_.notify_one();
+  return event;
+}
+
+std::size_t ReportDispatcher::capacity() const {
+  std::lock_guard lock{queue_mutex_};
+  return queue_.size();
+}
+
+std::size_t ReportDispatcher::size() const {
+  std::lock_guard lock{queue_mutex_};
+  return queue_size_;
+}
+
+bool ReportDispatcher::empty() const {
+  std::lock_guard lock{queue_mutex_};
+  return queue_size_ == 0;
 }
 
 ReportDispatchStatus ReportDispatcher::Dispatch(

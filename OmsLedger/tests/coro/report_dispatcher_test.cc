@@ -1,5 +1,10 @@
 #include "omsledger/coro/report_dispatcher.h"
 
+#include <atomic>
+#include <chrono>
+#include <optional>
+#include <stdexcept>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -287,6 +292,75 @@ TEST(ReportDispatcherTest, IgnoresCancelAfterOrderIsFilled) {
             oms::ReportDispatchStatus::kIgnored);
   EXPECT_TRUE(std::holds_alternative<oms::StateFilled>(
       dispatcher.FindOrder(kTakerOrderId)->state()));
+}
+
+TEST(ReportDispatcherTest, QueueCopiesEventsAndPreservesFifo) {
+  RecordingTransactionSink transaction;
+  oms::ReportDispatcher dispatcher(transaction, 4);
+  trading::TradeEvent trade = MakeTrade(1, 30, 70, 70);
+
+  dispatcher.Enqueue(trade);
+  trade.trade_id = 99;
+  dispatcher.Enqueue(MakeAck(
+      kMakerOrderId, kMakerAccountId, trading::Side::kSell));
+
+  EXPECT_EQ(dispatcher.capacity(), 4U);
+  EXPECT_EQ(dispatcher.size(), 2U);
+  EXPECT_FALSE(dispatcher.empty());
+
+  trading::MatchEvent first;
+  ASSERT_TRUE(dispatcher.TryPop(first));
+  const auto* first_trade =
+      std::get_if<trading::TradeEvent>(&first);
+  ASSERT_NE(first_trade, nullptr);
+  EXPECT_EQ(first_trade->trade_id, 1U);
+
+  std::stop_source stop_source;
+  std::optional<trading::MatchEvent> second =
+      dispatcher.WaitPop(stop_source.get_token());
+  ASSERT_TRUE(second.has_value());
+  EXPECT_TRUE(std::holds_alternative<trading::OrderAckEvent>(*second));
+
+  EXPECT_FALSE(dispatcher.TryPop(first));
+  EXPECT_TRUE(dispatcher.empty());
+
+  stop_source.request_stop();
+  EXPECT_FALSE(dispatcher.WaitPop(stop_source.get_token()).has_value());
+}
+
+TEST(ReportDispatcherTest, QueueBlocksProducerWhenCapacityIsReached) {
+  RecordingTransactionSink transaction;
+  oms::ReportDispatcher dispatcher(transaction, 1);
+  dispatcher.Enqueue(MakeAck(
+      kMakerOrderId, kMakerAccountId, trading::Side::kSell));
+
+  std::atomic<bool> started{false};
+  std::atomic<bool> finished{false};
+  std::jthread producer([&] {
+    started.store(true, std::memory_order_release);
+    dispatcher.Enqueue(MakeTrade(1, 30, 70, 70));
+    finished.store(true, std::memory_order_release);
+  });
+
+  while (!started.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_FALSE(finished.load(std::memory_order_acquire));
+
+  trading::MatchEvent event;
+  ASSERT_TRUE(dispatcher.TryPop(event));
+  producer.join();
+  EXPECT_TRUE(finished.load(std::memory_order_acquire));
+  ASSERT_TRUE(dispatcher.TryPop(event));
+  EXPECT_TRUE(std::holds_alternative<trading::TradeEvent>(event));
+}
+
+TEST(ReportDispatcherTest, QueueRejectsZeroCapacity) {
+  RecordingTransactionSink transaction;
+  EXPECT_THROW(
+      oms::ReportDispatcher dispatcher(transaction, 0),
+      std::invalid_argument);
 }
 
 }  // namespace
