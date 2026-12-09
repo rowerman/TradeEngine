@@ -30,11 +30,11 @@
 - **文件位置**：`include/omsledger/state/state_machine.h`、`src/state/state_machine.cc`
 - **测试验收**：构造“部分成交 → 撤单”、“全成 → 迟到撤单拒绝”、“重复 `trade_id`”等乱序用例，验证最终状态精确。
 
-### [ ] F1.3 客户端幂等键校验器（`IdempotencyGuard`）
+### [x] F1.3 客户端幂等键校验器（`IdempotencyGuard`）
 
 - **目标**：通过 `oms/idem/{account_id}/{client_order_id}` 防止重试生成重复订单，并接入 `RaftPD::IdAllocator` 号段分配全局单调递增 `order_id`（重启不回退）。
-- **文件位置**：`include/omsledger/state/idempotency.h`
-- **测试验收**：同 `(account_id, client_order_id)` 连续提交两次，返回完全相同的 `order_id`。
+- **文件位置**：`include/omsledger/state/idempotency.h`、`src/state/idempotency.cc`、`tests/state/idempotency_test.cc`
+- **测试验收**：同 `(account_id, client_order_id)` 连续提交两次返回完全相同的 `order_id`；并发写入冲突时返回 KV 中胜出的订单号。
 
 ---
 

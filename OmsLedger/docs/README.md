@@ -8,13 +8,15 @@ Phase 0 已建立可链接 `trading_common` 与 `RaftProxy` 客户端的工程�
 
 - [订单状态](state/order_state.md)
 - [订单状态机](state/state_machine.md)
+- [客户端幂等键](state/idempotency.md)
 - [构建系统](build_system.md)
 
 ## 依赖关系
 
 - 依赖同级 `trading_common` 的公共交易类型。
 - 通过 `raftproxy_txn` 接入 RaftProxy MVCC 客户端能力。
-- 状态机、幂等器、清结算和权威账本存储尚未实现。
+- 通过 `raftpd_metadata` 接入全局订单号段分配。
+- 协程编排、清结算和权威账本事务存储尚未实现。
 
 ## 修改约束
 

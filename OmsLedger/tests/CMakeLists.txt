@@ -67,3 +67,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(state_machine_test)
+
+add_executable(
+  idempotency_test
+  state/idempotency_test.cc
+)
+
+target_link_libraries(
+  idempotency_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  idempotency_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(idempotency_test)

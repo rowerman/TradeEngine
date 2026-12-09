@@ -131,10 +131,103 @@ if(NOT TARGET raftproxy_txn)
   )
 endif()
 
+set(
+  OMSLEDGER_RAFTPD_SOURCE_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../Raft/RaftPD"
+  CACHE PATH
+  "RaftPD source directory"
+)
+set(
+  OMSLEDGER_RAFTKV_SOURCE_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../Raft/RaftKV"
+  CACHE PATH
+  "RaftKV source directory"
+)
+
+if(TARGET raftpd_metadata)
+  set(OMSLEDGER_RAFTPD_METADATA_TARGET raftpd_metadata)
+else()
+  if(NOT EXISTS "${OMSLEDGER_RAFTPD_SOURCE_DIR}/CMakeLists.txt")
+    message(
+      FATAL_ERROR
+      "RaftPD not found at ${OMSLEDGER_RAFTPD_SOURCE_DIR}; "
+      "set OMSLEDGER_RAFTPD_SOURCE_DIR to its source directory"
+    )
+  endif()
+  if(NOT EXISTS "${OMSLEDGER_RAFTKV_SOURCE_DIR}/CMakeLists.txt")
+    message(
+      FATAL_ERROR
+      "RaftKV not found at ${OMSLEDGER_RAFTKV_SOURCE_DIR}; "
+      "set OMSLEDGER_RAFTKV_SOURCE_DIR to its source directory"
+    )
+  endif()
+
+  include(ExternalProject)
+  set(
+    OMSLEDGER_RAFTPD_BUILD_DIR
+    "${CMAKE_BINARY_DIR}/_deps/omsledger_raftpd"
+  )
+  set(
+    OMSLEDGER_RAFTPD_METADATA_LIBRARY
+    "${OMSLEDGER_RAFTPD_BUILD_DIR}/libraftpd_metadata.a"
+  )
+  set(
+    OMSLEDGER_RAFTPD_CMAKE_ARGS
+    "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+    "-DRAFTKV_SOURCE_DIR=${OMSLEDGER_RAFTKV_SOURCE_DIR}"
+    "-DENABLE_ASAN=${OMSLEDGER_ENABLE_ASAN}"
+    "-DENABLE_TSAN=${OMSLEDGER_ENABLE_TSAN}"
+    "-DVCPKG_MANIFEST_INSTALL=OFF"
+  )
+  if(CMAKE_TOOLCHAIN_FILE)
+    list(APPEND OMSLEDGER_RAFTPD_CMAKE_ARGS
+      "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+    )
+  endif()
+  if(VCPKG_INSTALLED_DIR)
+    list(APPEND OMSLEDGER_RAFTPD_CMAKE_ARGS
+      "-DVCPKG_INSTALLED_DIR=${VCPKG_INSTALLED_DIR}"
+    )
+  endif()
+
+  ExternalProject_Add(
+    omsledger_raftpd_external
+    SOURCE_DIR "${OMSLEDGER_RAFTPD_SOURCE_DIR}"
+    BINARY_DIR "${OMSLEDGER_RAFTPD_BUILD_DIR}"
+    CMAKE_ARGS ${OMSLEDGER_RAFTPD_CMAKE_ARGS}
+    BUILD_COMMAND
+      "${CMAKE_COMMAND}" --build <BINARY_DIR>
+      --config <CONFIG> --target raftpd_metadata
+    BUILD_BYPRODUCTS "${OMSLEDGER_RAFTPD_METADATA_LIBRARY}"
+    INSTALL_COMMAND ""
+    UPDATE_COMMAND ""
+    EXCLUDE_FROM_ALL
+  )
+
+  add_library(omsledger_raftpd_metadata STATIC IMPORTED GLOBAL)
+  set_target_properties(
+    omsledger_raftpd_metadata
+    PROPERTIES
+      IMPORTED_LOCATION "${OMSLEDGER_RAFTPD_METADATA_LIBRARY}"
+  )
+  target_include_directories(
+    omsledger_raftpd_metadata
+    INTERFACE
+      "${OMSLEDGER_RAFTPD_SOURCE_DIR}/include"
+      "${OMSLEDGER_RAFTKV_SOURCE_DIR}/include"
+  )
+  add_dependencies(
+    omsledger_raftpd_metadata
+    omsledger_raftpd_external
+  )
+  set(OMSLEDGER_RAFTPD_METADATA_TARGET omsledger_raftpd_metadata)
+endif()
+
 add_library(
   omsledger
   STATIC
     src/state/state_machine.cc
+    src/state/idempotency.cc
 )
 add_library(omsledger::omsledger ALIAS omsledger)
 
@@ -150,6 +243,7 @@ target_link_libraries(
   PUBLIC
     trading_common::trading_common
     raftproxy_txn
+    ${OMSLEDGER_RAFTPD_METADATA_TARGET}
     omsledger_build_options
 )
 target_compile_options(
