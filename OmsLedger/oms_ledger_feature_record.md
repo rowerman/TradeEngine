@@ -6,7 +6,7 @@
 
 ## Phase 0：工程脚手架
 
-### [ ] F0.1 初始化 C++20 工程并接入 `trading_common`
+### [x] F0.1 初始化 C++20 工程并接入 `trading_common`
 
 - **目标**：创建 `omsledger` 工程骨架，链接 `trading_common` 与 `RaftProxy` 客户端库，启用 ASan/TSan。
 - **文件位置**：`CMakeLists.txt`、`include/omsledger/`、`src/`、`tests/`
