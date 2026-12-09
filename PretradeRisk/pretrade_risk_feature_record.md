@@ -23,11 +23,11 @@
 - **必写函数**：`ReadGuard AcquireRead()`、`void Update(const RiskConfig& new_cfg)`。
 - **测试验收**：4 个读线程高频读取 + 1 个写线程每 10ms 切换配置，验证 `version` 与关联价格字段一致，TSan 零告警、零字段撕裂；配置 KV 往返、CRC、缺失键和写入失败路径测试通过。
 
-### [ ] F1.2 高精度滑动时间窗计数器 `SlidingWindowCounter`
+### [x] F1.2 高精度滑动时间窗计数器 `SlidingWindowCounter`
 
-- **目标**：基于 `std::chrono::steady_clock` 实现毫秒级环形时间桶，分别统计下单频率与撤单频率。
+- **目标**：基于 `std::chrono::steady_clock` 实现 1ms 环形时间桶；默认统计最近 1000ms，支持 `Record()`、`Count()`、显式 `TimePoint` 和 `Reset()`，分别实例化统计下单与撤单频率。
 - **文件位置**：`include/riskgate/common/sliding_window.h`
-- **测试验收**：模拟跨时间窗边界推进，验证过期桶计数精确清零。
+- **测试验收**：模拟精确跨时间窗边界、环形槽复用和大时间跳跃，验证过期桶计数精确清零；非法窗口长度被拒绝。
 
 ---
 

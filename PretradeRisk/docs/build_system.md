@@ -34,3 +34,4 @@ ASan 与 TSan 开关互斥，只支持 GCC 或 Clang。
 - `smoke_test`：验证工程和 `trading_common` 公共契约接入。
 - `double_buffer_test`：验证配置快照稳定性和 4 读 1 写并发一致性。
 - `config_kv_store_test`：验证配置版本、KV 失败、CRC、确定性编码和往返。
+- `sliding_window_test`：验证毫秒边界、环形桶复用、时间跳跃和清零。
