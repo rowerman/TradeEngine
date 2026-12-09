@@ -12,6 +12,7 @@
 - [PriceLimitRule 价格笼子](rules/price_limit_rule.md)
 - [SelfTradePreventionRule 自成交防范](rules/stp_rule.md)
 - [RateLimitRule 速率限制与撤单比](rules/rate_limit_rule.md)
+- [BalanceRule 资金与持仓预冻结](rules/balance_rule.md)
 
 ## 设计依据
 

@@ -39,3 +39,4 @@ ASan 与 TSan 开关互斥，只支持 GCC 或 Clang。
 - `price_limit_rule_test`：验证涨跌停边界、tick 对齐、市价单保守价和缺失标的。
 - `stp_rule_test`：验证自成交拦截、撤单释放、价位维护和市价单判断。
 - `rate_limit_rule_test`：验证新单/撤单频率、撤单比边界和窗口恢复。
+- `balance_rule_test`：验证买单资金、市价单涨停价冻结、手续费、持仓和溢出。

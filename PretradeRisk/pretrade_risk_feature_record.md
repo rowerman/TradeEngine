@@ -57,11 +57,11 @@
 - **文件位置**：`include/riskgate/rules/rate_limit_rule.h`
 - **测试验收**：分别测试高频新单、高频撤单和高撤单比拦截；覆盖阈值边界、最小样本、窗口恢复和流水线组合。
 
-### [ ] F2.5 资金/持仓预冻结规则（含市价单涨停价防穿仓）
+### [x] F2.5 资金/持仓预冻结规则（含市价单涨停价防穿仓）
 
-- **目标**：限价买单按 `cmd.price * qty + est_fee` 冻结；**市价买单按 `upper_limit_price * qty + est_fee` 冻结**；卖单校验并冻结可用持仓；同时在 `AccountContext` 记录 `OrderFreezeRecord{orig_freeze_price, ...}`。
+- **目标**：限价买单按 `cmd.price * qty + est_fee` 冻结；市价买单按 `upper_limit_price * qty + est_fee` 冻结；卖单校验并冻结可用持仓；在账户级 `BalanceState` 记录 `OrderFreezeRecord` 和预估手续费。
 - **文件位置**：`include/riskgate/rules/balance_rule.h`
-- **测试验收**：验证市价买单 `price == 0` 仍按涨停价扣减可用资金，余额不足时精确拒绝。
+- **测试验收**：验证市价买单 `price == 0` 仍按涨停价扣减、余额不足精确拒绝；覆盖手续费 ceil、持仓冻结、重复订单、非法参数、溢出和流水线组合。
 
 ---
 

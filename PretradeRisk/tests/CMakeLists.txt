@@ -166,7 +166,29 @@ target_compile_options(
     -Werror
 )
 
+add_executable(
+  balance_rule_test
+  rules/balance_rule_test.cc
+)
+
+target_link_libraries(
+  balance_rule_test
+  PRIVATE
+    riskgate::riskgate
+    GTest::gtest_main
+)
+
+target_compile_options(
+  balance_rule_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
 include(GoogleTest)
+gtest_discover_tests(balance_rule_test)
 gtest_discover_tests(double_buffer_test)
 gtest_discover_tests(config_kv_store_test)
 gtest_discover_tests(pipeline_test)
