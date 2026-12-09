@@ -29,6 +29,7 @@ class FakeTransaction final : public oms::LedgerTransaction {
 
   oms::LedgerReadResult Get(std::string_view key) override;
   bool Put(std::string_view key, std::string value) override;
+  oms::LedgerScanResult ScanPrefix(std::string_view prefix) override;
   CommitStatus Commit() override;
 
  private:
@@ -118,6 +119,21 @@ oms::LedgerReadResult FakeTransaction::Get(std::string_view key) {
 bool FakeTransaction::Put(std::string_view key, std::string value) {
   writes_.insert_or_assign(std::string(key), std::move(value));
   return true;
+}
+
+oms::LedgerScanResult FakeTransaction::ScanPrefix(
+    std::string_view prefix) {
+  oms::LedgerScanResult result{
+      .status = oms::LedgerScanStatus::kOk,
+      .entries = {},
+      .message = {},
+  };
+  for (const auto& [key, value] : snapshot_) {
+    if (key.starts_with(prefix)) {
+      result.entries.push_back({.key = key, .value = value});
+    }
+  }
+  return result;
 }
 
 oms::LedgerTransaction::CommitStatus FakeTransaction::Commit() {

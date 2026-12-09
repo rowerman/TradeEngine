@@ -5,6 +5,7 @@
 #include <coroutine>
 #include <exception>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -204,11 +205,111 @@ class RaftProxyLedgerTransaction final : public LedgerTransaction {
     return context_.Set(key, value).ok();
   }
 
+  LedgerScanResult ScanPrefix(std::string_view prefix) override {
+    if (prefix.empty()) {
+      return {
+          .status = LedgerScanStatus::kStorageError,
+          .entries = {},
+          .message = "扫描前缀不能为空",
+      };
+    }
+    try {
+      return factory_.RunTask(ScanPrefixAsync(std::string(prefix)));
+    } catch (const std::exception& error) {
+      return {
+          .status = LedgerScanStatus::kStorageError,
+          .entries = {},
+          .message = error.what(),
+      };
+    }
+  }
+
   CommitStatus Commit() override {
     return factory_.RunTask(CommitAsync());
   }
 
  private:
+  Task<LedgerScanResult> ScanPrefixAsync(std::string prefix) {
+    const std::string start_key = "W_" + prefix;
+    const std::string end_key = "W_" + PrefixEnd(prefix);
+    std::map<std::string, std::uint64_t> latest_commits;
+    std::string cursor = start_key;
+
+    while (cursor < end_key) {
+      StatusOr<raftproxy::KvScanResult> page =
+          co_await factory_.kv_client_.ExecuteScan(
+              cursor, end_key, raftproxy::kMaxKvScanLimit);
+      if (!page.ok()) {
+        co_return MapScanFailure(page.status());
+      }
+      raftproxy::KvScanResult scan = std::move(page).value();
+      if (scan.status != raftproxy::KvResponseStatus::kOk) {
+        co_return MapScanFailure(scan);
+      }
+
+      // Write 索引按用户 Key 有序，仅保留快照时间内的最新提交。
+      for (const raftproxy::KvEntry& entry : scan.entries) {
+        StatusOr<raftproxy::MvccKey> decoded =
+            raftproxy::DecodeMvccKey(entry.key);
+        if (!decoded.ok() ||
+            decoded.value().type !=
+                raftproxy::MvccRecordType::kWrite ||
+            !decoded.value().user_key.starts_with(prefix)) {
+          co_return LedgerScanResult{
+              .status = LedgerScanStatus::kCorruptLedger,
+              .entries = {},
+              .message = "事务前缀扫描命中无效 Write 记录",
+          };
+        }
+        if (decoded.value().timestamp >
+            context_.start_ts()) {
+          continue;
+        }
+        const raftproxy::MvccKey& write = decoded.value();
+        auto [found, inserted] = latest_commits.try_emplace(
+            write.user_key, write.timestamp);
+        if (!inserted && write.timestamp > found->second) {
+          found->second = write.timestamp;
+        }
+      }
+
+      if (!scan.next_key.has_value()) {
+        break;
+      }
+      if (*scan.next_key <= cursor) {
+        co_return LedgerScanResult{
+            .status = LedgerScanStatus::kCorruptLedger,
+            .entries = {},
+            .message = "事务前缀扫描游标未向前推进",
+        };
+      }
+      cursor = std::move(*scan.next_key);
+    }
+
+    LedgerScanResult result{
+        .status = LedgerScanStatus::kOk,
+        .entries = {},
+        .message = {},
+    };
+    result.entries.reserve(latest_commits.size());
+    // 复用事务快照读，排除已删除 Key 并读取对应版本值。
+    for (const auto& [key, unused] : latest_commits) {
+      static_cast<void>(unused);
+      StatusOr<raftproxy::TxnGetResult> read =
+          co_await context_.Get(key);
+      if (!read.ok()) {
+        co_return MapScanFailure(read.status());
+      }
+      if (read.value().found) {
+        result.entries.push_back({
+            .key = key,
+            .value = std::move(read).value().value,
+        });
+      }
+    }
+    co_return result;
+  }
+
   Task<CommitStatus> CommitAsync() {
     raftkv::Status prewrite =
         co_await factory_.coordinator_.Prewrite(&context_);
@@ -236,6 +337,48 @@ class RaftProxyLedgerTransaction final : public LedgerTransaction {
                       : LedgerReadStatus::kStorageError,
         .value = {},
         .message = status.ToString(),
+    };
+  }
+
+  static std::string PrefixEnd(std::string prefix) {
+    for (std::size_t index = prefix.size(); index > 0; --index) {
+      const auto byte =
+          static_cast<unsigned char>(prefix[index - 1]);
+      if (byte != 0xffU) {
+        prefix[index - 1] =
+            static_cast<char>(byte + 1U);
+        prefix.resize(index);
+        return prefix;
+      }
+    }
+    return {};
+  }
+
+  static LedgerScanResult MapScanFailure(raftkv::Status status) {
+    return {
+        .status = IsRetryable(status)
+                      ? LedgerScanStatus::kRetryable
+                      : LedgerScanStatus::kStorageError,
+        .entries = {},
+        .message = status.ToString(),
+    };
+  }
+
+  static LedgerScanResult MapScanFailure(
+      const raftproxy::KvScanResult& result) {
+    LedgerScanStatus status = LedgerScanStatus::kStorageError;
+    if (result.status == raftproxy::KvResponseStatus::kNotLeader ||
+        result.status == raftproxy::KvResponseStatus::kTimeout ||
+        result.status == raftproxy::KvResponseStatus::kNotFound) {
+      status = LedgerScanStatus::kRetryable;
+    } else if (
+        result.status == raftproxy::KvResponseStatus::kInvalidArgument) {
+      status = LedgerScanStatus::kCorruptLedger;
+    }
+    return {
+        .status = status,
+        .entries = {},
+        .message = result.message,
     };
   }
 

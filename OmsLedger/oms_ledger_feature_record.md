@@ -74,7 +74,7 @@
 
 ## Phase 3：`RaftProxy` 唯一权威 MVCC 清结算
 
-### [ ] F3.1 `SettlementEngine` 双边成交原子清算事务
+### [x] F3.1 `SettlementEngine` 双边成交原子清算事务
 
 - **目标**：收到双边 `trading::TradeEvent` 后，根据双方订单实际 maker/taker
   角色和 `OrderRecord.fee_terms` 分别计算 `maker_fee`、`taker_fee`，在单个
@@ -83,12 +83,19 @@
   `oms/ord/{id}` 与 `oms/trd/{date}/{trade_id:020d}`。
 - **文件位置**：`include/omsledger/clearing/settlement_engine.h`、`src/clearing/settlement_engine.cc`
 - **测试验收**：在真实 `RaftProxy` + `KV-store` 集群上并发清算 1,000 笔交叉成交，期间强杀 1 个 `KV-store` Leader，验证零双花、买卖双方资金与持仓 100% 守恒。
+- **实现状态**：已实现稳定账本记录编解码、`SettlementEngine` 和真实
+  `RaftProxy` 事务工厂；8 项清算单元测试通过，三节点集成测试在 KV Leader
+  故障切换后完成 1,000 笔清算，最终余额、持仓、成交明细和重复成交幂等校验通过。
 
-### [ ] F3.2 权威启动恢复与 `StateExporter`（向 `RiskGate` 导出初始头寸）
+### [x] F3.2 权威启动恢复与 `StateExporter`（向 `RiskGate` 导出初始头寸）
 
 - **目标**：重启时从 `KV-store` 扫描全部 `oms/acct/` 与未达终态的 `oms/ord/`，导出全量账户余额、持仓与活跃挂单冻结记录供联动层一次性灌入 `RiskGate`。
 - **文件位置**：`include/omsledger/clearing/state_exporter.h`、`include/omsledger/storage/raftproxy_txn_store.h`
 - **测试验收**：模拟重启导出状态灌入空 `RiskGate`，随后补发成交与撤单回报，校验内存头寸与 KV 账本 100% 一致。
+- **实现状态**：已实现事务内 MVCC 前缀扫描、账户/持仓/Working 挂单恢复与
+  `RiskGateway::LoadInitialState()` 灌入；8 项导出单元测试、ASan/TSan 16 项
+  回归通过，真实三节点集群在 Leader 故障切换后完成 1,000 笔清算并成功导出
+  2,000 个账户。
 
 ---
 

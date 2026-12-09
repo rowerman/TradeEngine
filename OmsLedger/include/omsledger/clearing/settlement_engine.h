@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "omsledger/coro/report_dispatcher.h"
+#include "omsledger/storage/raftproxy_txn_store.h"
 
 namespace oms {
 
@@ -36,6 +37,7 @@ class LedgerTransaction {
 
   virtual LedgerReadResult Get(std::string_view key) = 0;
   virtual bool Put(std::string_view key, std::string value) = 0;
+  virtual LedgerScanResult ScanPrefix(std::string_view prefix) = 0;
 
   enum class CommitStatus {
     kCommitted,

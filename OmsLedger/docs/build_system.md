@@ -7,6 +7,7 @@
 - 同级 `trading_common` 的公共交易契约；
 - 同级 `Raft/RaftProxy` 的 `raftproxy_txn` MVCC 客户端目标；
 - 同级 `Raft/RaftPD` 的 `raftpd_metadata` 全局号段分配实现；
+- 同级 `PretradeRisk` 的账户初始状态契约与测试用 `riskgate` 目标；
 - GoogleTest 单元测试；
 - 互斥的 ASan/TSan 构建选项。
 
@@ -16,10 +17,13 @@
 - `OMSLEDGER_RAFTPROXY_SOURCE_DIR`：默认指向 `../../Raft/RaftProxy`。
 - `OMSLEDGER_RAFTPD_SOURCE_DIR`：默认指向 `../../Raft/RaftPD`。
 - `OMSLEDGER_RAFTKV_SOURCE_DIR`：默认指向 `../../Raft/RaftKV`。
+- `OMSLEDGER_RISKGATE_SOURCE_DIR`：默认指向 `../PretradeRisk`。
 - RaftProxy 使用其同级的 `RaftKV` 和 `RaftPD`，首次链接时通过
   ExternalProject 按需构建 RaftKV 静态库。
 - RaftPD 的 `raftpd_metadata` 通过独立 ExternalProject 构建，并继承本次
   OmsLedger 构建的 sanitizer 配置。
+- RiskGate 由测试目录按需引入并关闭其独立测试树，避免目标名冲突；其
+  sanitizer 配置继承 OmsLedger。
 
 ## 构建与测试
 

@@ -16,6 +16,7 @@
 
 #include "omsledger/clearing/ledger_records.h"
 #include "omsledger/clearing/settlement_engine.h"
+#include "omsledger/clearing/state_exporter.h"
 
 namespace {
 
@@ -560,6 +561,40 @@ void VerifyFinalLedger(oms::LedgerTransactionFactory& factory,
   }
 }
 
+void VerifyRecoveredState(oms::LedgerTransactionFactory& factory) {
+  oms::StateExporter exporter(
+      factory,
+      {
+          .max_attempts = 800,
+          .retry_delay = std::chrono::milliseconds(50),
+      });
+  oms::StateExportResult result = exporter.Export();
+  if (!result.ok()) {
+    throw std::runtime_error(
+        "启动状态导出失败: " + result.message);
+  }
+  if (result.accounts.size() != kTradeCount * 2) {
+    throw std::runtime_error(
+        "启动状态账户数量不正确: expected=" +
+        std::to_string(kTradeCount * 2) +
+        ", actual=" + std::to_string(result.accounts.size()));
+  }
+  for (const riskgate::AccountInitialState& account :
+       result.accounts) {
+    if (account.available_cash < 0 || account.frozen_cash != 0 ||
+        !account.active_orders.empty() ||
+        account.positions.size() != 1 ||
+        account.positions.front().symbol_id != kSymbolId ||
+        account.positions.front().frozen_qty != 0) {
+      throw std::runtime_error(
+          "启动状态账户内容不正确: account_id=" +
+          std::to_string(account.account_id));
+    }
+  }
+  Log("state export verified for " +
+      std::to_string(result.accounts.size()) + " accounts");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -632,6 +667,7 @@ int main(int argc, char** argv) {
       }
     }
     VerifyFinalLedger(*factory, deadline);
+    VerifyRecoveredState(*factory);
     std::cout << "settlement cluster integration passed: "
               << kTradeCount << " trades\n";
     return 0;

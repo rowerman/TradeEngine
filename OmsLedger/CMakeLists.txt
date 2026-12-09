@@ -26,6 +26,13 @@ set(
   "MatchCore source directory"
 )
 
+set(
+  OMSLEDGER_RISKGATE_SOURCE_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../PretradeRisk"
+  CACHE PATH
+  "RiskGate source directory"
+)
+
 if(NOT TARGET trading_common::trading_common)
   if(NOT EXISTS "${TRADING_COMMON_SOURCE_DIR}/CMakeLists.txt")
     message(
@@ -46,6 +53,15 @@ if(NOT EXISTS
     FATAL_ERROR
     "MatchCore headers not found at ${OMSLEDGER_MATCHCORE_SOURCE_DIR}; "
     "set OMSLEDGER_MATCHCORE_SOURCE_DIR to its source directory"
+  )
+endif()
+
+if(NOT EXISTS
+   "${OMSLEDGER_RISKGATE_SOURCE_DIR}/include/riskgate/account/account_context.h")
+  message(
+    FATAL_ERROR
+    "RiskGate headers not found at ${OMSLEDGER_RISKGATE_SOURCE_DIR}; "
+    "set OMSLEDGER_RISKGATE_SOURCE_DIR to its source directory"
   )
 endif()
 
@@ -250,6 +266,7 @@ add_library(
     src/clearing/ledger_records.cc
     src/clearing/raftproxy_transaction_factory.cc
     src/clearing/settlement_engine.cc
+    src/clearing/state_exporter.cc
     src/coro/order_pipeline.cc
     src/coro/report_dispatcher.cc
     src/coro/risk_awaiter.cc
@@ -266,6 +283,7 @@ target_include_directories(
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
     $<BUILD_INTERFACE:${OMSLEDGER_MATCHCORE_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${OMSLEDGER_RISKGATE_SOURCE_DIR}/include>
 )
 target_link_libraries(
   omsledger

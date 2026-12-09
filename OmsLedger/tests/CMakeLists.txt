@@ -206,6 +206,43 @@ target_compile_options(
 
 gtest_discover_tests(settlement_engine_test)
 
+if(NOT TARGET riskgate::riskgate)
+  set(omsledger_saved_build_testing "${BUILD_TESTING}")
+  set(RISKGATE_ENABLE_ASAN "${OMSLEDGER_ENABLE_ASAN}")
+  set(RISKGATE_ENABLE_TSAN "${OMSLEDGER_ENABLE_TSAN}")
+  set(BUILD_TESTING OFF)
+  add_subdirectory(
+    "${OMSLEDGER_RISKGATE_SOURCE_DIR}"
+    "${CMAKE_BINARY_DIR}/_deps/riskgate"
+    EXCLUDE_FROM_ALL
+  )
+  set(BUILD_TESTING "${omsledger_saved_build_testing}")
+endif()
+
+add_executable(
+  state_exporter_test
+  clearing/state_exporter_test.cc
+)
+
+target_link_libraries(
+  state_exporter_test
+  PRIVATE
+    omsledger::omsledger
+    riskgate::riskgate
+    GTest::gtest_main
+)
+
+target_compile_options(
+  state_exporter_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(state_exporter_test)
+
 add_executable(
   settlement_engine_integration_test
   integration/settlement_engine_integration_test.cc
