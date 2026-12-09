@@ -92,6 +92,7 @@ add_library(
   riskgate
   STATIC
     src/account/account_context.cc
+    src/gateway/matchcore_event_adapter.cc
 )
 add_library(riskgate::riskgate ALIAS riskgate)
 

@@ -46,4 +46,6 @@ ASan 与 TSan 开关互斥，只支持 GCC 或 Clang。
 - `risk_shard_test`：验证分片决策、拒绝、未知账户、输入校验和停止排空。
 - `risk_gateway_test`：验证账户路由、FIFO、MatchCore 命令投递和 10 万笔
   并发请求。
+- `matchcore_event_adapter_test`：验证 Egress 单边/双边路由、同账户双角色、
+  会话计数、阻塞反压和真实分片成交结算。
 - `trading_common_unit_tests`：验证费率条款与 `RiskOrderRequest` 公共契约。

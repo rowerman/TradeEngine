@@ -84,7 +84,7 @@
   买卖订单，验证请求与决策零丢失、MatchCore 入口命令字段完整、
   TSan 零竞态，并验证预冻结前后全账户资金及持仓总量守恒。
 
-### [ ] F3.3 MatchCore Egress 回报适配器
+### [x] F3.3 MatchCore Egress 回报适配器
 
 - **目标**：实现 `riskgate::MatchCoreEventAdapter`，作为 `matchcore::MatchEventSink` 接收 Egress 分发的 `trading::MatchEvent`。适配器在 Egress 返回前复制事件，并将成交回报分别路由到 `maker_account_id % M` 与 `taker_account_id % M` 对应 `RiskShard`；单边订单事件按 `account_id % M` 路由。
 - **文件位置**：`include/riskgate/gateway/matchcore_event_adapter.h`、`src/gateway/matchcore_event_adapter.cc`、`tests/integration/matchcore_event_adapter_test.cc`、`CMakeLists.txt`

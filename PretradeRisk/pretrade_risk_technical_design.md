@@ -313,7 +313,23 @@ class RiskPipeline {
 - 未知账户返回 `kSystemUnavailable`；请求缺少 `req_id`、订单号、正数量或
   非法命令/方向时返回 `kInvalidOrder`。
 - F3.2 只提供 Egress 回报接入所需的账户分片边界；`TradeEvent` 双边复制、
-  maker/taker 路由和 `MatchEventSink` 实现属于 F3.3。
+  maker/taker 路由和 `MatchEventSink` 实现由 F3.3 接入。
+
+### 3.11 MatchCore Egress 回报适配
+
+- `MatchCoreEventAdapter` 实现 `matchcore::MatchEventSink`。Egress 同步
+  调用时，适配器先复制 `trading::MatchEvent`，再完成全部目标分片入队后
+  返回。
+- 双边成交按 maker 在前、taker 在后的顺序投递。maker 方向为 aggressor
+  的对侧，taker 方向为 aggressor；同一账户双边成交仍投递两次，分别结算
+  买方和卖方冻结记录。
+- 单边订单事件按 `account_id % M` 路由到对应分片。`OrderCanceledEvent`
+  由分片调用 `AccountContext::ApplyCanceled()` 解冻并同步 STP；
+  `OrderAckEvent` 和 `OrderRejectedEvent` 当前只完成分片路由。
+- `MatchEventRouter` 是适配器与 `RiskGateway` 的同步边界。分片入口有界，
+  队列满时阻塞反压，不丢弃回报。
+- 适配器使用原子会话计数记录发布事件数、成功投递数和失败数。所有适配器
+  必须存活到 Egress 线程停止并汇合。
 
 ---
 

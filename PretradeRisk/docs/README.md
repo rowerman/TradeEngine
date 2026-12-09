@@ -10,6 +10,7 @@
 - [SlidingWindowCounter 滑动时间窗](common/sliding_window.md)
 - [ConfigKvStore 配置持久化](gateway/config_kv_store.md)
 - [RiskGateway 多分片网关](gateway/risk_gateway.md)
+- [MatchCoreEventAdapter Egress 回报适配器](integration/matchcore_event_adapter.md)
 - [AccountContext 账户结算上下文](account/account_context.md)
 - [RiskShard 账户分片](account/risk_shard.md)
 - [RiskRule 与 RiskPipeline](rules/pipeline.md)

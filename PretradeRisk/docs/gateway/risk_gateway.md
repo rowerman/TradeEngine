@@ -9,10 +9,11 @@
 ## 调用关系
 
 - 被哪些模块调用：OmsLedger 提交风控请求、读取 `RiskDecision`，并在冻结
-  事务落盘成功后调用 `PublishToMatchCore()`。
+  事务落盘成功后调用 `PublishToMatchCore()`；`MatchCoreEventAdapter` 通过
+  `MatchEventRouter` 投递 Egress 回报。
 - 调用了哪些模块：M 个 `RiskShard`、`ConfigKvStore` 和 MatchCore 的
   `MpscQueue<OrderCommand, N>` 入口。
-- 继承关系：无。
+- 继承关系：实现 `MatchEventRouter`，供 `MatchCoreEventAdapter` 投递回报。
 
 ## 接口边界
 
@@ -28,5 +29,5 @@
 - 同一账户必须始终映射到同一分片，避免余额、持仓和 STP 并发修改。
 - 入口、决策和下游队列都必须有界，不能以静默丢弃换取非阻塞。
 - `RiskShard` 的 MPSC 入口只允许一个消费者，不能为每个请求另起线程。
-- 新增 Egress 回报路由时必须复制 `TradeEvent`，并按买卖双方角色分别投递；
-  该能力由 F3.3 `MatchCoreEventAdapter` 实现。
+- Egress 回报必须按 maker/taker 角色分别投递；同一账户的双边成交不能
+  合并为一次投递。

@@ -250,11 +250,33 @@ target_compile_options(
     -Werror
 )
 
+add_executable(
+  matchcore_event_adapter_test
+  integration/matchcore_event_adapter_test.cc
+)
+
+target_link_libraries(
+  matchcore_event_adapter_test
+  PRIVATE
+    riskgate::riskgate
+    GTest::gtest_main
+)
+
+target_compile_options(
+  matchcore_event_adapter_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
 include(GoogleTest)
 gtest_discover_tests(account_context_test)
 gtest_discover_tests(balance_rule_test)
 gtest_discover_tests(double_buffer_test)
 gtest_discover_tests(config_kv_store_test)
+gtest_discover_tests(matchcore_event_adapter_test)
 gtest_discover_tests(pipeline_test)
 gtest_discover_tests(price_limit_rule_test)
 gtest_discover_tests(rate_limit_rule_test)

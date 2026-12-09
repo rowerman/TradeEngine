@@ -3,7 +3,7 @@
 ## 负责功能
 
 在单个工作线程内独占一组账户的余额、持仓、限流和 STP 状态，按顺序消费
-`RiskOrderRequest`，执行完整风控规则链并产生对应 `RiskDecision`。
+`RiskOrderRequest`、成交和订单回报任务。
 
 ## 调用关系
 
@@ -11,6 +11,8 @@
 - 调用了哪些模块：`RiskPipeline` 组合速率限制、价格笼子、自成交防范和
   资金/持仓预冻结规则；配置读取通过 `ConfigKvStore` 的双缓冲快照完成。
 - 输出到哪里：将带 `req_id` 的决策写入多个分片共享的 MPSC 决策队列。
+- 成交任务调用 `AccountContext::ApplyTrade()` 并更新 STP 剩余量；撤单任务
+  调用 `ApplyCanceled()` 并同步 STP 状态。
 
 ## 修改注意事项
 
@@ -19,5 +21,5 @@
 - 未知账户必须 Fail-Closed，返回 `kSystemUnavailable`。
 - 账户和持仓初始化只能在分片线程启动前完成；状态检查只能在停止后执行。
 - 决策队列满时阻塞反压，不能丢弃决策。
-- MatchCore 成交回报的 Egress 适配属于 F3.3，本模块当前不直接订阅
-  `MatchEventSink`。
+- Egress 事件由 `MatchCoreEventAdapter` 拆分，本模块只消费已经按账户和
+  maker/taker 角色路由的任务。

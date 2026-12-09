@@ -8,11 +8,13 @@
 #include <memory>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "matchcore/common/mpsc_queue.h"
 #include "riskgate/account/risk_shard.h"
 #include "riskgate/gateway/config_kv_store.h"
+#include "riskgate/gateway/matchcore_event_adapter.h"
 #include "trading_common/events.h"
 
 namespace riskgate {
@@ -26,11 +28,10 @@ concept OrderCommandQueue = requires(
 // 按 account_id % M 路由请求，并管理 M 个串行账户分片。
 template <std::size_t ShardCount, OrderCommandQueue MatchCoreQueue>
   requires(ShardCount > 0)
-class RiskGateway {
+class RiskGateway : public MatchEventRouter {
  public:
   using ShardQueue =
-      matchcore::MpscQueue<trading::RiskOrderRequest,
-                           kRiskShardInputCapacity>;
+      matchcore::MpscQueue<RiskShardTask, kRiskShardInputCapacity>;
   using DecisionQueue =
       matchcore::MpscQueue<trading::RiskDecision, 8192>;
   using Shard = RiskShard<DecisionQueue>;
@@ -47,7 +48,7 @@ class RiskGateway {
   RiskGateway(const RiskGateway&) = delete;
   RiskGateway& operator=(const RiskGateway&) = delete;
 
-  ~RiskGateway() { Stop(); }
+  ~RiskGateway() override { Stop(); }
 
   static constexpr std::size_t ShardIndexForAccount(
       trading::AccountId account_id) noexcept {
@@ -108,22 +109,46 @@ class RiskGateway {
 
   // OmsLedger 多生产者提交；队列满时阻塞反压。
   bool Submit(const trading::RiskOrderRequest& request) {
-    if (!started_.load(std::memory_order_acquire) ||
-        stopped_.load(std::memory_order_acquire)) {
+    return EnqueueTask(request.command.account_id, request);
+  }
+
+  bool EnqueueTrade(const trading::TradeEvent& event,
+                    trading::Side account_side) override {
+    trading::AccountId account_id = 0;
+    if (account_side == trading::Side::kBuy) {
+      account_id = event.BuyerAccountId();
+    } else if (account_side == trading::Side::kSell) {
+      account_id = event.SellerAccountId();
+    } else {
       return false;
     }
+    return EnqueueTask(
+        account_id,
+        AccountTradeTask{.event = event,
+                         .account_side = account_side});
+  }
 
-    ShardQueue& queue =
-        shard_inputs_[ShardIndexForAccount(
-            request.command.account_id)];
-    while (!queue.Push(request)) {
-      if (!started_.load(std::memory_order_acquire) ||
-          stopped_.load(std::memory_order_acquire)) {
-        return false;
-      }
-      std::this_thread::yield();
+  bool EnqueueOrderEvent(
+      const trading::MatchEvent& event) override {
+    if (const auto* ack =
+            std::get_if<trading::OrderAckEvent>(&event)) {
+      return EnqueueTask(
+          ack->account_id,
+          RiskOrderLifecycleEvent{*ack});
     }
-    return true;
+    if (const auto* canceled =
+            std::get_if<trading::OrderCanceledEvent>(&event)) {
+      return EnqueueTask(
+          canceled->account_id,
+          RiskOrderLifecycleEvent{*canceled});
+    }
+    if (const auto* rejected =
+            std::get_if<trading::OrderRejectedEvent>(&event)) {
+      return EnqueueTask(
+          rejected->account_id,
+          RiskOrderLifecycleEvent{*rejected});
+    }
+    return false;
   }
 
   // 单消费者批量读取风控决策；返回前清空 output。
@@ -162,6 +187,25 @@ class RiskGateway {
   }
 
  private:
+  bool EnqueueTask(trading::AccountId account_id,
+                   const RiskShardTask& task) {
+    if (!started_.load(std::memory_order_acquire) ||
+        stopped_.load(std::memory_order_acquire)) {
+      return false;
+    }
+
+    ShardQueue& queue =
+        shard_inputs_[ShardIndexForAccount(account_id)];
+    while (!queue.Push(task)) {
+      if (!started_.load(std::memory_order_acquire) ||
+          stopped_.load(std::memory_order_acquire)) {
+        return false;
+      }
+      std::this_thread::yield();
+    }
+    return true;
+  }
+
   ConfigKvStore& config_;
   MatchCoreQueue& matchcore_input_;
   std::array<ShardQueue, ShardCount> shard_inputs_;

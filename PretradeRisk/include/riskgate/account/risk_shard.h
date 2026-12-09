@@ -4,8 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "matchcore/common/mpsc_queue.h"
@@ -22,6 +24,21 @@ namespace riskgate {
 
 inline constexpr std::size_t kRiskShardInputCapacity = 4096;
 
+// 双边成交按当前账户在成交中的角色拆分。
+struct AccountTradeTask {
+  trading::TradeEvent event;
+  trading::Side account_side{trading::Side::kBuy};
+};
+
+using RiskOrderLifecycleEvent =
+    std::variant<trading::OrderAckEvent,
+                 trading::OrderCanceledEvent,
+                 trading::OrderRejectedEvent>;
+
+using RiskShardTask =
+    std::variant<trading::RiskOrderRequest, AccountTradeTask,
+                 RiskOrderLifecycleEvent>;
+
 template <typename Queue>
 concept RiskDecisionQueue = requires(Queue& queue,
                                      const trading::RiskDecision& decision) {
@@ -33,8 +50,7 @@ template <RiskDecisionQueue DecisionQueue>
 class RiskShard {
  public:
   using InputQueue =
-      matchcore::MpscQueue<trading::RiskOrderRequest,
-                           kRiskShardInputCapacity>;
+      matchcore::MpscQueue<RiskShardTask, kRiskShardInputCapacity>;
 
   RiskShard(ConfigKvStore& config, InputQueue& input,
             DecisionQueue& decisions)
@@ -78,17 +94,17 @@ class RiskShard {
     return account == accounts_.end() ? nullptr : &account->second;
   }
 
-  // 单次批量消费请求并回写对应决策。
+  // 单次批量消费请求或回报，并完成对应账户状态更新。
   std::size_t ProcessAvailable(std::size_t max_requests) {
     const std::size_t received =
         input_.PopBatch(input_batch_, max_requests);
-    for (const trading::RiskOrderRequest& request : input_batch_) {
-      PublishDecision(Evaluate(request));
+    for (const RiskShardTask& task : input_batch_) {
+      ProcessTask(task);
     }
     return received;
   }
 
-  // 持续处理请求；收到停止请求后排空已进入入口队列的请求。
+  // 持续处理任务；收到停止请求后排空已进入入口队列的任务。
   void Run(std::stop_token stop_token) {
     while (!stop_token.stop_requested()) {
       if (ProcessAvailable(256) == 0) {
@@ -151,11 +167,84 @@ class RiskShard {
     }
   }
 
+  void ProcessTask(const RiskShardTask& task) {
+    std::visit(
+        [this](const auto& value) {
+          using Task = std::decay_t<decltype(value)>;
+          if constexpr (std::is_same_v<Task,
+                                      trading::RiskOrderRequest>) {
+            PublishDecision(Evaluate(value));
+          } else if constexpr (std::is_same_v<Task,
+                                             AccountTradeTask>) {
+            ApplyTrade(value);
+          } else {
+            ApplyOrderEvent(value);
+          }
+        },
+        task);
+  }
+
+  void ApplyTrade(const AccountTradeTask& task) {
+    AccountContext* account = nullptr;
+    if (task.account_side == trading::Side::kBuy) {
+      account = FindAccount(task.event.BuyerAccountId());
+    } else if (task.account_side == trading::Side::kSell) {
+      account = FindAccount(task.event.SellerAccountId());
+    }
+    if (account == nullptr ||
+        account->ApplyTrade(task.event, task.account_side) !=
+            AccountEventStatus::kOk) {
+      return;
+    }
+
+    const bool is_taker =
+        task.account_side == task.event.aggressor_side;
+    const trading::OrderId order_id =
+        is_taker ? task.event.taker_order_id
+                 : task.event.maker_order_id;
+    const trading::Qty leaves_qty =
+        is_taker ? task.event.taker_leaves_qty
+                 : task.event.maker_leaves_qty;
+    static_cast<void>(
+        account->self_trade_prevention.UpdateLeaves(order_id,
+                                                    leaves_qty));
+  }
+
+  void ApplyOrderEvent(const RiskOrderLifecycleEvent& event) {
+    std::visit(
+        [this](const auto& value) {
+          using Event = std::decay_t<decltype(value)>;
+          if constexpr (std::is_same_v<
+                            Event, trading::OrderCanceledEvent>) {
+            AccountContext* account =
+                FindAccount(value.account_id);
+            if (account == nullptr ||
+                account->ApplyCanceled(value) !=
+                    AccountEventStatus::kOk) {
+              return;
+            }
+
+            const OrderFreezeRecord* record =
+                account->balance.FindFreezeRecord(value.order_id);
+            if (record != nullptr) {
+              static_cast<void>(
+                  account->self_trade_prevention.UpdateLeaves(
+                      value.order_id, record->leaves_qty));
+            } else {
+              static_cast<void>(
+                  account->self_trade_prevention.RemoveOrder(
+                      value.order_id));
+            }
+          }
+        },
+        event);
+  }
+
   ConfigKvStore& config_;
   InputQueue& input_;
   DecisionQueue& decisions_;
   std::unordered_map<trading::AccountId, AccountContext> accounts_;
-  std::vector<trading::RiskOrderRequest> input_batch_;
+  std::vector<RiskShardTask> input_batch_;
   RiskPipeline<RateLimitRule, PriceLimitRule,
                SelfTradePreventionRule, BalanceRule>
       pipeline_{RateLimitRule{}, PriceLimitRule{},
