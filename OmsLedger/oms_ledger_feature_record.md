@@ -55,7 +55,7 @@
 - **文件位置**：`include/omsledger/coro/order_pipeline.h`、`src/coro/order_pipeline.cc`、`tests/coro/order_pipeline_test.cc`
 - **测试验收**：Mock 风控环境下并发跑 1,000 笔新单与 1,000 笔撤单协程，验证通过/拒绝、幂等失败、风控字段不匹配、落盘失败和投递失败路径，ASan/TSan 零告警。
 
-### [ ] F2.3 回报分发器（`ReportDispatcher`）
+### [x] F2.3 回报分发器（`ReportDispatcher`）
 
 - **目标**：消费 `MatchCore::Egress` 吐出的原始 `trading::MatchEvent`，按
   `order_id` 驱动状态机并触发清结算事务。原始 `TradeEvent` 不携带手续费，

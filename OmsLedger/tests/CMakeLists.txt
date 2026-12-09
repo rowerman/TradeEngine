@@ -136,3 +136,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(order_pipeline_test)
+
+add_executable(
+  report_dispatcher_test
+  coro/report_dispatcher_test.cc
+)
+
+target_link_libraries(
+  report_dispatcher_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  report_dispatcher_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(report_dispatcher_test)

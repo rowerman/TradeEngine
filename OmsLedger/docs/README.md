@@ -11,6 +11,7 @@ Phase 0 已建立可链接 `trading_common` 与 `RaftProxy` 客户端的工程�
 - [客户端幂等键](state/idempotency.md)
 - [风控协程唤醒桥](coro/risk_awaiter.md)
 - [订单协程流水线](coro/order_pipeline.md)
+- [回报分发器](coro/report_dispatcher.md)
 - [构建系统](build_system.md)
 
 ## 依赖关系
@@ -18,7 +19,8 @@ Phase 0 已建立可链接 `trading_common` 与 `RaftProxy` 客户端的工程�
 - 依赖同级 `trading_common` 的公共交易类型。
 - 通过 `raftproxy_txn` 接入 RaftProxy MVCC 客户端能力。
 - 通过 `raftpd_metadata` 接入全局订单号段分配。
-- 风控唤醒桥和订单协程流水线已实现；清结算和权威账本事务存储尚未实现。
+- 风控唤醒桥、订单协程流水线和回报分发器已实现；清结算事务和权威账本
+  存储尚未实现。
 
 ## 修改约束
 

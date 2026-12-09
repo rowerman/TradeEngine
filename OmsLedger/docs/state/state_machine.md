@@ -16,7 +16,7 @@
 
 ## 调用关系
 
-- 被哪些模块调用：后续 `ReportDispatcher` 按 `order_id` 选择实例并驱动。
+- 被哪些模块调用：`ReportDispatcher` 按 `order_id` 选择实例并驱动。
 - 调用了哪些模块：`order_state.h` 的强类型状态和
   `trading_common/events.h` 的回报契约。
 

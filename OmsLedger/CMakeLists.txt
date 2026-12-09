@@ -227,6 +227,7 @@ add_library(
   omsledger
   STATIC
     src/coro/order_pipeline.cc
+    src/coro/report_dispatcher.cc
     src/coro/risk_awaiter.cc
     src/state/state_machine.cc
     src/state/idempotency.cc
