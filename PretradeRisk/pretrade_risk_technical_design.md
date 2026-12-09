@@ -234,6 +234,22 @@ class RiskPipeline {
 - 撤单命令不进入自成交判断。状态对象不内置锁，由同一 `RiskShard` 内的
   账户串行路径访问。
 
+### 3.7 速率限制与撤单比规则
+
+- `RateLimitState` 由账户上下文持有，包含最近 1000ms 的新单计数器和撤单
+  计数器。两个计数器均使用 `SlidingWindowCounter`。
+- 风控检查只读取计数。订单独通过完整流水线并由 OMS 确认后，才调用
+  `RecordOrder()` 或 `RecordCancel()`，避免后续规则拒绝污染状态。
+- 新单分支在当前窗口计数达到 `max_orders_per_sec` 时拒绝。
+- 撤单分支在当前撤单计数达到 `max_cancels_per_sec` 时拒绝。
+- 计入本次待处理撤单后，样本数为
+  `total = max(order_count, prospective_cancel_count)`。当
+  `total >= min_cancel_ratio_samples` 且
+  `prospective_cancel_count * 10000 > total * max_cancel_ratio_bps`
+  时拒绝；恰好等于阈值允许。
+- BPS 比较使用 `__int128` 中间乘法，禁止浮点数和 64 位乘法溢出。
+- 热路径使用 `steady_clock::now()`；显式 `TimePoint` 接口用于确定性单测。
+
 ---
 
 ## 4. 工程目录结构与分阶段开发路线图
