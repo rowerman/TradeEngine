@@ -7,11 +7,12 @@
 
 ## 调用关系
 
-- 被哪些模块调用：后续 `RiskShard` 在账户串行分支中调用 `ApplyTrade()` 和
+- 被哪些模块调用：`RiskShard` 在账户串行分支中调用 `ApplyTrade()` 和
   `ApplyCanceled()`。
 - 调用了哪些模块：`BalanceState` 的账户冻结状态；
   `trading_common` 的 `TradeEvent` 和 `OrderCanceledEvent`。
 - 与规则链关系：公开 `balance` 成员供 `BalanceRule` 直接访问。
+- 账户级限流和 STP 状态同样由 `RiskShard` 独占访问。
 
 ## 修改注意事项
 

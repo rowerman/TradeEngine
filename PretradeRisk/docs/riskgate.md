@@ -5,11 +5,12 @@
 `riskgate` 是盘前风控网关的根 CMake 目标。当前已完成 Phase 0 工程骨架、
 Phase 1 原语、F2.1 规则流水线、F2.2 价格笼子、F2.3 自成交防范以及
 F2.4 速率限制与撤单比、F2.5 资金与持仓预冻结，以及 F3.1 账户成交结算与
-撤单解冻。
+撤单解冻，以及 F3.2 多分片 `RiskGateway` 与 MatchCore MPSC 入口对接。
 
 ## 调用关系
 
-- 被哪些模块调用：后续由联动层和 `OmsLedger` 接入，当前未接线。
+- 被哪些模块调用：联动层创建 `RiskGateway`；OmsLedger 提交
+  `RiskOrderRequest` 并消费 `RiskDecision`。
 - 调用了哪些模块：公共交易契约和定点价格工具来自
   `trading_common::trading_common`。
 
@@ -24,3 +25,5 @@ F2.4 速率限制与撤单比、F2.5 资金与持仓预冻结，以及 F3.1 账�
   MatchCore/Egress 和原始 `TradeEvent` 不携带手续费。
 - 配置热路径通过 `DoubleBuffer::ReadGuard` 读取；KV 持久化只允许在低频
   配置控制面执行。
+- `RiskGateway` 按 `account_id % M` 路由请求，同一账户只能由单个分片线程
+  修改。

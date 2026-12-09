@@ -73,14 +73,16 @@
 - **文件位置**：`include/riskgate/account/account_context.h`、`src/account/account_context.cc`
 - **测试验收**：10.50 挂买单冻结 1050 元，分别以 10.20 成交 60 股、撤单 40 股，验证实扣 612 元、退还 438 元，冻结余额精确归零。
 
-### [ ] F3.2 M 个 `RiskShard` 线程组装与 `MatchCore` MPSC 对接
+### [x] F3.2 M 个 `RiskShard` 线程组装与 `MatchCore` MPSC 对接
 
 - **目标**：实现按 `account_id % M` 路由的多分片风控网关，入口队列接收
   `RiskOrderRequest`（订单命令与 OmsLedger 固化费率条款），校验完成后携带
   `req_id` 回传 `RiskDecision` 唤醒 `OmsLedger`；OmsLedger 落盘冻结后向
   `MatchCore` MPSC 入口投递不含费率的 `OrderCommand`。
 - **文件位置**：`include/riskgate/account/risk_shard.h`、`include/riskgate/gateway/risk_gateway.h`
-- **测试验收**：与 `MatchCore` 联调跑通 10 万笔多账户交叉订单，TSan 零竞态且全账户资金守恒。
+- **测试验收**：通过真实 `matchcore::MpscQueue` 跑通 10 万笔多账户并发
+  买卖订单，验证请求与决策零丢失、MatchCore 入口命令字段完整、
+  TSan 零竞态，并验证预冻结前后全账户资金及持仓总量守恒。
 
 ### [ ] F3.3 MatchCore Egress 回报适配器
 

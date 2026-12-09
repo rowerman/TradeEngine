@@ -293,6 +293,28 @@ class RiskPipeline {
 - 成交回报的剩余量必须等于当前冻结剩余量减本次成交量，用于拒绝重复或
   乱序回报。所有事件先完成字段、状态和整数溢出校验，再一次性提交变更。
 
+### 3.10 多分片线程与 MatchCore MPSC 对接
+
+- `RiskGateway<M>` 按 `account_id % M` 将 `RiskOrderRequest` 写入固定分片
+  的 `matchcore::MpscQueue` 入口；入口支持多个 OmsLedger 生产者并发提交。
+- 每个 `RiskShard` 只有一个消费者线程，独占该分片内全部 `AccountContext`，
+  从结构上保证同一账户的余额、持仓、限流和 STP 状态串行访问。
+- 分片按 `RateLimitRule -> PriceLimitRule -> SelfTradePreventionRule ->
+  BalanceRule` 执行规则链；完整通过后才记录限流和 STP 状态，避免拒绝订单
+  污染账户状态。
+- 决策写入多个分片共享的 MPSC 队列，保留 `req_id`。OmsLedger 的单消费者
+  回调循环按 `req_id` 唤醒等待协程。
+- OmsLedger 在冻结事务落盘成功后调用 `PublishToMatchCore()`，向 MatchCore
+  的 MPSC 入口投递原始 `OrderCommand`。该类型不包含费率，确保 OmsLedger
+  仍是唯一费率来源。
+- 所有入口和结果队列均有界，满队列通过让出线程等待反压。停止时必须先
+  停止请求生产者，`RiskGateway` 再请求分片停止并等待已入队请求及其决策
+  排空。
+- 未知账户返回 `kSystemUnavailable`；请求缺少 `req_id`、订单号、正数量或
+  非法命令/方向时返回 `kInvalidOrder`。
+- F3.2 只提供 Egress 回报接入所需的账户分片边界；`TradeEvent` 双边复制、
+  maker/taker 路由和 `MatchEventSink` 实现属于 F3.3。
+
 ---
 
 ## 4. 工程目录结构与分阶段开发路线图

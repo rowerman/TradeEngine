@@ -3,6 +3,8 @@
 #include <cstdint>
 
 #include "riskgate/rules/balance_rule.h"
+#include "riskgate/rules/rate_limit_rule.h"
+#include "riskgate/rules/stp_rule.h"
 #include "trading_common/events.h"
 
 namespace riskgate {
@@ -26,6 +28,8 @@ class AccountContext {
   trading::AccountId account_id() const noexcept { return account_id_; }
 
   BalanceState balance;
+  RateLimitState rate_limit;
+  SelfTradePreventionState self_trade_prevention;
 
   // account_side 指定当前账户在双边成交中的买方或卖方角色。
   AccountEventStatus ApplyTrade(const trading::TradeEvent& event,

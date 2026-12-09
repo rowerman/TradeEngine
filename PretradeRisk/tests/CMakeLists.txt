@@ -208,6 +208,48 @@ target_compile_options(
     -Werror
 )
 
+add_executable(
+  risk_shard_test
+  account/risk_shard_test.cc
+)
+
+target_link_libraries(
+  risk_shard_test
+  PRIVATE
+    riskgate::riskgate
+    GTest::gtest_main
+)
+
+target_compile_options(
+  risk_shard_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_executable(
+  risk_gateway_test
+  gateway/risk_gateway_test.cc
+)
+
+target_link_libraries(
+  risk_gateway_test
+  PRIVATE
+    riskgate::riskgate
+    GTest::gtest_main
+)
+
+target_compile_options(
+  risk_gateway_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
 include(GoogleTest)
 gtest_discover_tests(account_context_test)
 gtest_discover_tests(balance_rule_test)
@@ -216,6 +258,8 @@ gtest_discover_tests(config_kv_store_test)
 gtest_discover_tests(pipeline_test)
 gtest_discover_tests(price_limit_rule_test)
 gtest_discover_tests(rate_limit_rule_test)
+gtest_discover_tests(risk_gateway_test)
+gtest_discover_tests(risk_shard_test)
 gtest_discover_tests(sliding_window_test)
 gtest_discover_tests(smoke_test)
 gtest_discover_tests(stp_rule_test)

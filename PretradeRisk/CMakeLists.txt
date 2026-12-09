@@ -21,6 +21,13 @@ set(
   "trading_common source directory"
 )
 
+set(
+  MATCHCORE_SOURCE_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../MatchEngine"
+  CACHE PATH
+  "MatchCore source directory"
+)
+
 if(NOT TARGET trading_common::trading_common)
   if(NOT EXISTS "${TRADING_COMMON_SOURCE_DIR}/CMakeLists.txt")
     message(
@@ -32,6 +39,14 @@ if(NOT TARGET trading_common::trading_common)
   add_subdirectory(
     "${TRADING_COMMON_SOURCE_DIR}"
     "${CMAKE_BINARY_DIR}/_deps/trading_common"
+  )
+endif()
+
+if(NOT EXISTS "${MATCHCORE_SOURCE_DIR}/include/matchcore/common/mpsc_queue.h")
+  message(
+    FATAL_ERROR
+    "MatchCore headers not found at ${MATCHCORE_SOURCE_DIR}; "
+    "set MATCHCORE_SOURCE_DIR to its source directory"
   )
 endif()
 
@@ -86,6 +101,7 @@ target_include_directories(
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
+    $<BUILD_INTERFACE:${MATCHCORE_SOURCE_DIR}/include>
 )
 target_link_libraries(
   riskgate

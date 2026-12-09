@@ -1,0 +1,32 @@
+# RiskGateway 多分片网关
+
+## 负责功能
+
+按 `account_id % M` 将 `RiskOrderRequest` 路由到固定数量的 `RiskShard`，
+管理分片线程生命周期，并向 OmsLedger 提供决策读取和 MatchCore 命令投递
+接口。
+
+## 调用关系
+
+- 被哪些模块调用：OmsLedger 提交风控请求、读取 `RiskDecision`，并在冻结
+  事务落盘成功后调用 `PublishToMatchCore()`。
+- 调用了哪些模块：M 个 `RiskShard`、`ConfigKvStore` 和 MatchCore 的
+  `MpscQueue<OrderCommand, N>` 入口。
+- 继承关系：无。
+
+## 接口边界
+
+- `Submit()` 多生产者并发调用，入口队列满时阻塞反压。
+- `PopDecisions()` 只能由一个 OmsLedger 回调消费者调用。
+- `PublishToMatchCore()` 只接收不含费率的原始 `OrderCommand`；费率由
+  OmsLedger 固化，不能进入 MatchCore。
+- `Start()` 前完成账户和持仓初始化；停止前先停止所有请求生产者。
+- `Stop()` 会等待各分片排空已入队请求和对应决策。
+
+## 修改注意事项
+
+- 同一账户必须始终映射到同一分片，避免余额、持仓和 STP 并发修改。
+- 入口、决策和下游队列都必须有界，不能以静默丢弃换取非阻塞。
+- `RiskShard` 的 MPSC 入口只允许一个消费者，不能为每个请求另起线程。
+- 新增 Egress 回报路由时必须复制 `TradeEvent`，并按买卖双方角色分别投递；
+  该能力由 F3.3 `MatchCoreEventAdapter` 实现。

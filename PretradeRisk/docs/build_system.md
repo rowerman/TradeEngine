@@ -10,6 +10,8 @@ ctest --test-dir build --output-on-failure
 
 默认使用同级 `../trading_common`。目录不同时通过
 `-DTRADING_COMMON_SOURCE_DIR=/path/to/trading_common` 指定。
+MatchCore 队列头文件默认来自同级 `../MatchEngine`，目录不同时通过
+`-DMATCHCORE_SOURCE_DIR=/path/to/MatchEngine` 指定。
 
 ## Sanitizer
 
@@ -41,4 +43,7 @@ ASan 与 TSan 开关互斥，只支持 GCC 或 Clang。
 - `rate_limit_rule_test`：验证新单/撤单频率、撤单比边界和窗口恢复。
 - `balance_rule_test`：验证买单资金、市价单涨停价冻结、手续费、持仓和溢出。
 - `account_context_test`：验证买方价格改善、撤单解冻、卖方结算和异常回报。
+- `risk_shard_test`：验证分片决策、拒绝、未知账户、输入校验和停止排空。
+- `risk_gateway_test`：验证账户路由、FIFO、MatchCore 命令投递和 10 万笔
+  并发请求。
 - `trading_common_unit_tests`：验证费率条款与 `RiskOrderRequest` 公共契约。

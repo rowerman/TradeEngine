@@ -1,0 +1,175 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "matchcore/common/mpsc_queue.h"
+#include "riskgate/account/risk_shard.h"
+#include "riskgate/gateway/config_kv_store.h"
+#include "trading_common/events.h"
+
+namespace riskgate {
+
+template <typename Queue>
+concept OrderCommandQueue = requires(
+    Queue& queue, const trading::OrderCommand& command) {
+  { queue.Push(command) } -> std::convertible_to<bool>;
+};
+
+// 按 account_id % M 路由请求，并管理 M 个串行账户分片。
+template <std::size_t ShardCount, OrderCommandQueue MatchCoreQueue>
+  requires(ShardCount > 0)
+class RiskGateway {
+ public:
+  using ShardQueue =
+      matchcore::MpscQueue<trading::RiskOrderRequest,
+                           kRiskShardInputCapacity>;
+  using DecisionQueue =
+      matchcore::MpscQueue<trading::RiskDecision, 8192>;
+  using Shard = RiskShard<DecisionQueue>;
+
+  RiskGateway(ConfigKvStore& config, MatchCoreQueue& matchcore_input)
+      : config_(config), matchcore_input_(matchcore_input) {
+    shards_.reserve(ShardCount);
+    for (std::size_t shard_id = 0; shard_id < ShardCount; ++shard_id) {
+      shards_.push_back(std::make_unique<Shard>(
+          config_, shard_inputs_[shard_id], decisions_));
+    }
+  }
+
+  RiskGateway(const RiskGateway&) = delete;
+  RiskGateway& operator=(const RiskGateway&) = delete;
+
+  ~RiskGateway() { Stop(); }
+
+  static constexpr std::size_t ShardIndexForAccount(
+      trading::AccountId account_id) noexcept {
+    return account_id % ShardCount;
+  }
+
+  // 账户状态必须在启动分片线程前完成注册。
+  bool RegisterAccount(trading::AccountId account_id,
+                       std::int64_t available_cash) {
+    if (started_.load(std::memory_order_acquire)) {
+      return false;
+    }
+    return shards_[ShardIndexForAccount(account_id)]
+        ->RegisterAccount(account_id, available_cash);
+  }
+
+  // 账户持仓必须在启动分片线程前完成注册。
+  bool SetAvailablePosition(trading::AccountId account_id,
+                            trading::SymbolId symbol_id,
+                            trading::Qty available_qty) {
+    if (started_.load(std::memory_order_acquire)) {
+      return false;
+    }
+    return shards_[ShardIndexForAccount(account_id)]
+        ->SetAvailablePosition(account_id, symbol_id, available_qty);
+  }
+
+  bool Start() {
+    if (stopped_.load(std::memory_order_acquire) ||
+        started_.exchange(true, std::memory_order_acq_rel)) {
+      return false;
+    }
+
+    for (std::size_t shard_id = 0; shard_id < ShardCount; ++shard_id) {
+      workers_[shard_id] = std::jthread(
+          [this, shard_id](std::stop_token stop_token) {
+            shards_[shard_id]->Run(stop_token);
+          });
+    }
+    return true;
+  }
+
+  // 停止前调用方必须先停止请求生产者；分片会排空已入队请求。
+  void Stop() {
+    if (!started_.exchange(false, std::memory_order_acq_rel)) {
+      stopped_.store(true, std::memory_order_release);
+      return;
+    }
+
+    for (std::jthread& worker : workers_) {
+      worker.request_stop();
+    }
+    for (std::jthread& worker : workers_) {
+      worker.join();
+    }
+    stopped_.store(true, std::memory_order_release);
+  }
+
+  // OmsLedger 多生产者提交；队列满时阻塞反压。
+  bool Submit(const trading::RiskOrderRequest& request) {
+    if (!started_.load(std::memory_order_acquire) ||
+        stopped_.load(std::memory_order_acquire)) {
+      return false;
+    }
+
+    ShardQueue& queue =
+        shard_inputs_[ShardIndexForAccount(
+            request.command.account_id)];
+    while (!queue.Push(request)) {
+      if (!started_.load(std::memory_order_acquire) ||
+          stopped_.load(std::memory_order_acquire)) {
+        return false;
+      }
+      std::this_thread::yield();
+    }
+    return true;
+  }
+
+  // 单消费者批量读取风控决策；返回前清空 output。
+  std::size_t PopDecisions(
+      std::vector<trading::RiskDecision>& output,
+      std::size_t max_decisions) {
+    return decisions_.PopBatch(output, max_decisions);
+  }
+
+  // OmsLedger 落盘冻结成功后，将不含费率的命令投递到 MatchCore 入口。
+  bool PublishToMatchCore(const trading::OrderCommand& command) {
+    if (!started_.load(std::memory_order_acquire) ||
+        stopped_.load(std::memory_order_acquire)) {
+      return false;
+    }
+    while (!matchcore_input_.Push(command)) {
+      if (!started_.load(std::memory_order_acquire) ||
+          stopped_.load(std::memory_order_acquire)) {
+        return false;
+      }
+      std::this_thread::yield();
+    }
+    return true;
+  }
+
+  // 仅允许在分片线程启动前或停止后调用。
+  AccountContext* FindAccount(trading::AccountId account_id) {
+    return shards_[ShardIndexForAccount(account_id)]
+        ->FindAccount(account_id);
+  }
+
+  const AccountContext* FindAccount(
+      trading::AccountId account_id) const {
+    return shards_[ShardIndexForAccount(account_id)]
+        ->FindAccount(account_id);
+  }
+
+ private:
+  ConfigKvStore& config_;
+  MatchCoreQueue& matchcore_input_;
+  std::array<ShardQueue, ShardCount> shard_inputs_;
+  DecisionQueue decisions_;
+  std::vector<std::unique_ptr<Shard>> shards_;
+  std::array<std::jthread, ShardCount> workers_;
+  std::atomic<bool> started_{false};
+  std::atomic<bool> stopped_{false};
+};
+
+}  // namespace riskgate
