@@ -197,9 +197,14 @@ std::string OrderKey(trading::OrderId order_id) {
   return "oms/ord/" + Pad20(order_id);
 }
 
+std::string TradeKey(std::uint64_t timestamp_ns,
+                     trading::TradeId trade_id) {
+  return "oms/trd/" + UtcDate(timestamp_ns) + "/" +
+         Pad20(trade_id);
+}
+
 std::string TradeKey(const trading::TradeEvent& trade) {
-  return "oms/trd/" + UtcDate(trade.timestamp_ns) + "/" +
-         Pad20(trade.trade_id);
+  return TradeKey(trade.timestamp_ns, trade.trade_id);
 }
 
 std::string EncodeAccountBalance(

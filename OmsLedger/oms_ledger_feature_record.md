@@ -101,10 +101,14 @@
 
 ## Phase 4：日终轧差对账与审计报表
 
-### [ ] F4.1 `EodReconciler`（`std::jthread` + `std::format`）
+### [x] F4.1 `EodReconciler`（`std::jthread` + `std::format`）
 
 - **目标**：后台定时或手动触发扫描 `oms/trd/{date}/`，核对
   `Σ(买方资金流出) == Σ(卖方资金流入 + maker_fee + taker_fee)` 与全账户
   余额守恒，用 `std::format` 输出结构化报表并归档至 `oms/eod/{date}`。
 - **文件位置**：`include/omsledger/clearing/eod_reconciler.h`、`src/clearing/eod_reconciler.cc`
 - **测试验收**：故意篡改 KV 中某账户 1 分钱余额，验证 `EodReconciler` 精准报警并定位差异账户。
+- **实现状态**：已实现单快照成交、账户与订单扫描，逐笔现金流和手续费
+  恒等式及订单费率交叉校验，干净余额基线与新增成交对齐，Working 买单
+  冻结额校验，`std::format` 报表归档及 `std::jthread` 定时触发；单元测试
+  验证篡改后精确定位账户并持续报警。

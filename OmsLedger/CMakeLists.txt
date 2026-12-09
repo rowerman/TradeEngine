@@ -263,6 +263,7 @@ endif()
 add_library(
   omsledger
   STATIC
+    src/clearing/eod_reconciler.cc
     src/clearing/ledger_records.cc
     src/clearing/raftproxy_transaction_factory.cc
     src/clearing/settlement_engine.cc
@@ -275,6 +276,10 @@ add_library(
     src/state/idempotency.cc
 )
 add_library(omsledger::omsledger ALIAS omsledger)
+set_source_files_properties(
+  src/clearing/eod_reconciler.cc
+  PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers"
+)
 
 target_compile_features(omsledger PUBLIC cxx_std_20)
 target_include_directories(

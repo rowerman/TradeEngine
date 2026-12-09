@@ -206,6 +206,29 @@ target_compile_options(
 
 gtest_discover_tests(settlement_engine_test)
 
+add_executable(
+  eod_reconciler_test
+  clearing/eod_reconciler_test.cc
+)
+
+target_link_libraries(
+  eod_reconciler_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  eod_reconciler_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(eod_reconciler_test)
+
 if(NOT TARGET riskgate::riskgate)
   set(omsledger_saved_build_testing "${BUILD_TESTING}")
   set(RISKGATE_ENABLE_ASAN "${OMSLEDGER_ENABLE_ASAN}")

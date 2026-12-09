@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "omsledger/clearing/eod_reconciler.h"
 #include "omsledger/clearing/ledger_records.h"
 #include "omsledger/clearing/settlement_engine.h"
 #include "omsledger/clearing/state_exporter.h"
@@ -45,6 +46,7 @@ constexpr std::int64_t kExpectedTotalAvailable =
     static_cast<std::int64_t>(kTradeCount);
 constexpr std::uint64_t kTimestampBase =
     1'767'331'200'000'000'000ULL;
+constexpr std::string_view kTradeDate = "20260102";
 
 struct Options {
   std::string pd_endpoint;
@@ -595,6 +597,37 @@ void VerifyRecoveredState(oms::LedgerTransactionFactory& factory) {
       std::to_string(result.accounts.size()) + " accounts");
 }
 
+void VerifyEodReconciliation(oms::LedgerTransactionFactory& factory) {
+  oms::EodReconcilerOptions options;
+  options.max_attempts = 800;
+  options.retry_delay = std::chrono::milliseconds(50);
+  oms::EodReconciler reconciler(factory, std::move(options));
+
+  const oms::EodResult baseline =
+      reconciler.Reconcile(std::string(kTradeDate));
+  if (!baseline.ok() || baseline.report.trade_count != kTradeCount ||
+      baseline.report.account_count != kTradeCount * 2 ||
+      baseline.report.buyer_outflow != 9'901'000 ||
+      baseline.report.seller_inflow != 9'899'000 ||
+      baseline.report.maker_fee != 1'000 ||
+      baseline.report.taker_fee != 1'000 ||
+      baseline.report.total_cash != 9'999'000) {
+    throw std::runtime_error(
+        "首次日终对账失败: " + baseline.message);
+  }
+
+  const oms::EodResult repeated =
+      reconciler.Reconcile(std::string(kTradeDate));
+  if (!repeated.ok() || repeated.report.trade_count != kTradeCount ||
+      repeated.report.differences.size() != 0 ||
+      repeated.report.baseline_cash.size() != kTradeCount * 2) {
+    throw std::runtime_error(
+        "归档基线复核失败: " + repeated.message);
+  }
+  Log("EOD reconciliation verified for " +
+      std::to_string(repeated.report.trade_count) + " trades");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -668,6 +701,7 @@ int main(int argc, char** argv) {
     }
     VerifyFinalLedger(*factory, deadline);
     VerifyRecoveredState(*factory);
+    VerifyEodReconciliation(*factory);
     std::cout << "settlement cluster integration passed: "
               << kTradeCount << " trades\n";
     return 0;

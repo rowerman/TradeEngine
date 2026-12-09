@@ -62,6 +62,8 @@ std::string BalanceKey(trading::AccountId account_id);
 std::string PositionKey(trading::AccountId account_id,
                         trading::SymbolId symbol_id);
 std::string OrderKey(trading::OrderId order_id);
+std::string TradeKey(std::uint64_t timestamp_ns,
+                     trading::TradeId trade_id);
 std::string TradeKey(const trading::TradeEvent& trade);
 
 std::string EncodeAccountBalance(const AccountBalanceRecord& record);
