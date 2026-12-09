@@ -46,14 +46,14 @@
 - **文件位置**：`include/omsledger/coro/risk_awaiter.h`、`src/coro/risk_awaiter.cc`、`tests/coro/risk_awaiter_test.cc`
 - **测试验收**：并发挂起与随机乱序唤醒 10,000 个协程；早到结果、重复 `req_id`、投递失败和协程撤销均无悬空句柄，ASan/TSan 零告警。
 
-### [ ] F2.2 `OrderCoroPipeline`（支持新单与撤单协程流水线）
+### [x] F2.2 `OrderCoroPipeline`（支持新单与撤单协程流水线）
 
 - **目标**：串联“幂等检查 → 固化订单 maker/taker 费率 → 组装
   `RiskOrderRequest` → `co_await` `RiskGate` 校验 → `RaftProxy` 单事务
   原子落盘 `Working + 冻结额度` → 投递 `MatchCore`”，同时支持新单与撤单
   指令。撤单不产生成交费用，费率条款可保持默认值。
-- **文件位置**：`include/omsledger/coro/order_pipeline.h`、`src/coro/order_pipeline.cc`
-- **测试验收**：Mock 风控环境下并发跑 1,000 笔新单与撤单协程，验证通过/拒绝路径均无内存泄漏。
+- **文件位置**：`include/omsledger/coro/order_pipeline.h`、`src/coro/order_pipeline.cc`、`tests/coro/order_pipeline_test.cc`
+- **测试验收**：Mock 风控环境下并发跑 1,000 笔新单与 1,000 笔撤单协程，验证通过/拒绝、幂等失败、风控字段不匹配、落盘失败和投递失败路径，ASan/TSan 零告警。
 
 ### [ ] F2.3 回报分发器（`ReportDispatcher`）
 

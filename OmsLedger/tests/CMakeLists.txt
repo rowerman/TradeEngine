@@ -113,3 +113,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(risk_awaiter_test)
+
+add_executable(
+  order_pipeline_test
+  coro/order_pipeline_test.cc
+)
+
+target_link_libraries(
+  order_pipeline_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  order_pipeline_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(order_pipeline_test)
