@@ -51,7 +51,8 @@
 - 依赖 `MarketKvClient` 提供同步 `Get` 和完整范围 `Scan`。
 - 启用 `FEEDHUB_WITH_KV_STORE` 时由 `RaftKvMarketKvClient` 接入真实 RaftKV。
 - 依赖 MatchCore 公开的 `KvSnapshotStore` 和快照数据结构，不修改 MatchCore。
-- 后续被 `L2OrderBook`、`BarAggregator` 和 `KvMarketStore` 的追平流程调用。
+- 被 `L2OrderBook`、`BarAggregator` 和 `KvMarketStore` 的追平流程调用。
+- WAL 返回订单命令；L2 增量和成交需由调用侧通过 MatchCore 订单簿重放得到。
 
 ## 修改注意
 

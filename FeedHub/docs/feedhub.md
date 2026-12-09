@@ -9,7 +9,8 @@
 序列号缺口检测、无锁广播环形队列、L2 盘口镜像和多周期 OHLCV 聚合器。
 行情归档通过 `KvMarketStore` 写入 L2、K 线和逐笔成交时序键空间；核心库
 包含不依赖 DuckDB 的 `DailyBarImporter`，并提供异步 `RecoveryManager`
-只读加载 MatchCore 快照和 WAL。
+只读加载 MatchCore 快照和 WAL。L2、K 线聚合和行情归档均提供恢复状态，
+可在跳号或广播覆写后使用补算数据完成原子追平。
 
 ## 调用关系
 

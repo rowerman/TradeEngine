@@ -128,7 +128,7 @@
 
 * **测试验收**：对接模拟/真实 `KV-store` 中的 `MatchCore` 快照与 WAL 数据，验证能精确解析出最新世代活跃挂单、`resume_seq` 之前的盘口 WAL 和指定闭区间内的历史指令；覆盖稀疏全局序列号、快照缺失、无效请求和损坏载荷。
 
-### \[ \] F4.2 三大消费者差异化状态追平闭环
+### \[x\] F4.2 三大消费者差异化状态追平闭环
 
 * **目标**：打通 `kGapDetected` 与 `kOverrun` 后的状态自动修复，消除慢恢复追赶死循环。
 
@@ -136,10 +136,10 @@
 
 * **核心逻辑**：
 
-  * `L2OrderBook`：收到 `kOverrun` 时切换 `kRecovering` 暂存后续增量至 `pending_deltas_`，待 `RecoveryManager` 拉回快照后剔除 `<= snap_seq` 的旧增量并重放 `> snap_seq` 的新增量。
+  * `L2OrderBook`：收到 `kOverrun` 或 `kGapDetected` 时切换 `kRecovering`，恢复期间查询返回空盘口并暂存后续增量；待快照、WAL 重放事件和暂存增量在临时盘口中校验通过后，剔除 `<= snap_seq` 的旧增量并原子提交。
 
-  * `BarAggregator`：将当前未闭合桶标记为 `is_incomplete = true`，并通过 `RequestWalRange` 补算漏收的成交记录。
+  * `BarAggregator`：将当前未闭合桶标记为 `is_incomplete = true`，恢复期间暂存新成交；通过 `RequestWalRange` 取得订单命令后使用 MatchCore 订单簿重放出漏收成交，并与暂存成交按时间顺序事务性合并。
 
-  * `KvMarketStore`：登记断档区间 `[last_persisted_seq + 1, new_read_seq - 1]`，优先落盘最新消息并在低峰期从 `mc/wal` 异步补录空洞。
+  * `KvMarketStore`：登记可合并、可分批裁剪的断档区间，最新消息仍优先落盘；低峰期将 `mc/wal` 重放结果写入归档、裁剪断档并更新 `md/ckpt/{feed_id}`。
 
-* **测试验收**：故意制造广播队列慢消费覆写与网络跳号丢包，验证恢复完成后 `L2OrderBook` 盘口深度、`BarAggregator` 闭合 K 线与 `KvMarketStore` 归档记录与无丢包基准 100% 一致。
+* **测试验收**：已使用真实广播队列慢消费覆写与 `GapDetector` 跳号，并通过 MatchCore 快照/WAL 重放验证 `L2OrderBook` 盘口深度、`BarAggregator` 闭合 K 线与 `KvMarketStore` 归档记录和断档账本追平无丢包基准。

@@ -96,9 +96,9 @@
    - **后台拉取与重放对齐**：`RecoveryManager` 异步读取 `mc/snap/{symbol_id}/meta` 和其当前世代活跃挂单（附带快照截止序列号 `snap_seq`）。若 `snap_seq < resume_seq`，则补充扫描 `mc/wal` 追至 `resume_seq`；随后用快照重建基准盘口，丢弃 `pending_deltas_` 中 `seq_num <= snap_seq` 的已包含增量，按序重放 `seq_num > snap_seq` 的所有暂存增量，完成后切回 `kNormal`。
 2. **Consumer B（`BarAggregator`）—— 脏桶标记与 WAL 成交区间回溯**：
    - 收到 `kOverrun` / `kGapDetected` 时，立即给当前未闭合的时间桶打上 `is_incomplete = true` 标记（防止策略误用残缺 K 线）。
-   - 向 `RecoveryManager` 提交缺失序列号区间 `[lost_seq_start, lost_seq_end]`，后台扫描 `mc/wal/{symbol_id}/` 提取遗漏成交补算回对应时间桶的 `High / Low / Volume / Turnover`（若跨周期边界则自动开启完整新桶实现自愈）。
+   - 向 `RecoveryManager` 提交缺失序列号区间 `[lost_seq_start, lost_seq_end]`，后台扫描 `mc/wal/{symbol_id}/` 取得订单命令；由于 WAL 不直接保存成交，调用侧使用 MatchCore 订单簿重放得到遗漏成交，再补算回对应时间桶的 `High / Low / Volume / Turnover`。恢复期间新成交暂存，全部补算成功后再事务性合并。
 3. **Consumer C（`KvMarketStore`）—— 优先写新 + 异步空洞补录**：
-   - 归档线程发生 `kOverrun` 时，不阻塞最新行情（含 L2 切片、闭合 K 线与最新 Tick）落盘，仅将断档区间 `[last_persisted_seq + 1, new_read_seq - 1]` 登记至待补录队列，优先批量写入最新数据；低峰期由后台任务读取 `mc/wal` 重放补齐空洞并更新 `md/ckpt/{feed_id}`。
+   - 归档线程发生 `kOverrun` 时，不阻塞最新行情（含 L2 切片、闭合 K 线与最新 Tick）落盘，仅将断档区间 `[last_persisted_seq + 1, new_read_seq - 1]` 登记至可合并、可分批裁剪的待补录账本，优先批量写入最新数据；低峰期由后台任务重放 `mc/wal` 并转换出对应归档记录，补齐空洞后更新 `md/ckpt/{feed_id}`。
 
 ### 2.4 MatchCore Egress 行情适配器
 

@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -64,6 +66,11 @@ struct FeedCheckpoint {
   std::uint64_t timestamp_ns{0};
 };
 
+struct MarketGapRange {
+  trading::SeqNum start_seq{0};
+  trading::SeqNum end_seq{0};
+};
+
 // 冷路径行情归档；查询时间范围均为半开区间 [start_ts, end_ts)。
 class KvMarketStore {
  public:
@@ -111,8 +118,25 @@ class KvMarketStore {
       FeedCheckpoint* checkpoint,
       bool* found) const;
 
+  // 登记尚未补录的闭区间，自动合并重叠或相邻区间。
+  [[nodiscard]] bool RegisterGap(
+      std::string_view feed_id,
+      trading::SeqNum start_seq,
+      trading::SeqNum end_seq);
+  [[nodiscard]] bool PendingGaps(
+      std::string_view feed_id,
+      std::vector<MarketGapRange>* gaps) const;
+
+  // 裁剪已补录范围，支持分多次完成同一个断档。
+  [[nodiscard]] bool ResolveGap(
+      std::string_view feed_id,
+      trading::SeqNum start_seq,
+      trading::SeqNum end_seq);
+
  private:
   MarketKvClient& client_;
+  mutable std::mutex gaps_mutex_;
+  std::map<std::string, std::vector<MarketGapRange>> pending_gaps_;
 };
 
 }  // namespace feedhub

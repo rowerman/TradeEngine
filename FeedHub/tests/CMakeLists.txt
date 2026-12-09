@@ -120,6 +120,21 @@ target_link_libraries(
 gtest_discover_tests(recovery_recovery_manager_test)
 
 add_executable(
+  integration_consumer_recovery_test
+  integration/consumer_recovery_test.cc
+)
+
+target_link_libraries(
+  integration_consumer_recovery_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(integration_consumer_recovery_test)
+
+add_executable(
   storage_kv_market_store_test
   storage/kv_market_store_test.cc
 )

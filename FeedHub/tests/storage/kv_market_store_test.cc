@@ -394,4 +394,44 @@ TEST(KvMarketStoreTest, KvFailuresAndCorruptionPreserveOutputs) {
   client.fail_get = false;
 }
 
+TEST(KvMarketStoreTest, TracksMergesAndSplitsArchiveGaps) {
+  MemoryMarketKvClient client;
+  feedhub::KvMarketStore store{client};
+  std::vector<feedhub::MarketGapRange> gaps;
+
+  ASSERT_TRUE(store.PendingGaps("feed", &gaps));
+  EXPECT_TRUE(gaps.empty());
+  ASSERT_TRUE(store.RegisterGap("feed", 10, 20));
+  ASSERT_TRUE(store.RegisterGap("feed", 15, 25));
+  ASSERT_TRUE(store.RegisterGap("feed", 26, 30));
+  ASSERT_TRUE(store.PendingGaps("feed", &gaps));
+  ASSERT_EQ(gaps.size(), 1U);
+  EXPECT_EQ(gaps[0].start_seq, 10U);
+  EXPECT_EQ(gaps[0].end_seq, 30U);
+
+  ASSERT_TRUE(store.ResolveGap("feed", 12, 15));
+  ASSERT_TRUE(store.PendingGaps("feed", &gaps));
+  ASSERT_EQ(gaps.size(), 2U);
+  EXPECT_EQ(gaps[0].start_seq, 10U);
+  EXPECT_EQ(gaps[0].end_seq, 11U);
+  EXPECT_EQ(gaps[1].start_seq, 16U);
+  EXPECT_EQ(gaps[1].end_seq, 30U);
+
+  ASSERT_TRUE(store.ResolveGap("feed", 16, 20));
+  ASSERT_TRUE(store.ResolveGap("feed", 10, 11));
+  ASSERT_TRUE(store.PendingGaps("feed", &gaps));
+  ASSERT_EQ(gaps.size(), 1U);
+  EXPECT_EQ(gaps[0].start_seq, 21U);
+  EXPECT_EQ(gaps[0].end_seq, 30U);
+
+  ASSERT_TRUE(store.ResolveGap("feed", 21, 30));
+  ASSERT_TRUE(store.PendingGaps("feed", &gaps));
+  EXPECT_TRUE(gaps.empty());
+  EXPECT_FALSE(store.RegisterGap("bad/id", 1, 2));
+  EXPECT_FALSE(store.RegisterGap("feed", 0, 2));
+  EXPECT_FALSE(store.RegisterGap("feed", 3, 2));
+  EXPECT_FALSE(store.PendingGaps("feed", nullptr));
+  EXPECT_FALSE(store.ResolveGap("feed", 0, 1));
+}
+
 }  // namespace

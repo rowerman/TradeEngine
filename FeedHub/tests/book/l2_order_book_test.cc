@@ -285,5 +285,80 @@ TEST(L2OrderBookTest, ConcurrentQueriesObserveCompleteSnapshots) {
   EXPECT_EQ(query_errors.load(std::memory_order_relaxed), 0U);
 }
 
+TEST(L2OrderBookTest, BuffersAndReplaysRecoveryEvents) {
+  feedhub::L2OrderBook book{1};
+  ASSERT_TRUE(book.ApplyDelta(
+      MakeLevel(trading::Side::kBuy, 95, 1, 1), 2, 2));
+
+  book.BeginRecovery();
+  EXPECT_EQ(book.state(), feedhub::L2BookState::kRecovering);
+  EXPECT_FALSE(book.BestBid().has_value());
+  EXPECT_EQ(book.GetTopN().bid_count, 0U);
+  EXPECT_EQ(book.GetTopN().ask_count, 0U);
+
+  ASSERT_TRUE(book.ApplyDelta(
+      MakeLevel(trading::Side::kBuy, 98, 7, 1), 6, 6));
+  ASSERT_TRUE(book.ApplyDelta(
+      MakeLevel(trading::Side::kSell, 111, 9, 1), 9, 9));
+  EXPECT_EQ(book.pending_delta_count(), 2U);
+
+  const std::array snapshot{
+      MakeLevel(trading::Side::kBuy, 100, 10, 2),
+      MakeLevel(trading::Side::kSell, 110, 20, 3),
+  };
+  const std::array recovered{
+      feedhub::L2RecoveryDelta{
+          .delta =
+              MakeLevel(trading::Side::kBuy, 99, 5, 1),
+          .feed_seq_num = 8,
+          .timestamp_ns = 8,
+      },
+  };
+  ASSERT_TRUE(book.CompleteRecovery(snapshot, 7, 7, recovered));
+
+  EXPECT_EQ(book.state(), feedhub::L2BookState::kNormal);
+  EXPECT_EQ(book.pending_delta_count(), 0U);
+  const feedhub::L2Snapshot loaded = book.GetTopN();
+  EXPECT_EQ(loaded.last_feed_seq_num, 9U);
+  EXPECT_EQ(loaded.timestamp_ns, 9U);
+  ASSERT_EQ(loaded.bid_count, 2U);
+  EXPECT_EQ(loaded.bids[0].price, 100);
+  EXPECT_EQ(loaded.bids[0].total_qty, 10);
+  EXPECT_EQ(loaded.bids[1].price, 99);
+  EXPECT_EQ(loaded.asks[0].price, 110);
+  ASSERT_EQ(loaded.ask_count, 2U);
+  EXPECT_EQ(loaded.asks[1].price, 111);
+}
+
+TEST(L2OrderBookTest, FailedRecoveryKeepsPendingDeltasAndRecoveringState) {
+  feedhub::L2OrderBook book{1};
+  book.BeginRecovery();
+  ASSERT_TRUE(book.ApplyDelta(
+      MakeLevel(trading::Side::kBuy, 99, 5, 1), 8, 8));
+
+  const std::array snapshot{
+      MakeLevel(trading::Side::kBuy, 100, 10, 2),
+      MakeLevel(trading::Side::kSell, 110, 20, 3),
+  };
+  const std::array duplicate_recovered{
+      feedhub::L2RecoveryDelta{
+          .delta =
+              MakeLevel(trading::Side::kBuy, 98, 4, 1),
+          .feed_seq_num = 8,
+          .timestamp_ns = 8,
+      },
+  };
+  EXPECT_FALSE(book.CompleteRecovery(
+      snapshot, 7, 7, duplicate_recovered));
+  EXPECT_EQ(book.state(), feedhub::L2BookState::kRecovering);
+  EXPECT_EQ(book.pending_delta_count(), 1U);
+  EXPECT_FALSE(book.BestBid().has_value());
+
+  EXPECT_TRUE(book.CompleteRecovery(snapshot, 7, 7, {}));
+  EXPECT_EQ(book.state(), feedhub::L2BookState::kNormal);
+  EXPECT_EQ(book.GetTopN().bids[0].price, 100);
+  EXPECT_EQ(book.GetTopN().bids[1].price, 99);
+}
+
 }  // namespace
 

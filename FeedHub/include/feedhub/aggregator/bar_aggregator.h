@@ -70,6 +70,13 @@ class BarAggregator {
   [[nodiscard]] std::size_t OnTrades(
       std::span<const TradeTick> trades);
 
+  // 进入恢复状态；当前桶标记不完整，新成交只缓存不聚合。
+  void BeginTradeRecovery();
+
+  // 将 WAL 补算成交与实时暂存成交按时间顺序事务性合并。
+  [[nodiscard]] bool CompleteTradeRecovery(
+      std::span<const TradeTick> recovered_trades);
+
   // 注册闭合回调，返回可用于注销的非零标识。
   [[nodiscard]] BarObserverId AddBarClosedCallback(
       BarClosedCallback callback);
@@ -79,6 +86,8 @@ class BarAggregator {
   std::size_t MarkCurrentBarsIncomplete();
 
   [[nodiscard]] trading::SymbolId symbol_id() const noexcept;
+  [[nodiscard]] bool is_recovering() const;
+  [[nodiscard]] std::size_t pending_trade_count() const;
 
  private:
   struct PeriodState {
@@ -94,6 +103,13 @@ class BarAggregator {
     BarClosedCallback callback;
   };
 
+  [[nodiscard]] bool ApplyTradeLocked(
+      const TradeTick& trade,
+      std::vector<PeriodState>* period_states,
+      bool* has_last_trade_time,
+      std::uint64_t* last_trade_time_ns,
+      std::vector<OhlcvBar>* closed_bars) const;
+
   const trading::SymbolId symbol_id_;
   mutable std::mutex mutex_;
   std::vector<PeriodState> period_states_;
@@ -101,6 +117,9 @@ class BarAggregator {
   BarObserverId next_observer_id_{1};
   bool has_last_trade_time_{false};
   std::uint64_t last_trade_time_ns_{0};
+  bool recovering_{false};
+  std::vector<TradeTick> pending_trades_;
+  std::vector<bool> recovery_incomplete_flags_;
 };
 
 }  // namespace feedhub

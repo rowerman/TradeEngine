@@ -109,83 +109,27 @@ bool BarAggregator::OnTrade(const TradeTick& trade) {
     return false;
   }
 
-  trading::Price trade_amount = 0;
-  if (!CheckedTradeAmount(trade.price, trade.qty, trade_amount)) {
-    return false;
-  }
-
   std::vector<OhlcvBar> closed_bars;
   std::vector<BarClosedCallback> callbacks;
   {
     std::lock_guard lock{mutex_};
-    if (has_last_trade_time_ &&
-        trade.timestamp_ns < last_trade_time_ns_) {
-      return false;
-    }
-
-    // 先检查所有将延续的周期，确保异常成交不会造成部分更新。
-    for (const PeriodState& state : period_states_) {
-      if (!state.active) {
-        continue;
-      }
-      const std::uint64_t bucket_start =
-          AlignToPeriod(trade.timestamp_ns, state.duration_ns);
-      if (bucket_start != state.bucket_start_ns) {
-        continue;
-      }
-      constexpr trading::Qty kMaxQty =
-          std::numeric_limits<trading::Qty>::max();
-      constexpr trading::Price kMaxPrice =
-          std::numeric_limits<trading::Price>::max();
-      if (state.bar.volume > kMaxQty - trade.qty ||
-          state.bar.turnover > kMaxPrice - trade_amount) {
+    if (recovering_) {
+      trading::Price trade_amount = 0;
+      if ((has_last_trade_time_ &&
+           trade.timestamp_ns < last_trade_time_ns_) ||
+          (!pending_trades_.empty() &&
+           trade.timestamp_ns < pending_trades_.back().timestamp_ns) ||
+          !CheckedTradeAmount(trade.price, trade.qty, trade_amount)) {
         return false;
       }
+      pending_trades_.push_back(trade);
+      return true;
     }
-
-    for (PeriodState& state : period_states_) {
-      const std::uint64_t bucket_start =
-          AlignToPeriod(trade.timestamp_ns, state.duration_ns);
-      if (!state.active || bucket_start != state.bucket_start_ns) {
-        if (state.active) {
-          state.bar.end_time_ns =
-              BucketEndNs(state.bucket_start_ns, state.duration_ns);
-          closed_bars.push_back(state.bar);
-        }
-        state.active = false;
-      }
+    if (!ApplyTradeLocked(
+            trade, &period_states_, &has_last_trade_time_,
+            &last_trade_time_ns_, &closed_bars)) {
+      return false;
     }
-
-    for (PeriodState& state : period_states_) {
-      const std::uint64_t bucket_start =
-          AlignToPeriod(trade.timestamp_ns, state.duration_ns);
-      if (!state.active) {
-        state.active = true;
-        state.bucket_start_ns = bucket_start;
-        state.bar = {
-            .symbol_id = symbol_id_,
-            .period = state.period,
-            .start_time_ns = bucket_start,
-            .end_time_ns = BucketEndNs(bucket_start, state.duration_ns),
-            .open = trade.price,
-            .high = trade.price,
-            .low = trade.price,
-            .close = trade.price,
-            .volume = trade.qty,
-            .turnover = trade_amount,
-            .is_incomplete = false,
-        };
-      } else {
-        state.bar.high = std::max(state.bar.high, trade.price);
-        state.bar.low = std::min(state.bar.low, trade.price);
-        state.bar.close = trade.price;
-        state.bar.volume += trade.qty;
-        state.bar.turnover += trade_amount;
-      }
-    }
-
-    last_trade_time_ns_ = trade.timestamp_ns;
-    has_last_trade_time_ = true;
 
     if (!closed_bars.empty()) {
       callbacks.reserve(observers_.size());
@@ -196,6 +140,81 @@ bool BarAggregator::OnTrade(const TradeTick& trade) {
   }
 
   // 回调在锁外执行，允许观察者安全读取或调整聚合器。
+  for (const OhlcvBar& bar : closed_bars) {
+    for (const BarClosedCallback& callback : callbacks) {
+      callback(bar);
+    }
+  }
+  return true;
+}
+
+void BarAggregator::BeginTradeRecovery() {
+  std::lock_guard lock{mutex_};
+  if (recovering_) {
+    return;
+  }
+  recovering_ = true;
+  pending_trades_.clear();
+  recovery_incomplete_flags_.assign(period_states_.size(), false);
+  for (std::size_t index = 0; index < period_states_.size(); ++index) {
+    PeriodState& state = period_states_[index];
+    if (state.active) {
+      recovery_incomplete_flags_[index] = state.bar.is_incomplete;
+      state.bar.is_incomplete = true;
+    }
+  }
+}
+
+bool BarAggregator::CompleteTradeRecovery(
+    std::span<const TradeTick> recovered_trades) {
+  std::vector<OhlcvBar> closed_bars;
+  std::vector<BarClosedCallback> callbacks;
+  {
+    std::lock_guard lock{mutex_};
+    if (!recovering_) {
+      return false;
+    }
+
+    std::vector<PeriodState> rebuilt = period_states_;
+    for (std::size_t index = 0; index < rebuilt.size(); ++index) {
+      if (rebuilt[index].active) {
+        rebuilt[index].bar.is_incomplete =
+            recovery_incomplete_flags_[index];
+      }
+    }
+
+    bool rebuilt_has_last = has_last_trade_time_;
+    std::uint64_t rebuilt_last_time = last_trade_time_ns_;
+    const auto apply = [&](const TradeTick& trade) {
+      return ApplyTradeLocked(
+          trade, &rebuilt, &rebuilt_has_last,
+          &rebuilt_last_time, &closed_bars);
+    };
+    for (const TradeTick& trade : recovered_trades) {
+      if (!IsBasicValidTrade(trade, symbol_id_) || !apply(trade)) {
+        return false;
+      }
+    }
+    for (const TradeTick& trade : pending_trades_) {
+      if (!apply(trade)) {
+        return false;
+      }
+    }
+
+    period_states_ = std::move(rebuilt);
+    has_last_trade_time_ = rebuilt_has_last;
+    last_trade_time_ns_ = rebuilt_last_time;
+    pending_trades_.clear();
+    recovery_incomplete_flags_.clear();
+    recovering_ = false;
+    if (!closed_bars.empty()) {
+      callbacks.reserve(observers_.size());
+      for (const Observer& observer : observers_) {
+        callbacks.push_back(observer.callback);
+      }
+    }
+  }
+
   for (const OhlcvBar& bar : closed_bars) {
     for (const BarClosedCallback& callback : callbacks) {
       callback(bar);
@@ -264,6 +283,103 @@ std::size_t BarAggregator::MarkCurrentBarsIncomplete() {
 
 trading::SymbolId BarAggregator::symbol_id() const noexcept {
   return symbol_id_;
+}
+
+bool BarAggregator::is_recovering() const {
+  std::lock_guard lock{mutex_};
+  return recovering_;
+}
+
+std::size_t BarAggregator::pending_trade_count() const {
+  std::lock_guard lock{mutex_};
+  return pending_trades_.size();
+}
+
+bool BarAggregator::ApplyTradeLocked(
+    const TradeTick& trade,
+    std::vector<PeriodState>* period_states,
+    bool* has_last_trade_time,
+    std::uint64_t* last_trade_time_ns,
+    std::vector<OhlcvBar>* closed_bars) const {
+  if (period_states == nullptr || has_last_trade_time == nullptr ||
+      last_trade_time_ns == nullptr || closed_bars == nullptr ||
+      !IsBasicValidTrade(trade, symbol_id_)) {
+    return false;
+  }
+
+  trading::Price trade_amount = 0;
+  if (!CheckedTradeAmount(trade.price, trade.qty, trade_amount)) {
+    return false;
+  }
+  if (*has_last_trade_time &&
+      trade.timestamp_ns < *last_trade_time_ns) {
+    return false;
+  }
+
+  // 先检查所有将延续的周期，确保异常成交不会造成部分更新。
+  for (const PeriodState& state : *period_states) {
+    if (!state.active) {
+      continue;
+    }
+    const std::uint64_t bucket_start =
+        AlignToPeriod(trade.timestamp_ns, state.duration_ns);
+    if (bucket_start != state.bucket_start_ns) {
+      continue;
+    }
+    constexpr trading::Qty kMaxQty =
+        std::numeric_limits<trading::Qty>::max();
+    constexpr trading::Price kMaxPrice =
+        std::numeric_limits<trading::Price>::max();
+    if (state.bar.volume > kMaxQty - trade.qty ||
+        state.bar.turnover > kMaxPrice - trade_amount) {
+      return false;
+    }
+  }
+
+  for (PeriodState& state : *period_states) {
+    const std::uint64_t bucket_start =
+        AlignToPeriod(trade.timestamp_ns, state.duration_ns);
+    if (!state.active || bucket_start != state.bucket_start_ns) {
+      if (state.active) {
+        state.bar.end_time_ns =
+            BucketEndNs(state.bucket_start_ns, state.duration_ns);
+        closed_bars->push_back(state.bar);
+      }
+      state.active = false;
+    }
+  }
+
+  for (PeriodState& state : *period_states) {
+    const std::uint64_t bucket_start =
+        AlignToPeriod(trade.timestamp_ns, state.duration_ns);
+    if (!state.active) {
+      state.active = true;
+      state.bucket_start_ns = bucket_start;
+      state.bar = {
+          .symbol_id = symbol_id_,
+          .period = state.period,
+          .start_time_ns = bucket_start,
+          .end_time_ns = BucketEndNs(bucket_start, state.duration_ns),
+          .open = trade.price,
+          .high = trade.price,
+          .low = trade.price,
+          .close = trade.price,
+          .volume = trade.qty,
+          .turnover = trade_amount,
+          .is_incomplete = false,
+      };
+    } else {
+      state.bar.high = std::max(state.bar.high, trade.price);
+      state.bar.low = std::min(state.bar.low, trade.price);
+      state.bar.close = trade.price;
+      state.bar.volume += trade.qty;
+      state.bar.turnover += trade_amount;
+    }
+  }
+
+  *last_trade_time_ns = trade.timestamp_ns;
+  *has_last_trade_time = true;
+  return true;
 }
 
 }  // namespace feedhub

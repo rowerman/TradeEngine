@@ -872,4 +872,106 @@ bool KvMarketStore::ReadCheckpoint(
   return true;
 }
 
+bool KvMarketStore::RegisterGap(
+    std::string_view feed_id,
+    trading::SeqNum start_seq,
+    trading::SeqNum end_seq) {
+  if (!CheckpointKey(feed_id).has_value() || start_seq == 0 ||
+      end_seq < start_seq) {
+    return false;
+  }
+
+  std::lock_guard lock{gaps_mutex_};
+  std::vector<MarketGapRange>& gaps =
+      pending_gaps_[std::string(feed_id)];
+  gaps.push_back({
+      .start_seq = start_seq,
+      .end_seq = end_seq,
+  });
+  std::sort(
+      gaps.begin(), gaps.end(),
+      [](const MarketGapRange& lhs, const MarketGapRange& rhs) {
+        return lhs.start_seq < rhs.start_seq;
+      });
+
+  std::vector<MarketGapRange> merged;
+  merged.reserve(gaps.size());
+  for (const MarketGapRange& gap : gaps) {
+    const bool adjacent =
+        !merged.empty() &&
+        merged.back().end_seq !=
+            std::numeric_limits<trading::SeqNum>::max() &&
+        gap.start_seq == merged.back().end_seq + 1;
+    if (merged.empty() ||
+        (gap.start_seq > merged.back().end_seq && !adjacent)) {
+      merged.push_back(gap);
+    } else {
+      merged.back().end_seq =
+          std::max(merged.back().end_seq, gap.end_seq);
+    }
+  }
+  gaps = std::move(merged);
+  return true;
+}
+
+bool KvMarketStore::PendingGaps(
+    std::string_view feed_id,
+    std::vector<MarketGapRange>* gaps) const {
+  if (!CheckpointKey(feed_id).has_value() || gaps == nullptr) {
+    return false;
+  }
+  std::lock_guard lock{gaps_mutex_};
+  const auto iterator = pending_gaps_.find(std::string(feed_id));
+  if (iterator == pending_gaps_.end()) {
+    gaps->clear();
+  } else {
+    *gaps = iterator->second;
+  }
+  return true;
+}
+
+bool KvMarketStore::ResolveGap(
+    std::string_view feed_id,
+    trading::SeqNum start_seq,
+    trading::SeqNum end_seq) {
+  if (!CheckpointKey(feed_id).has_value() || start_seq == 0 ||
+      end_seq < start_seq) {
+    return false;
+  }
+
+  std::lock_guard lock{gaps_mutex_};
+  const auto iterator = pending_gaps_.find(std::string(feed_id));
+  if (iterator == pending_gaps_.end()) {
+    return true;
+  }
+
+  std::vector<MarketGapRange> remaining;
+  remaining.reserve(iterator->second.size() + 1);
+  for (const MarketGapRange& gap : iterator->second) {
+    if (gap.end_seq < start_seq || gap.start_seq > end_seq) {
+      remaining.push_back(gap);
+      continue;
+    }
+    if (gap.start_seq < start_seq) {
+      remaining.push_back({
+          .start_seq = gap.start_seq,
+          .end_seq = start_seq - 1,
+      });
+    }
+    if (gap.end_seq > end_seq) {
+      remaining.push_back({
+          .start_seq = end_seq + 1,
+          .end_seq = gap.end_seq,
+      });
+    }
+  }
+
+  if (remaining.empty()) {
+    pending_gaps_.erase(iterator);
+  } else {
+    iterator->second = std::move(remaining);
+  }
+  return true;
+}
+
 }  // namespace feedhub

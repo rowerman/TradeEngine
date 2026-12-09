@@ -236,4 +236,66 @@ TEST(BarAggregatorTest, RejectsInvalidConfigurationAndEmptyCallback) {
       std::invalid_argument);
 }
 
+TEST(BarAggregatorTest, MergesRecoveredAndBufferedTrades) {
+  feedhub::BarAggregator aggregator{1, {feedhub::BarPeriod::k1s}};
+  std::vector<feedhub::OhlcvBar> closed;
+  [[maybe_unused]] const auto observer_id =
+      aggregator.AddBarClosedCallback(
+          [&closed](const feedhub::OhlcvBar& bar) {
+            closed.push_back(bar);
+          });
+
+  ASSERT_TRUE(aggregator.OnTrade(MakeTrade(0, 100, 1)));
+  aggregator.BeginTradeRecovery();
+  EXPECT_TRUE(aggregator.is_recovering());
+  ASSERT_TRUE(aggregator.OnTrade(MakeTrade(2 * kSecond, 103, 2)));
+  EXPECT_EQ(aggregator.pending_trade_count(), 1U);
+  EXPECT_TRUE(closed.empty());
+
+  const std::array recovered{
+      MakeTrade(kSecond / 2, 101, 3),
+  };
+  ASSERT_TRUE(aggregator.CompleteTradeRecovery(recovered));
+  EXPECT_FALSE(aggregator.is_recovering());
+  EXPECT_EQ(aggregator.pending_trade_count(), 0U);
+  ASSERT_EQ(closed.size(), 1U);
+  EXPECT_FALSE(closed[0].is_incomplete);
+  EXPECT_EQ(closed[0].open, 100);
+  EXPECT_EQ(closed[0].high, 101);
+  EXPECT_EQ(closed[0].low, 100);
+  EXPECT_EQ(closed[0].close, 101);
+  EXPECT_EQ(closed[0].volume, 4);
+
+  ASSERT_TRUE(aggregator.OnTrade(MakeTrade(3 * kSecond, 104, 1)));
+  ASSERT_EQ(closed.size(), 2U);
+  EXPECT_EQ(closed[1].start_time_ns, 2 * kSecond);
+  EXPECT_EQ(closed[1].open, 103);
+  EXPECT_EQ(closed[1].close, 103);
+}
+
+TEST(BarAggregatorTest, FailedRecoveryKeepsBufferedTradesAndDirtyBars) {
+  feedhub::BarAggregator aggregator{1, {feedhub::BarPeriod::k1s}};
+  std::vector<feedhub::OhlcvBar> closed;
+  [[maybe_unused]] const auto observer_id =
+      aggregator.AddBarClosedCallback(
+          [&closed](const feedhub::OhlcvBar& bar) {
+            closed.push_back(bar);
+          });
+
+  ASSERT_TRUE(aggregator.OnTrade(MakeTrade(kSecond, 100, 1)));
+  aggregator.BeginTradeRecovery();
+  ASSERT_TRUE(aggregator.OnTrade(MakeTrade(3 * kSecond, 102, 1)));
+  const std::array invalid_recovered{
+      MakeTrade(kSecond / 2, 101, 1),
+  };
+  EXPECT_FALSE(aggregator.CompleteTradeRecovery(invalid_recovered));
+  EXPECT_TRUE(aggregator.is_recovering());
+  EXPECT_EQ(aggregator.pending_trade_count(), 1U);
+  EXPECT_TRUE(closed.empty());
+
+  ASSERT_TRUE(aggregator.CompleteTradeRecovery({}));
+  ASSERT_EQ(closed.size(), 1U);
+  EXPECT_FALSE(closed[0].is_incomplete);
+}
+
 }  // namespace
