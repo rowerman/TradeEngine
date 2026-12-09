@@ -6,7 +6,7 @@
 
 ## Phase 0：工程脚手架
 
-### [ ] F0.1 初始化 C++20 工程并接入 `trading_common`
+### [x] F0.1 初始化 C++20 工程并接入 `trading_common`
 
 - **目标**：创建 `riskgate` 目录树与 `CMakeLists.txt`，链接 `trading_common`，开启 ASan / TSan 编译开关。
 - **文件位置**：`CMakeLists.txt`、`include/riskgate/`、`src/`、`tests/`
