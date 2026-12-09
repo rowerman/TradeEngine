@@ -1,5 +1,6 @@
 add_executable(
   trading_common_unit_tests
+  daily_bar_source_test.cc
   events_test.cc
   fixed_point_test.cc
   types_test.cc

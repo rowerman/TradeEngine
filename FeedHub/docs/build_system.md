@@ -29,13 +29,18 @@ ctest --preset debug
 
 | 选项 | 作用 | 关联路径 |
 | :--- | :--- | :--- |
-| `FEEDHUB_WITH_DUCKDB` | 预留 DuckDB 日线读取接入 | `FEEDHUB_DUCKDB_INCLUDE_DIR`、`FEEDHUB_DUCKDB_LIBRARY` |
+| `FEEDHUB_WITH_DUCKDB` | 构建 DuckDB 日线适配器和真实数据验证 | `FEEDHUB_DUCKDB_ROOT_DIR`；公共默认路径 `/home/devtools/duckdb/1.5.6` |
 | `FEEDHUB_WITH_KV_STORE` | 构建真实 RaftKV 行情客户端与集成测试 | `FEEDHUB_KV_STORE_SOURCE_DIR` |
 | `FEEDHUB_WITH_RAFT_PROXY` | 预留 RaftProxy 客户端接入 | `FEEDHUB_RAFT_PROXY_SOURCE_DIR` |
 
 `KvMarketStore` 通过独立的 `MarketKvClient` 端口访问存储；默认构建只使用该
 端口，不链接 RaftKV/RaftProxy 网络客户端。启用 `FEEDHUB_WITH_KV_STORE` 后，
 会构建 `feedhub::raftkv_market_client` 以及真实 RaftKV 集成测试。
+
+启用 `FEEDHUB_WITH_DUCKDB` 后构建
+`feedhub::duckdb_daily_bar_source`，并增加真实 A 股日线导入和
+`BarAggregator` 对拍测试。`FEEDHUB_DUCKDB_INCLUDE_DIR` 和
+`FEEDHUB_DUCKDB_LIBRARY` 可由 CMake 参数显式覆盖。
 
 ## 测试范围
 
@@ -49,7 +54,11 @@ ctest --preset debug
 过滤、不完整标记和溢出事务性。
 `storage_kv_market_store_test` 验证万级批量写入、时间区间 Scan、Tick 排序、
 断点单调性和损坏载荷失败语义。
+`storage_daily_bar_importer_test` 验证公共日线契约、UTC 日桶、四位定点、
+排序、重复日期和批量写入失败语义。
 启用 `FEEDHUB_WITH_KV_STORE` 时，`integration_raftkv_market_store_test` 会
 启动真实单节点 RaftKV，经 TCP 验证写入、分页 Scan 和服务重启持久化。
+启用 `FEEDHUB_WITH_DUCKDB` 时，`integration_ashare_verify_test` 从本地
+`quant.duckdb` 读取真实日线，验证 KV 回读和日线聚合对拍。
 后续每次修改只运行受影响模块的单元测试及对应 Sanitizer 测试。
 

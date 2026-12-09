@@ -50,7 +50,8 @@
   `Get`、`Apply` 和半开区间 `Scan`。
 - `FEEDHUB_WITH_KV_STORE=ON` 时提供 `RaftKvMarketKvClient`，直接适配真实
   `raftkv::KVClient`。
-- 被后续回测查询、恢复补录和 `DailyBarImporter` 复用。
+- 被后续回测查询、恢复补录和 `DailyBarImporter` 复用；日线导入以 `1d`
+  周期键写入。
 
 ## RaftKV 适配器
 

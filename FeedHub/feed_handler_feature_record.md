@@ -94,13 +94,15 @@
 
 * **测试验收**：写入 10,000 根连续分钟 K 线与 L2 盘口切片，执行任意起止时间区间查询，校验返回数量与有序性 100% 正确。
 
-### \[ \] F3.2 DuckDB A 股日线导入器与聚合一致性对拍
+### \[x\] F3.2 DuckDB A 股日线导入器与聚合一致性对拍
 
 * **目标**：通过与 `MatchCore` 统一的 `IDailyBarSource`（`DuckDbBarSourceAdapter`）读取本地 DuckDB A 股日线数据库导入至 `KV-store`（保留内存 Mock 回退以支持无外部库单测），并用日线驱动生成的模拟逐笔成交验证 `BarAggregator` 闭合日线的一致性。
 
-* **文件位置**：`include/feedhub/storage/daily_bar_importer.h`、`src/storage/daily_bar_importer.cc`、`tests/integration/ashare_verify_test.cc`
+* **文件位置**：`trading_common/include/trading_common/daily_bar_source.h`、`include/feedhub/storage/daily_bar_importer.h`、`include/feedhub/storage/duckdb_daily_bar_source.h`、`src/storage/daily_bar_importer.cc`、`src/storage/duckdb_daily_bar_source.cc`、`tests/storage/daily_bar_importer_test.cc`、`tests/integration/ashare_verify_test.cc`
 
-* **必写接口与函数**：`IDailyBarSource`、`DuckDbBarSourceAdapter`、`DailyBarImporter::ImportToStore(...)`。
+* **必写接口与函数**：`trading::IDailyBarSource`、`feedhub::DuckDbDailyBarSource`、`DailyBarImporter::ImportToStore(...)`。
+
+* **核心约束**：公共契约不依赖 DuckDB；查询日期为闭区间；价格和 VWAP 使用四位定点；导入器把交易日转换为 UTC 日桶，整批校验后写入，失败不得产生部分写入。
 
 * **测试验收**：成功从 DuckDB 读取真实 A 股日线导入 `KV-store` 并通过 `QueryBars` 完整读出；验证模拟逐笔聚合出的日线 `High/Low/Close/Volume` 与 DuckDB 原始日线 100% 吻合。
 

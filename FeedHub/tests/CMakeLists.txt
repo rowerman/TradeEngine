@@ -119,6 +119,21 @@ target_link_libraries(
 
 gtest_discover_tests(storage_kv_market_store_test)
 
+add_executable(
+  storage_daily_bar_importer_test
+  storage/daily_bar_importer_test.cc
+)
+
+target_link_libraries(
+  storage_daily_bar_importer_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(storage_daily_bar_importer_test)
+
 if(FEEDHUB_WITH_KV_STORE)
   add_executable(
     integration_raftkv_market_store_test
@@ -135,5 +150,22 @@ if(FEEDHUB_WITH_KV_STORE)
   )
 
   gtest_discover_tests(integration_raftkv_market_store_test)
+endif()
+
+if(FEEDHUB_WITH_DUCKDB)
+  add_executable(
+    integration_ashare_verify_test
+    integration/ashare_verify_test.cc
+  )
+
+  target_link_libraries(
+    integration_ashare_verify_test
+    PRIVATE
+      feedhub::duckdb_daily_bar_source
+      feedhub_build_options
+      GTest::gtest_main
+  )
+
+  gtest_discover_tests(integration_ashare_verify_test)
 endif()
 

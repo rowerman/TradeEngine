@@ -9,6 +9,7 @@
 - 提供无浮点误差的定点价格换算和按最小价位舍入。
 - 提供 A 股 10% 和 20% 涨跌停价格计算。
 - 提供订单、风控、成交、回执、L2 档位增量和 48 字节行情帧的公共事件契约。
+- 提供 A 股日线数据源端口和四位定点日线记录契约。
 
 ## 依赖关系
 
@@ -29,6 +30,7 @@ target_link_libraries(your_target PRIVATE trading_common::trading_common)
 ```cpp
 #include <trading_common/events.h>
 #include <trading_common/fixed_point.h>
+#include <trading_common/daily_bar_source.h>
 #include <trading_common/types.h>
 ```
 
@@ -36,5 +38,6 @@ target_link_libraries(your_target PRIVATE trading_common::trading_common)
 
 - 类型宽度、枚举值和价格缩放属于跨模块二进制契约，修改前必须评估所有子模块。
 - 价格计算必须保持整数运算；`FromFixedPrice` 仅用于展示和测试。
+- 日线查询日期为闭区间，数据源成功时必须返回按交易日升序的记录。
 - 事件结构统一由 `events.h` 定义，业务子模块不得重复定义。
 - 事件结构的大小、对齐和平凡可拷贝性质由 `static_assert` 锁定，字段布局变更必须同步全部子模块。

@@ -63,14 +63,20 @@ endif()
 
 option(FEEDHUB_WITH_DUCKDB "Enable the local DuckDB data source" OFF)
 set(
+  FEEDHUB_DUCKDB_ROOT_DIR
+  "/home/devtools/duckdb/1.5.6"
+  CACHE PATH
+  "DuckDB SDK root directory"
+)
+set(
   FEEDHUB_DUCKDB_INCLUDE_DIR
-  ""
+  "${FEEDHUB_DUCKDB_ROOT_DIR}/include"
   CACHE PATH
   "DuckDB include directory (contains duckdb.hpp)"
 )
 set(
   FEEDHUB_DUCKDB_LIBRARY
-  ""
+  "${FEEDHUB_DUCKDB_ROOT_DIR}/lib/libduckdb.so"
   CACHE FILEPATH
   "DuckDB library file"
 )
@@ -275,6 +281,7 @@ add_library(
     src/aggregator/bar_aggregator.cc
     src/book/l2_order_book.cc
     src/integration/matchcore_feed_sink.cc
+    src/storage/daily_bar_importer.cc
     src/storage/kv_market_store.cc
 )
 add_library(feedhub::feedhub ALIAS feedhub)
@@ -316,6 +323,37 @@ if(FEEDHUB_WITH_KV_STORE)
       feedhub_raftkv_client_dependencies
     PRIVATE
       feedhub_build_options
+  )
+endif()
+
+if(FEEDHUB_WITH_DUCKDB)
+  add_library(
+    feedhub_duckdb_daily_bar_source
+    STATIC
+      src/storage/duckdb_daily_bar_source.cc
+  )
+  add_library(
+    feedhub::duckdb_daily_bar_source
+    ALIAS feedhub_duckdb_daily_bar_source
+  )
+  target_compile_features(
+    feedhub_duckdb_daily_bar_source
+    PUBLIC
+      cxx_std_20
+  )
+  target_include_directories(
+    feedhub_duckdb_daily_bar_source
+    SYSTEM
+    PRIVATE
+      "${FEEDHUB_DUCKDB_INCLUDE_DIR}"
+  )
+  target_link_libraries(
+    feedhub_duckdb_daily_bar_source
+    PUBLIC
+      feedhub::feedhub
+    PRIVATE
+      feedhub_build_options
+      "${FEEDHUB_DUCKDB_LIBRARY}"
   )
 endif()
 
