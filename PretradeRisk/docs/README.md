@@ -8,6 +8,7 @@
 - [DoubleBuffer 双缓冲](common/double_buffer.md)
 - [SlidingWindowCounter 滑动时间窗](common/sliding_window.md)
 - [ConfigKvStore 配置持久化](gateway/config_kv_store.md)
+- [AccountContext 账户结算上下文](account/account_context.md)
 - [RiskRule 与 RiskPipeline](rules/pipeline.md)
 - [PriceLimitRule 价格笼子](rules/price_limit_rule.md)
 - [SelfTradePreventionRule 自成交防范](rules/stp_rule.md)

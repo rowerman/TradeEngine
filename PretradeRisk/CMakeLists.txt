@@ -73,22 +73,35 @@ if(RISKGATE_ENABLE_ASAN OR RISKGATE_ENABLE_TSAN)
   )
 endif()
 
-add_library(riskgate INTERFACE)
+add_library(
+  riskgate
+  STATIC
+    src/account/account_context.cc
+)
 add_library(riskgate::riskgate ALIAS riskgate)
 
-target_compile_features(riskgate INTERFACE cxx_std_20)
+target_compile_features(riskgate PUBLIC cxx_std_20)
 target_include_directories(
   riskgate
-  INTERFACE
+  PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
 target_link_libraries(
   riskgate
-  INTERFACE
+  PUBLIC
     trading_common::trading_common
     Threads::Threads
     riskgate_build_options
+)
+
+target_compile_options(
+  riskgate
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
 )
 
 include(CTest)

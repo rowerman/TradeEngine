@@ -37,6 +37,8 @@ enum class BalanceFreezeStatus {
   kOverflow,
 };
 
+class AccountContext;
+
 // 单个账户的可用/冻结资金、持仓和订单冻结记录。
 class BalanceState {
  public:
@@ -137,7 +139,8 @@ class BalanceState {
 
   BalanceFreezeStatus FreezeSell(trading::OrderId order_id,
                                  trading::SymbolId symbol_id,
-                                 trading::Qty qty) {
+                                 trading::Qty qty,
+                                 std::uint32_t est_fee_rate_ppm = 0) {
     if (qty <= 0) {
       return BalanceFreezeStatus::kInvalidOrder;
     }
@@ -167,7 +170,7 @@ class BalanceState {
             .orig_freeze_price = 0,
             .orig_qty = qty,
             .leaves_qty = qty,
-            .est_fee_rate_ppm = 0,
+            .est_fee_rate_ppm = est_fee_rate_ppm,
             .estimated_fee = 0,
         });
     return BalanceFreezeStatus::kOk;
@@ -199,6 +202,8 @@ class BalanceState {
     return BalanceFreezeStatus::kOk;
   }
 
+  friend class AccountContext;
+
   std::int64_t available_cash_{0};
   std::int64_t frozen_cash_{0};
   std::unordered_map<trading::SymbolId, PositionBalance> positions_;
@@ -219,7 +224,7 @@ concept BalanceContext = requires(
         order_id, symbol_id, price, qty, fee_rate, amount)
   } -> std::same_as<BalanceFreezeStatus>;
   {
-    context.balance.FreezeSell(order_id, symbol_id, qty)
+    context.balance.FreezeSell(order_id, symbol_id, qty, fee_rate)
   } -> std::same_as<BalanceFreezeStatus>;
 };
 
@@ -241,7 +246,8 @@ class BalanceRule {
 
     if (command.side == trading::Side::kSell) {
       const BalanceFreezeStatus status = context.balance.FreezeSell(
-          command.order_id, command.symbol_id, command.qty);
+          command.order_id, command.symbol_id, command.qty,
+          config.est_fee_rate_ppm);
       if (status != BalanceFreezeStatus::kOk) {
         return MakeFreezeReject(command, status);
       }

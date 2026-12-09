@@ -187,7 +187,29 @@ target_compile_options(
     -Werror
 )
 
+add_executable(
+  account_context_test
+  account/account_context_test.cc
+)
+
+target_link_libraries(
+  account_context_test
+  PRIVATE
+    riskgate::riskgate
+    GTest::gtest_main
+)
+
+target_compile_options(
+  account_context_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
 include(GoogleTest)
+gtest_discover_tests(account_context_test)
 gtest_discover_tests(balance_rule_test)
 gtest_discover_tests(double_buffer_test)
 gtest_discover_tests(config_kv_store_test)

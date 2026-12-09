@@ -67,7 +67,7 @@
 
 ## Phase 3：按 `account_id` 分片与双边回报精准解冻
 
-### [ ] F3.1 `AccountContext` 价格改善差额退还与撤单解冻
+### [x] F3.1 `AccountContext` 价格改善差额退还与撤单解冻
 
 - **目标**：处理双边 `trading::TradeEvent`（按买方/卖方分别路由）与 `OrderCanceledEvent`，按 `orig_freeze_price` 释放冻结并将 `(orig_freeze_price - exec_price) * qty` 退回 `available_cash`。
 - **文件位置**：`include/riskgate/account/account_context.h`、`src/account/account_context.cc`
