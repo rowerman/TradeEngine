@@ -30,11 +30,12 @@ ctest --preset debug
 | 选项 | 作用 | 关联路径 |
 | :--- | :--- | :--- |
 | `FEEDHUB_WITH_DUCKDB` | 预留 DuckDB 日线读取接入 | `FEEDHUB_DUCKDB_INCLUDE_DIR`、`FEEDHUB_DUCKDB_LIBRARY` |
-| `FEEDHUB_WITH_KV_STORE` | 预留 KV-store 客户端接入 | `FEEDHUB_KV_STORE_SOURCE_DIR` |
+| `FEEDHUB_WITH_KV_STORE` | 构建真实 RaftKV 行情客户端与集成测试 | `FEEDHUB_KV_STORE_SOURCE_DIR` |
 | `FEEDHUB_WITH_RAFT_PROXY` | 预留 RaftProxy 客户端接入 | `FEEDHUB_RAFT_PROXY_SOURCE_DIR` |
 
-当前 Phase 0 只保留并校验配置入口；具体客户端适配目标在
-Phase 3 和 Phase 4 中实现。
+`KvMarketStore` 通过独立的 `MarketKvClient` 端口访问存储；默认构建只使用该
+端口，不链接 RaftKV/RaftProxy 网络客户端。启用 `FEEDHUB_WITH_KV_STORE` 后，
+会构建 `feedhub::raftkv_market_client` 以及真实 RaftKV 集成测试。
 
 ## 测试范围
 
@@ -46,5 +47,9 @@ Phase 3 和 Phase 4 中实现。
 `book_l2_order_book_test` 验证 MatchCore 对拍、Top-10、指标、切片和并发查询。
 `aggregator_bar_aggregator_test` 验证多周期边界、OHLCV/VWAP、多观察者、
 过滤、不完整标记和溢出事务性。
+`storage_kv_market_store_test` 验证万级批量写入、时间区间 Scan、Tick 排序、
+断点单调性和损坏载荷失败语义。
+启用 `FEEDHUB_WITH_KV_STORE` 时，`integration_raftkv_market_store_test` 会
+启动真实单节点 RaftKV，经 TCP 验证写入、分页 Scan 和服务重启持久化。
 后续每次修改只运行受影响模块的单元测试及对应 Sanitizer 测试。
 

@@ -126,6 +126,139 @@ if(
   )
 endif()
 
+if(FEEDHUB_WITH_KV_STORE)
+  find_package(Protobuf REQUIRED)
+  include(ExternalProject)
+
+  set(
+    FEEDHUB_RAFTKV_BUILD_DIR
+    "${CMAKE_BINARY_DIR}/_deps/feedhub_raftkv"
+  )
+  set(
+    FEEDHUB_RAFTKV_LIBRARIES
+    raftkv_client
+    raftkv_server_lib
+    raftkv_rpc
+    raftkv_raft
+    raftkv_storage
+    raftkv_net
+    raftkv_proto
+    raftkv_common
+  )
+  set(FEEDHUB_RAFTKV_BYPRODUCTS "")
+  foreach(raftkv_library IN LISTS FEEDHUB_RAFTKV_LIBRARIES)
+    list(APPEND FEEDHUB_RAFTKV_BYPRODUCTS
+      "${FEEDHUB_RAFTKV_BUILD_DIR}/lib${raftkv_library}.a"
+    )
+  endforeach()
+
+  set(
+    FEEDHUB_RAFTKV_CMAKE_ARGS
+    "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+    "-DVCPKG_MANIFEST_INSTALL=OFF"
+  )
+  if(CMAKE_TOOLCHAIN_FILE)
+    list(APPEND FEEDHUB_RAFTKV_CMAKE_ARGS
+      "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+    )
+  endif()
+  if(VCPKG_INSTALLED_DIR)
+    list(APPEND FEEDHUB_RAFTKV_CMAKE_ARGS
+      "-DVCPKG_INSTALLED_DIR=${VCPKG_INSTALLED_DIR}"
+    )
+  endif()
+
+  ExternalProject_Add(
+    feedhub_raftkv_external
+    SOURCE_DIR "${FEEDHUB_KV_STORE_SOURCE_DIR}"
+    BINARY_DIR "${FEEDHUB_RAFTKV_BUILD_DIR}"
+    CMAKE_ARGS ${FEEDHUB_RAFTKV_CMAKE_ARGS}
+    BUILD_COMMAND
+      "${CMAKE_COMMAND}" --build <BINARY_DIR>
+      --config <CONFIG>
+      --target raftkv_client raftkv_server_lib
+    BUILD_BYPRODUCTS ${FEEDHUB_RAFTKV_BYPRODUCTS}
+    INSTALL_COMMAND ""
+    UPDATE_COMMAND ""
+    EXCLUDE_FROM_ALL
+  )
+
+  foreach(raftkv_library IN LISTS FEEDHUB_RAFTKV_LIBRARIES)
+    add_library(
+      "feedhub_${raftkv_library}"
+      STATIC
+      IMPORTED
+      GLOBAL
+    )
+    set_target_properties(
+      "feedhub_${raftkv_library}"
+      PROPERTIES
+        IMPORTED_LOCATION
+          "${FEEDHUB_RAFTKV_BUILD_DIR}/lib${raftkv_library}.a"
+    )
+  endforeach()
+
+  target_include_directories(
+    feedhub_raftkv_proto
+    INTERFACE
+      "${FEEDHUB_KV_STORE_SOURCE_DIR}/include"
+      "${FEEDHUB_RAFTKV_BUILD_DIR}"
+  )
+  target_compile_definitions(
+    feedhub_raftkv_proto
+    INTERFACE
+      PROTOBUF_MESSAGE_GLOBALS_TEMPORARY_OPTOUT
+  )
+
+  add_library(feedhub_raftkv_client_dependencies INTERFACE)
+  add_dependencies(
+    feedhub_raftkv_client_dependencies
+    feedhub_raftkv_external
+  )
+  target_include_directories(
+    feedhub_raftkv_client_dependencies
+    INTERFACE
+      "${FEEDHUB_KV_STORE_SOURCE_DIR}/include"
+      "${FEEDHUB_RAFTKV_BUILD_DIR}"
+  )
+  target_link_libraries(
+    feedhub_raftkv_client_dependencies
+    INTERFACE
+      feedhub_raftkv_client
+      feedhub_raftkv_rpc
+      feedhub_raftkv_net
+      feedhub_raftkv_proto
+      feedhub_raftkv_common
+      protobuf::libprotobuf
+      Threads::Threads
+  )
+
+  add_library(feedhub_raftkv_server_dependencies INTERFACE)
+  add_dependencies(
+    feedhub_raftkv_server_dependencies
+    feedhub_raftkv_external
+  )
+  target_include_directories(
+    feedhub_raftkv_server_dependencies
+    INTERFACE
+      "${FEEDHUB_KV_STORE_SOURCE_DIR}/include"
+      "${FEEDHUB_RAFTKV_BUILD_DIR}"
+  )
+  target_link_libraries(
+    feedhub_raftkv_server_dependencies
+    INTERFACE
+      feedhub_raftkv_server_lib
+      feedhub_raftkv_raft
+      feedhub_raftkv_storage
+      feedhub_raftkv_rpc
+      feedhub_raftkv_net
+      feedhub_raftkv_proto
+      feedhub_raftkv_common
+      protobuf::libprotobuf
+      Threads::Threads
+  )
+endif()
+
 add_library(feedhub_build_options INTERFACE)
 target_compile_options(
   feedhub_build_options
@@ -142,6 +275,7 @@ add_library(
     src/aggregator/bar_aggregator.cc
     src/book/l2_order_book.cc
     src/integration/matchcore_feed_sink.cc
+    src/storage/kv_market_store.cc
 )
 add_library(feedhub::feedhub ALIAS feedhub)
 target_compile_features(feedhub PUBLIC cxx_std_20)
@@ -159,6 +293,31 @@ target_link_libraries(
   PRIVATE
     feedhub_build_options
 )
+
+if(FEEDHUB_WITH_KV_STORE)
+  add_library(
+    feedhub_raftkv_market_client
+    STATIC
+      src/storage/raftkv_market_kv_client.cc
+  )
+  add_library(
+    feedhub::raftkv_market_client
+    ALIAS feedhub_raftkv_market_client
+  )
+  target_compile_features(
+    feedhub_raftkv_market_client
+    PUBLIC
+      cxx_std_20
+  )
+  target_link_libraries(
+    feedhub_raftkv_market_client
+    PUBLIC
+      feedhub::feedhub
+      feedhub_raftkv_client_dependencies
+    PRIVATE
+      feedhub_build_options
+  )
+endif()
 
 include(CTest)
 if(BUILD_TESTING)

@@ -1,6 +1,6 @@
 # 二进制行情解码与 K 线聚合器（FeedHub）逐特性开发与验收清单（Feature Record）
 
-本清单将 `FeedHub` 拆分为 **5 个阶段、11 个可独立编码与验证的 Feature**，聚焦 C++20 零拷贝视图、并发广播、`KV-store` 时序查询以及零侵入 `MatchCore` 的旁路容灾追平。
+本清单将 `FeedHub` 拆分为 **5 个阶段、12 个可独立编码与验证的 Feature**，聚焦 C++20 零拷贝视图、并发广播、`KV-store` 时序查询以及零侵入 `MatchCore` 的旁路容灾追平。
 
 ## Phase 0：工程脚手架
 
@@ -84,7 +84,7 @@
 
 ## Phase 3：`KV-store` 时序归档与 DuckDB A 股日线回测验证
 
-### \[ \] F3.1 `KvMarketStore` 批量写入与时间区间 `Scan`
+### \[x\] F3.1 `KvMarketStore` 批量写入与时间区间 `Scan`
 
 * **目标**：将定时 L2 盘口切片（`md/l2/{symbol}/{ts_ms:013d}`）、闭合 K 线（`md/bar/{symbol}/{period}/{ts:012d}`）与逐笔成交（`md/tick/...`）批量写入 `KV-store`，维护 `md/ckpt/{feed_id}` 序列号断点。
 
@@ -103,6 +103,16 @@
 * **必写接口与函数**：`IDailyBarSource`、`DuckDbBarSourceAdapter`、`DailyBarImporter::ImportToStore(...)`。
 
 * **测试验收**：成功从 DuckDB 读取真实 A 股日线导入 `KV-store` 并通过 `QueryBars` 完整读出；验证模拟逐笔聚合出的日线 `High/Low/Close/Volume` 与 DuckDB 原始日线 100% 吻合。
+
+### \[x\] F3.3 RaftKV 行情存储客户端适配器
+
+* **目标**：实现 `feedhub::RaftKvMarketKvClient`，把 `KvMarketStore` 使用的同步 `MarketKvClient` 端口适配到真实 `raftkv::KVClient`。适配器负责阻塞等待异步 Get/Write/Scan 回调，并将真实 KV 范围扫描的多个分页合并为完整有序结果。
+
+* **文件位置**：`include/feedhub/storage/raftkv_market_kv_client.h`、`src/storage/raftkv_market_kv_client.cc`、`tests/integration/raftkv_market_store_integration_test.cc`
+
+* **核心约束**：`Apply` 按输入顺序逐项调用 RaftKV Put/Delete，任一操作失败返回 `false`；`Scan` 必须通过后继 Key 继续分页，不能只返回第一页；默认构建不要求 RaftKV，启用 `FEEDHUB_WITH_KV_STORE` 后才构建真实适配目标。
+
+* **测试验收**：启动真实单节点 `raftkv::KVServer` 和 `raftkv::KVClient`，经 TCP 写入 L2、K 线、Tick 与断点并通过 `KvMarketStore` 查询；停止服务后使用相同数据目录重启，再次查询验证数据持久化。
 
 ## Phase 4：旁路异常恢复与多消费者状态追平
 

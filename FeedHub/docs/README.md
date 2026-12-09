@@ -11,6 +11,7 @@
 - [1 写多读无锁广播环形队列](bus/broadcast_ring_buffer.md)
 - [精简 L2 盘口镜像](book/l2_order_book.md)
 - [多周期 OHLCV 聚合器](aggregator/bar_aggregator.md)
+- [行情 KV 归档存储](storage/kv_market_store.md)
 
 随着 Phase 1 至 Phase 4 的模块实现，协议、总线、盘口、聚合、存储和恢复模块
 分别补充到与 `include/feedhub/` 子目录对应的文档目录。

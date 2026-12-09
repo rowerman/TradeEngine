@@ -104,3 +104,36 @@ target_link_libraries(
 
 gtest_discover_tests(aggregator_bar_aggregator_test)
 
+add_executable(
+  storage_kv_market_store_test
+  storage/kv_market_store_test.cc
+)
+
+target_link_libraries(
+  storage_kv_market_store_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(storage_kv_market_store_test)
+
+if(FEEDHUB_WITH_KV_STORE)
+  add_executable(
+    integration_raftkv_market_store_test
+    integration/raftkv_market_store_integration_test.cc
+  )
+
+  target_link_libraries(
+    integration_raftkv_market_store_test
+    PRIVATE
+      feedhub::raftkv_market_client
+      feedhub_raftkv_server_dependencies
+      feedhub_build_options
+      GTest::gtest_main
+  )
+
+  gtest_discover_tests(integration_raftkv_market_store_test)
+endif()
+
