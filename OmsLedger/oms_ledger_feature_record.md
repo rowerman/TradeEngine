@@ -40,11 +40,11 @@
 
 ## Phase 2：C++20 协程编排与无锁队列唤醒桥接
 
-### [ ] F2.1 `RiskAwaiter` 与 `PendingRiskTable` 唤醒桥
+### [x] F2.1 `RiskAwaiter` 与 `PendingRiskTable` 唤醒桥
 
 - **目标**：打通前端 C++20 协程与后端 `RiskGate` 无锁线程的异步衔接：下单/撤单协程严格以唯一 `req_id` 注册 `std::coroutine_handle<>` 挂起（防止同 `order_id` 并发撤单撞车），风控结果返回时由 `CallbackLoop` 安全 `resume()`。
-- **文件位置**：`include/omsledger/coro/risk_awaiter.h`
-- **测试验收**：并发挂起与随机乱序唤醒 10,000 个协程，开启 ASan/TSan 零悬空句柄、零数据竞争。
+- **文件位置**：`include/omsledger/coro/risk_awaiter.h`、`src/coro/risk_awaiter.cc`、`tests/coro/risk_awaiter_test.cc`
+- **测试验收**：并发挂起与随机乱序唤醒 10,000 个协程；早到结果、重复 `req_id`、投递失败和协程撤销均无悬空句柄，ASan/TSan 零告警。
 
 ### [ ] F2.2 `OrderCoroPipeline`（支持新单与撤单协程流水线）
 

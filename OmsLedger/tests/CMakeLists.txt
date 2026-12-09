@@ -90,3 +90,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(idempotency_test)
+
+add_executable(
+  risk_awaiter_test
+  coro/risk_awaiter_test.cc
+)
+
+target_link_libraries(
+  risk_awaiter_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  risk_awaiter_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(risk_awaiter_test)
