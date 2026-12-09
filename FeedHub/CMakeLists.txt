@@ -139,6 +139,7 @@ target_compile_options(
 add_library(
   feedhub
   STATIC
+    src/book/l2_order_book.cc
     src/integration/matchcore_feed_sink.cc
 )
 add_library(feedhub::feedhub ALIAS feedhub)

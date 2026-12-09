@@ -62,7 +62,7 @@
 
 ## Phase 2：L2 盘口镜像重建与多周期 K 线聚合
 
-### \[ \] F2.1 精简 L2 盘口镜像（`L2OrderBook`）
+### \[x\] F2.1 精简 L2 盘口镜像（`L2OrderBook`）
 
 * **目标**：消费 `MarketDataDelta` 重建本地 Top-10 买卖盘口，计算中间价（MidPrice）与点差（Spread）；对外暴露实时只读查询视图（供高频策略/风控直连）及固定时间切片回调 `OnL2Snapshot`（供存储层周期归档），并预留快照重置接口。
 

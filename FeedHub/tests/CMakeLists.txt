@@ -74,3 +74,18 @@ target_link_libraries(
 
 gtest_discover_tests(bus_broadcast_ring_buffer_test)
 
+add_executable(
+  book_l2_order_book_test
+  book/l2_order_book_test.cc
+)
+
+target_link_libraries(
+  book_l2_order_book_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(book_l2_order_book_test)
+
