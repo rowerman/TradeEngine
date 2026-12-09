@@ -24,7 +24,7 @@ struct OrderFreezeRecord {
   trading::Price orig_freeze_price{0};
   trading::Qty orig_qty{0};
   trading::Qty leaves_qty{0};
-  std::uint32_t est_fee_rate_ppm{0};
+  trading::OrderFeeTerms fee_terms;
   std::int64_t estimated_fee{0};
 };
 
@@ -94,9 +94,10 @@ class BalanceState {
       trading::SymbolId symbol_id,
       trading::Price freeze_price,
       trading::Qty qty,
-      std::uint32_t est_fee_rate_ppm,
+      const trading::OrderFeeTerms& fee_terms,
       std::int64_t* frozen_amount) {
-    if (frozen_amount == nullptr || freeze_price <= 0 || qty <= 0) {
+    if (frozen_amount == nullptr || freeze_price <= 0 || qty <= 0 ||
+        !fee_terms.IsValid()) {
       return BalanceFreezeStatus::kInvalidOrder;
     }
     if (active_orders_.contains(order_id)) {
@@ -106,7 +107,8 @@ class BalanceState {
     std::int64_t estimated_fee = 0;
     std::int64_t required_cash = 0;
     const BalanceFreezeStatus calculation = CalculateBuyFreeze(
-        freeze_price, qty, est_fee_rate_ppm, &estimated_fee,
+        freeze_price, qty, fee_terms.ConservativeFeeRatePpm(),
+        &estimated_fee,
         &required_cash);
     if (calculation != BalanceFreezeStatus::kOk) {
       return calculation;
@@ -130,7 +132,7 @@ class BalanceState {
             .orig_freeze_price = freeze_price,
             .orig_qty = qty,
             .leaves_qty = qty,
-            .est_fee_rate_ppm = est_fee_rate_ppm,
+            .fee_terms = fee_terms,
             .estimated_fee = estimated_fee,
         });
     *frozen_amount = required_cash;
@@ -140,8 +142,8 @@ class BalanceState {
   BalanceFreezeStatus FreezeSell(trading::OrderId order_id,
                                  trading::SymbolId symbol_id,
                                  trading::Qty qty,
-                                 std::uint32_t est_fee_rate_ppm = 0) {
-    if (qty <= 0) {
+                                 const trading::OrderFeeTerms& fee_terms = {}) {
+    if (qty <= 0 || !fee_terms.IsValid()) {
       return BalanceFreezeStatus::kInvalidOrder;
     }
     if (active_orders_.contains(order_id)) {
@@ -170,7 +172,7 @@ class BalanceState {
             .orig_freeze_price = 0,
             .orig_qty = qty,
             .leaves_qty = qty,
-            .est_fee_rate_ppm = est_fee_rate_ppm,
+            .fee_terms = fee_terms,
             .estimated_fee = 0,
         });
     return BalanceFreezeStatus::kOk;
@@ -217,14 +219,14 @@ concept BalanceContext = requires(
     trading::SymbolId symbol_id,
     trading::Price price,
     trading::Qty qty,
-    std::uint32_t fee_rate,
+    const trading::OrderFeeTerms& fee_terms,
     std::int64_t* amount) {
   {
     context.balance.FreezeBuy(
-        order_id, symbol_id, price, qty, fee_rate, amount)
+        order_id, symbol_id, price, qty, fee_terms, amount)
   } -> std::same_as<BalanceFreezeStatus>;
   {
-    context.balance.FreezeSell(order_id, symbol_id, qty, fee_rate)
+    context.balance.FreezeSell(order_id, symbol_id, qty, fee_terms)
   } -> std::same_as<BalanceFreezeStatus>;
 };
 
@@ -233,9 +235,10 @@ class BalanceRule {
  public:
   template <BalanceContext Context>
   trading::RiskDecision Check(
-      const trading::OrderCommand& command,
+      const trading::RiskOrderRequest& request,
       Context& context,
       const RiskConfig& config) const {
+    const trading::OrderCommand& command = request.command;
     if (command.cmd_type == trading::CmdType::kCancelOrder) {
       return MakePassDecision(command);
     }
@@ -243,11 +246,15 @@ class BalanceRule {
       return MakeRejectDecision(
           command, trading::RejectReason::kInvalidOrder);
     }
+    if (!request.fee_terms.IsValid()) {
+      return MakeRejectDecision(
+          command, trading::RejectReason::kInvalidOrder);
+    }
 
     if (command.side == trading::Side::kSell) {
       const BalanceFreezeStatus status = context.balance.FreezeSell(
           command.order_id, command.symbol_id, command.qty,
-          config.est_fee_rate_ppm);
+          request.fee_terms);
       if (status != BalanceFreezeStatus::kOk) {
         return MakeFreezeReject(command, status);
       }
@@ -270,7 +277,7 @@ class BalanceRule {
     std::int64_t frozen_amount = 0;
     const BalanceFreezeStatus status = context.balance.FreezeBuy(
         command.order_id, command.symbol_id, freeze_price, command.qty,
-        config.est_fee_rate_ppm, &frozen_amount);
+        request.fee_terms, &frozen_amount);
     if (status != BalanceFreezeStatus::kOk) {
       return MakeFreezeReject(command, status);
     }

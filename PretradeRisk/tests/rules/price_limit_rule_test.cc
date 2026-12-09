@@ -24,7 +24,7 @@ RiskConfig MakeConfig() {
   return config;
 }
 
-trading::OrderCommand MakeCommand(trading::Price price) {
+trading::RiskOrderRequest MakeRequest(trading::Price price) {
   trading::OrderCommand command;
   command.req_id = 1;
   command.order_id = 2;
@@ -33,7 +33,7 @@ trading::OrderCommand MakeCommand(trading::Price price) {
   command.price = price;
   command.qty = 100;
   command.order_type = trading::OrderType::kLimit;
-  return command;
+  return {.command = command};
 }
 
 static_assert(riskgate::RiskRule<riskgate::PriceLimitRule, TestContext>);
@@ -44,9 +44,9 @@ TEST(PriceLimitRuleTest, AcceptsUpperAndLowerBounds) {
   const RiskConfig config = MakeConfig();
 
   const trading::RiskDecision upper =
-      rule.Check(MakeCommand(110'000), context, config);
+      rule.Check(MakeRequest(110'000), context, config);
   const trading::RiskDecision lower =
-      rule.Check(MakeCommand(90'000), context, config);
+      rule.Check(MakeRequest(90'000), context, config);
 
   EXPECT_TRUE(upper.approved);
   EXPECT_TRUE(lower.approved);
@@ -60,9 +60,9 @@ TEST(PriceLimitRuleTest, RejectsOneTickOutsideBounds) {
   const RiskConfig config = MakeConfig();
 
   const trading::RiskDecision above =
-      rule.Check(MakeCommand(110'100), context, config);
+      rule.Check(MakeRequest(110'100), context, config);
   const trading::RiskDecision below =
-      rule.Check(MakeCommand(89'900), context, config);
+      rule.Check(MakeRequest(89'900), context, config);
 
   EXPECT_FALSE(above.approved);
   EXPECT_EQ(above.reject_reason,
@@ -78,9 +78,9 @@ TEST(PriceLimitRuleTest, RejectsMisalignedTickAndNonPositivePrice) {
   const RiskConfig config = MakeConfig();
 
   const trading::RiskDecision misaligned =
-      rule.Check(MakeCommand(100'050), context, config);
+      rule.Check(MakeRequest(100'050), context, config);
   const trading::RiskDecision zero =
-      rule.Check(MakeCommand(0), context, config);
+      rule.Check(MakeRequest(0), context, config);
 
   EXPECT_FALSE(misaligned.approved);
   EXPECT_EQ(misaligned.reject_reason,
@@ -94,11 +94,11 @@ TEST(PriceLimitRuleTest, MarketOrderUsesUpperLimitAsRiskPrice) {
   riskgate::PriceLimitRule rule;
   TestContext context;
   const RiskConfig config = MakeConfig();
-  trading::OrderCommand command = MakeCommand(0);
-  command.order_type = trading::OrderType::kMarket;
+  trading::RiskOrderRequest request = MakeRequest(0);
+  request.command.order_type = trading::OrderType::kMarket;
 
   const trading::RiskDecision decision =
-      rule.Check(command, context, config);
+      rule.Check(request, context, config);
 
   EXPECT_TRUE(decision.approved);
   EXPECT_EQ(decision.risk_price, 110'000);
@@ -108,11 +108,11 @@ TEST(PriceLimitRuleTest, RejectsNonZeroMarketPrice) {
   riskgate::PriceLimitRule rule;
   TestContext context;
   const RiskConfig config = MakeConfig();
-  trading::OrderCommand command = MakeCommand(100'000);
-  command.order_type = trading::OrderType::kMarket;
+  trading::RiskOrderRequest request = MakeRequest(100'000);
+  request.command.order_type = trading::OrderType::kMarket;
 
   const trading::RiskDecision decision =
-      rule.Check(command, context, config);
+      rule.Check(request, context, config);
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason,
@@ -123,11 +123,11 @@ TEST(PriceLimitRuleTest, MissingSymbolFailsClosed) {
   riskgate::PriceLimitRule rule;
   TestContext context;
   const RiskConfig config = MakeConfig();
-  trading::OrderCommand command = MakeCommand(100'000);
-  command.symbol_id = 99;
+  trading::RiskOrderRequest request = MakeRequest(100'000);
+  request.command.symbol_id = 99;
 
   const trading::RiskDecision decision =
-      rule.Check(command, context, config);
+      rule.Check(request, context, config);
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason,
@@ -138,12 +138,12 @@ TEST(PriceLimitRuleTest, CancelBypassesPriceChecks) {
   riskgate::PriceLimitRule rule;
   TestContext context;
   const RiskConfig config;
-  trading::OrderCommand command = MakeCommand(0);
-  command.cmd_type = trading::CmdType::kCancelOrder;
-  command.symbol_id = 99;
+  trading::RiskOrderRequest request = MakeRequest(0);
+  request.command.cmd_type = trading::CmdType::kCancelOrder;
+  request.command.symbol_id = 99;
 
   const trading::RiskDecision decision =
-      rule.Check(command, context, config);
+      rule.Check(request, context, config);
 
   EXPECT_TRUE(decision.approved);
 }
@@ -155,7 +155,7 @@ TEST(PriceLimitRuleTest, ComposesWithRiskPipeline) {
   const RiskConfig config = MakeConfig();
 
   const trading::RiskDecision decision =
-      pipeline.Evaluate(MakeCommand(100'000), context, config);
+      pipeline.Evaluate(MakeRequest(100'000), context, config);
 
   EXPECT_TRUE(decision.approved);
   EXPECT_EQ(decision.risk_price, 100'000);

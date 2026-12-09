@@ -11,9 +11,10 @@ class PriceLimitRule {
  public:
   template <typename Context>
   trading::RiskDecision Check(
-      const trading::OrderCommand& command,
+      const trading::RiskOrderRequest& request,
       Context& context,
       const RiskConfig& config) const {
+    const trading::OrderCommand& command = request.command;
     static_cast<void>(context);
     if (command.cmd_type == trading::CmdType::kCancelOrder) {
       return MakePassDecision(command);

@@ -18,15 +18,15 @@ class RiskPipeline {
   template <typename Context>
     requires(RiskRule<Rules, Context> && ...)
   trading::RiskDecision Evaluate(
-      const trading::OrderCommand& command,
+      const trading::RiskOrderRequest& request,
       Context& context,
       const RiskConfig& config) const {
-    trading::RiskDecision result = MakePassDecision(command);
+    trading::RiskDecision result = MakePassDecision(request.command);
     if constexpr (sizeof...(Rules) > 0) {
       std::apply(
           [&](const auto&... rule) {
             const bool all_passed =
-                ((result = rule.Check(command, context, config),
+                ((result = rule.Check(request, context, config),
                   result.approved) &&
                  ...);
             static_cast<void>(all_passed);

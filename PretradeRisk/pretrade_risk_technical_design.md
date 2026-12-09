@@ -37,7 +37,7 @@
 
 ```text
 +-------------------------------------------------------------------+
-| 上游输入: OmsLedger (OrderCommand: NewOrder / CancelOrder) |
+| 上游输入: OmsLedger (RiskOrderRequest + OrderFeeTerms) |
 | & 撮合回报: MatchCore::Egress -> MatchCoreEventAdapter |
 |   (MatchEvent: Trade / Cancel / Ack，按 account_id 拆入 RiskShard) |
 +-------------------------------------------------------------------+
@@ -86,10 +86,10 @@ namespace riskgate {
 
 template <typename Rule, typename Context>
 concept RiskRule = requires(const Rule& rule,
-                            const trading::OrderCommand& cmd,
+                            const trading::RiskOrderRequest& req,
                             Context& ctx,
                             const RiskConfig& cfg) {
-  { rule.Check(cmd, ctx, cfg) } -> std::same_as<trading::RiskDecision>;
+  { rule.Check(req, ctx, cfg) } -> std::same_as<trading::RiskDecision>;
 };
 
 template <typename... Rules>
@@ -99,14 +99,14 @@ class RiskPipeline {
 
   template <typename Context>
     requires(RiskRule<Rules, Context> && ...)
-  trading::RiskDecision Evaluate(const trading::OrderCommand& cmd,
+  trading::RiskDecision Evaluate(const trading::RiskOrderRequest& req,
                                  Context& ctx,
                                  const RiskConfig& cfg) const {
-    trading::RiskDecision res = MakePassDecision(cmd);
+    trading::RiskDecision res = MakePassDecision(req.command);
     if constexpr (sizeof...(Rules) > 0) {
       std::apply([&](const auto&... rule) {
         const bool all_passed =
-            ((res = rule.Check(cmd, ctx, cfg), res.approved) && ...);
+            ((res = rule.Check(req, ctx, cfg), res.approved) && ...);
         static_cast<void>(all_passed);
       }, rules_);
     }
@@ -121,6 +121,8 @@ class RiskPipeline {
 ```
 
 - `Context` 保持模板化，F2.1 不提前依赖尚未实现的 `AccountContext`。
+- `RiskOrderRequest` 将 OmsLedger 固化的 `OrderFeeTerms` 与原始
+  `OrderCommand` 一起传给 RiskGate。
 - `MakePassDecision(cmd)` 将 `req_id`、订单号、账户、命令类型、风险价格和
   `approved_qty` 从命令复制到默认通过结果。
 - 折叠表达式按模板参数从左到右求值。某一规则返回 `approved == false` 后，
@@ -133,10 +135,13 @@ class RiskPipeline {
    - `OrderType::kLimit / kIOC / kFOK` 买单：`freeze_price = cmd.price`。
    - `OrderType::kMarket` 买单：`freeze_price = cfg.GetSymbolLimit(cmd.symbol_id).upper_limit_price`（从 A 股昨收价 + 涨停幅度加载），彻底堵死市价单 `price == 0` 穿仓漏洞。
 2. **价格改善与差额退还**：
-   - 冻结时记录 `OrderFreezeRecord{order_id, symbol_id, side, freeze_price, orig_qty, leaves_qty, est_fee_rate}`。
+   - 冻结时记录 `OrderFreezeRecord{order_id, symbol_id, side, freeze_price, orig_qty, leaves_qty, fee_terms}`。
    - 收到双边 `trading::TradeEvent` 时，路由层将其分别投递给 `maker_account_id` 和 `taker_account_id` 所在的 `RiskShard`：
-     - 买方释放冻结 `freeze_price * trade_qty`，实扣 `exec_price * trade_qty + actual_fee`，差额退回 `available_cash`，并增加对应 `symbol_id` 持仓。
-     - 卖方释放冻结持仓 `trade_qty`，增加 `available_cash += exec_price * trade_qty - actual_fee`。
+     - 买方按订单实际 maker/taker 角色选择费率，释放冻结并实扣
+       `exec_price * trade_qty + actual_fee`，差额退回 `available_cash`，
+       并增加对应 `symbol_id` 持仓。
+     - 卖方按订单实际 maker/taker 角色选择费率，增加
+       `available_cash += exec_price * trade_qty - actual_fee`。
 3. **双缓冲配置持久化**：
    - `DoubleBuffer<RiskConfig>` 负责内存无锁切换；`ConfigKvStore` 将新 `RiskConfig` 写入 `KV-store` 唯一配置键 `rg/cfg/risk_rules`，成功后发布到内存，供重启时自动加载涨跌停和限流参数。
 
@@ -154,14 +159,14 @@ class RiskPipeline {
   - `max_orders_per_sec`、`max_cancels_per_sec`：新单和撤单频率上限；
   - `max_cancel_ratio_bps`：撤单比上限，8000 表示 80.00%；
   - `min_cancel_ratio_samples`：启用撤单比判断前的最小样本数；
-  - `est_fee_rate_ppm`：预估手续费率，300 表示 0.0003；
   - `symbol_limits`：按 `symbol_id` 索引的标的配置。
 - 所有价格、数量、金额和费率均使用整数；手续费率计算使用整数或
   `__int128` 中间值，禁止浮点数参与风控判断与持久化。
-- 默认手续费率为 0；频率限制使用宽松正数；标的配置默认为空。未配置
-  涨跌停价的标的由 `PriceLimitRule` Fail-Closed 拒绝。
+- 手续费率不属于全局风控配置，由 OmsLedger 在接单时固化并随
+  `RiskOrderRequest` 传入；频率限制使用宽松正数，标的配置默认为空。未
+  配置涨跌停价的标的由 `PriceLimitRule` Fail-Closed 拒绝。
 - 配置不变量包括：价格和限额为正、跌停价不高于昨收价、涨停价不低于
-  昨收价、tick size 为正、撤单比不超过 10000 BPS、费率不超过 100%。
+  昨收价、tick size 为正、撤单比不超过 10000 BPS。
 
 #### 3.3.2 `DoubleBuffer<T>`
 
@@ -179,6 +184,7 @@ class RiskPipeline {
 - `RiskConfigKvClient` 是可注入的同步 KV 端口，提供单 Key `Get`/`Put`；
   生产环境可适配 RaftKV，单测使用内存实现。
 - 固定配置键为 `rg/cfg/risk_rules`。
+- 当前配置格式版本为 2；版本 1 中已移除的全局费率字段不再兼容。
 - 编码格式为小端：
   `[Magic:4B][FormatVersion:4B][ConfigVersion:8B][标量字段区]`
   `[SymbolCount:4B][按 SymbolId 升序的标的配置][CRC32:4B]`。
@@ -255,11 +261,12 @@ class RiskPipeline {
 - `BalanceState` 由账户上下文持有，保存可用/冻结资金、逐标的可用/冻结
   持仓，以及 `order_id -> OrderFreezeRecord`。
 - `OrderFreezeRecord` 保存订单号、标的、方向、原始冻结价、原始数量、剩余
-  数量、预估手续费率和预估手续费。
+  数量、由 OmsLedger 固化的 maker/taker 费率和预估手续费。
 - 限价类买单冻结价为 `cmd.price`；市价买单冻结价为配置涨停价，禁止使用
   `price == 0` 绕过资金检查。
-- 名义金额使用 `__int128` 计算 `price * qty`。预估手续费按 PPM 向上取整，
-  冻结金额为名义金额加手续费；任一中间值超过 `int64_t` 上界时 Fail-Closed。
+- 名义金额使用 `__int128` 计算 `price * qty`。买方角色尚未确定时，按
+  maker/taker 两档费率中的较大值预估手续费并向上取整；冻结金额为名义
+  金额加手续费，任一中间值超过 `int64_t` 上界时 Fail-Closed。
 - 买单从可用资金转入冻结资金；卖单从可用持仓转入冻结持仓。
 - 冻结成功时写入完整 `OrderFreezeRecord`，`RiskDecision` 返回冻结价和冻结
   金额。重复订单号、非法参数和缺失标的配置均拒绝。
@@ -273,13 +280,13 @@ class RiskPipeline {
   `ApplyTrade(event, account_side)` 时显式指定当前账户的买方或卖方角色。
   同一账户的双边成交分别按买方订单和卖方订单结算，不因账户号相同而跳过。
 - 买方成交按冻结记录的原冻结价和成交前后的剩余量计算本次释放金额，并
-  按冻结记录中的 PPM 费率对成交名义金额计算手续费。释放额扣除成交金额和
+  按订单实际 maker/taker 角色选择费率计算手续费。释放额扣除成交金额和
   手续费后的差额退回可用资金；成交数量计入可用持仓。
-- `TradeEvent` 当前不携带实际费用字段，成交结算以冻结记录中的费率为准；
-  后续若增加实际费用回报，应替换该估算值并保持资金守恒。
-- 卖单成交从冻结持仓扣除成交数量，按冻结记录中的 PPM 费率扣除手续费后的
-  净回款计入可用资金；卖单不回到可用持仓。卖出撤单则将撤销数量从冻结持仓
-  退回可用持仓。
+- 原始 `TradeEvent` 只表达成交事实，不携带手续费；费率属于 OmsLedger
+  固化的订单条款，MatchCore 与 Egress 不参与费率判断。
+- 卖单成交从冻结持仓扣除成交数量，按订单实际 maker/taker 角色选择费率，
+  净回款计入可用资金；卖单不回到可用持仓。卖出撤单则将撤销数量从冻结
+  持仓退回可用持仓。
 - `OrderCanceledEvent` 只能作用于账户号和订单号匹配的冻结记录，撤销数量
   不得超过当前剩余量。买入撤单释放对应冻结资金和预估手续费，剩余量归零
   后删除冻结记录。

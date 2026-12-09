@@ -20,5 +20,7 @@ F2.4 速率限制与撤单比、F2.5 资金与持仓预冻结，以及 F3.1 账�
 - 新增业务模块时按 `common`、`rules`、`account`、`gateway` 分层，避免
   反向依赖。
 - 公共交易类型必须复用 `trading_common`，不得在 RiskGate 内重复定义。
+- 手续费费率由 OmsLedger 在接单时固化并随 `RiskOrderRequest` 传入；
+  MatchCore/Egress 和原始 `TradeEvent` 不携带手续费。
 - 配置热路径通过 `DoubleBuffer::ReadGuard` 读取；KV 持久化只允许在低频
   配置控制面执行。

@@ -65,18 +65,19 @@ class RateLimitRule {
  public:
   template <RateLimitContext Context>
   trading::RiskDecision Check(
-      const trading::OrderCommand& command,
+      const trading::RiskOrderRequest& request,
       Context& context,
       const RiskConfig& config) const {
-    return CheckAt(command, context, config, RateLimitState::Clock::now());
+    return CheckAt(request, context, config, RateLimitState::Clock::now());
   }
 
   template <RateLimitContext Context>
   trading::RiskDecision CheckAt(
-      const trading::OrderCommand& command,
+      const trading::RiskOrderRequest& request,
       Context& context,
       const RiskConfig& config,
       RateLimitState::TimePoint now) const {
+    const trading::OrderCommand& command = request.command;
     if (command.cmd_type == trading::CmdType::kNewOrder) {
       if (context.rate_limit.OrderCount(now) >=
           config.max_orders_per_sec) {

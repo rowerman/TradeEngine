@@ -29,7 +29,6 @@ struct RiskConfig {
   std::uint32_t max_cancels_per_sec{1000};
   std::uint32_t max_cancel_ratio_bps{8000};
   std::uint32_t min_cancel_ratio_samples{10};
-  std::uint32_t est_fee_rate_ppm{0};
   std::unordered_map<trading::SymbolId, SymbolLimitConfig> symbol_limits;
 
   bool operator==(const RiskConfig&) const = default;
@@ -37,8 +36,7 @@ struct RiskConfig {
   bool IsValid() const noexcept {
     if (max_order_qty <= 0 || max_order_notional <= 0 ||
         max_orders_per_sec == 0 || max_cancels_per_sec == 0 ||
-        max_cancel_ratio_bps > 10'000 || min_cancel_ratio_samples == 0 ||
-        est_fee_rate_ppm > 1'000'000) {
+        max_cancel_ratio_bps > 10'000 || min_cancel_ratio_samples == 0) {
       return false;
     }
 

@@ -20,16 +20,16 @@ class RecordingRule {
       : id_(id), approved_(approved), calls_(calls), reason_(reason) {}
 
   trading::RiskDecision Check(
-      const trading::OrderCommand& command,
+      const trading::RiskOrderRequest& request,
       TestContext& context,
       const riskgate::RiskConfig& config) const {
     static_cast<void>(context);
     static_cast<void>(config);
     calls_->push_back(id_);
     if (!approved_) {
-      return riskgate::MakeRejectDecision(command, reason_);
+      return riskgate::MakeRejectDecision(request.command, reason_);
     }
-    return riskgate::MakePassDecision(command);
+    return riskgate::MakePassDecision(request.command);
   }
 
  private:
@@ -41,7 +41,7 @@ class RecordingRule {
 
 class WrongRule {
  public:
-  int Check(const trading::OrderCommand&,
+  int Check(const trading::RiskOrderRequest&,
             TestContext&,
             const riskgate::RiskConfig&) const {
     return 0;
@@ -51,7 +51,7 @@ class WrongRule {
 static_assert(riskgate::RiskRule<RecordingRule, TestContext>);
 static_assert(!riskgate::RiskRule<WrongRule, TestContext>);
 
-trading::OrderCommand MakeCommand() {
+trading::RiskOrderRequest MakeRequest() {
   trading::OrderCommand command;
   command.req_id = 1001;
   command.cmd_type = trading::CmdType::kNewOrder;
@@ -63,7 +63,7 @@ trading::OrderCommand MakeCommand() {
   command.price = 105'000;
   command.qty = 100;
   command.timestamp_ns = 4001;
-  return command;
+  return {.command = command};
 }
 
 TEST(RiskPipelineTest, EvaluatesRulesInOrderWhenAllPass) {
@@ -74,10 +74,11 @@ TEST(RiskPipelineTest, EvaluatesRulesInOrderWhenAllPass) {
       RecordingRule(3, true, &calls));
   TestContext context;
   const riskgate::RiskConfig config;
-  const trading::OrderCommand command = MakeCommand();
+  const trading::RiskOrderRequest request = MakeRequest();
+  const trading::OrderCommand& command = request.command;
 
   const trading::RiskDecision decision =
-      pipeline.Evaluate(command, context, config);
+      pipeline.Evaluate(request, context, config);
 
   EXPECT_EQ(calls, (std::vector<int>{1, 2, 3}));
   EXPECT_TRUE(decision.approved);
@@ -96,10 +97,10 @@ TEST(RiskPipelineTest, StopsAtFirstRejectedRule) {
       RecordingRule(3, true, &calls));
   TestContext context;
   const riskgate::RiskConfig config;
-  const trading::OrderCommand command = MakeCommand();
+  const trading::RiskOrderRequest request = MakeRequest();
 
   const trading::RiskDecision decision =
-      pipeline.Evaluate(command, context, config);
+      pipeline.Evaluate(request, context, config);
 
   EXPECT_EQ(calls, (std::vector<int>{1, 2}));
   EXPECT_FALSE(decision.approved);
@@ -111,10 +112,11 @@ TEST(RiskPipelineTest, EmptyPipelineReturnsCompletePassDecision) {
   riskgate::RiskPipeline<> pipeline;
   TestContext context;
   const riskgate::RiskConfig config;
-  const trading::OrderCommand command = MakeCommand();
+  const trading::RiskOrderRequest request = MakeRequest();
+  const trading::OrderCommand& command = request.command;
 
   const trading::RiskDecision decision =
-      pipeline.Evaluate(command, context, config);
+      pipeline.Evaluate(request, context, config);
 
   EXPECT_TRUE(decision.approved);
   EXPECT_EQ(decision.req_id, command.req_id);

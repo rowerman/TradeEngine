@@ -42,6 +42,10 @@ trading::OrderCommand MakeOrder(trading::OrderId order_id,
   return command;
 }
 
+trading::RiskOrderRequest MakeRequest(const trading::OrderCommand& command) {
+  return {.command = command};
+}
+
 TEST(SelfTradePreventionRuleTest, RejectsCrossingBuyUntilSellIsRemoved) {
   TestContext context;
   ASSERT_TRUE(context.self_trade_prevention.AddOrder(
@@ -53,13 +57,13 @@ TEST(SelfTradePreventionRuleTest, RejectsCrossingBuyUntilSellIsRemoved) {
       MakeOrder(2, trading::Side::kBuy, 100'000);
 
   const trading::RiskDecision rejected =
-      rule.Check(buy, context, config);
+      rule.Check(MakeRequest(buy), context, config);
   EXPECT_FALSE(rejected.approved);
   EXPECT_EQ(rejected.reject_reason, trading::RejectReason::kSelfTrade);
 
   ASSERT_TRUE(context.self_trade_prevention.RemoveOrder(1));
   const trading::RiskDecision accepted =
-      rule.Check(buy, context, config);
+      rule.Check(MakeRequest(buy), context, config);
   EXPECT_TRUE(accepted.approved);
 }
 
@@ -71,7 +75,8 @@ TEST(SelfTradePreventionRuleTest, RejectsCrossingSell) {
   const riskgate::RiskConfig config;
 
   const trading::RiskDecision decision = rule.Check(
-      MakeOrder(2, trading::Side::kSell, 99'900), context, config);
+      MakeRequest(MakeOrder(2, trading::Side::kSell, 99'900)),
+      context, config);
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason, trading::RejectReason::kSelfTrade);
@@ -103,7 +108,7 @@ TEST(SelfTradePreventionRuleTest, MarketOrderCrossesAnyOpposingOrder) {
   market.order_type = trading::OrderType::kMarket;
 
   const trading::RiskDecision decision =
-      rule.Check(market, context, config);
+      rule.Check(MakeRequest(market), context, config);
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason, trading::RejectReason::kSelfTrade);
@@ -155,7 +160,7 @@ TEST(SelfTradePreventionRuleTest, CancelBypassesSelfTradeCheck) {
   cancel.cmd_type = trading::CmdType::kCancelOrder;
 
   const trading::RiskDecision decision =
-      rule.Check(cancel, context, config);
+      rule.Check(MakeRequest(cancel), context, config);
 
   EXPECT_TRUE(decision.approved);
 }
@@ -169,7 +174,8 @@ TEST(SelfTradePreventionRuleTest, ComposesWithRiskPipeline) {
   const riskgate::RiskConfig config;
 
   const trading::RiskDecision decision = pipeline.Evaluate(
-      MakeOrder(2, trading::Side::kBuy, 100'000), context, config);
+      MakeRequest(MakeOrder(2, trading::Side::kBuy, 100'000)),
+      context, config);
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason, trading::RejectReason::kSelfTrade);

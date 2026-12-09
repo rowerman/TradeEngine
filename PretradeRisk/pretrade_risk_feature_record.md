@@ -35,7 +35,7 @@
 
 ### [x] F2.1 `RiskRule` Concept 与 `RiskPipeline` 组合器
 
-- **目标**：用 C++20 `Concepts` 和折叠表达式实现编译期短路风控链；规则输入为 `OrderCommand`、可变 Context 和 `RiskConfig`，统一返回 `trading::RiskDecision`，拒绝后后续规则不执行。
+- **目标**：用 C++20 `Concepts` 和折叠表达式实现编译期短路风控链；规则输入为包含 `OrderCommand` 与 OmsLedger 费率条款的 `RiskOrderRequest`、可变 Context 和 `RiskConfig`，统一返回 `trading::RiskDecision`，拒绝后后续规则不执行。
 - **文件位置**：`include/riskgate/rules/concepts.h`、`include/riskgate/rules/pipeline.h`
 - **测试验收**：构造 3 条规则验证失败时立即短路，后续规则不执行；空流水线返回完整通过决策，非法规则在编译期被 Concept 排除。
 
@@ -59,7 +59,7 @@
 
 ### [x] F2.5 资金/持仓预冻结规则（含市价单涨停价防穿仓）
 
-- **目标**：限价买单按 `cmd.price * qty + est_fee` 冻结；市价买单按 `upper_limit_price * qty + est_fee` 冻结；卖单校验并冻结可用持仓；在账户级 `BalanceState` 记录 `OrderFreezeRecord` 和预估手续费。
+- **目标**：限价买单按 `cmd.price * qty + est_fee` 冻结；市价买单按 `upper_limit_price * qty + est_fee` 冻结；卖单校验并冻结可用持仓；费率来自 OmsLedger 固化在 `RiskOrderRequest` 中的 maker/taker 条款，买方按两档较大值预估，并在 `OrderFreezeRecord` 保存费率快照和预估手续费。
 - **文件位置**：`include/riskgate/rules/balance_rule.h`
 - **测试验收**：验证市价买单 `price == 0` 仍按涨停价扣减、余额不足精确拒绝；覆盖手续费 ceil、持仓冻结、重复订单、非法参数、溢出和流水线组合。
 
@@ -69,13 +69,16 @@
 
 ### [x] F3.1 `AccountContext` 价格改善差额退还与撤单解冻
 
-- **目标**：处理双边 `trading::TradeEvent`（按买方/卖方分别路由）与 `OrderCanceledEvent`，按 `orig_freeze_price` 释放冻结并将 `(orig_freeze_price - exec_price) * qty` 退回 `available_cash`。
+- **目标**：处理双边 `trading::TradeEvent`（按买方/卖方分别路由）与 `OrderCanceledEvent`，按 `orig_freeze_price` 释放冻结，根据订单实际 maker/taker 角色选择费率并将 `(orig_freeze_price - exec_price) * qty` 在扣除实际费用后退回 `available_cash`。
 - **文件位置**：`include/riskgate/account/account_context.h`、`src/account/account_context.cc`
 - **测试验收**：10.50 挂买单冻结 1050 元，分别以 10.20 成交 60 股、撤单 40 股，验证实扣 612 元、退还 438 元，冻结余额精确归零。
 
 ### [ ] F3.2 M 个 `RiskShard` 线程组装与 `MatchCore` MPSC 对接
 
-- **目标**：实现按 `account_id % M` 路由的多分片风控网关，校验完成后携带 `req_id` 回传 `RiskDecision` 唤醒 `OmsLedger`（由 `OmsLedger` 落盘冻结后统一投递 `MatchCore` 的 MPSC 入口队列）。
+- **目标**：实现按 `account_id % M` 路由的多分片风控网关，入口队列接收
+  `RiskOrderRequest`（订单命令与 OmsLedger 固化费率条款），校验完成后携带
+  `req_id` 回传 `RiskDecision` 唤醒 `OmsLedger`；OmsLedger 落盘冻结后向
+  `MatchCore` MPSC 入口投递不含费率的 `OrderCommand`。
 - **文件位置**：`include/riskgate/account/risk_shard.h`、`include/riskgate/gateway/risk_gateway.h`
 - **测试验收**：与 `MatchCore` 联调跑通 10 万笔多账户交叉订单，TSan 零竞态且全账户资金守恒。
 

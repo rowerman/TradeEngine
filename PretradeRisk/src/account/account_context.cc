@@ -101,6 +101,11 @@ AccountEventStatus AccountContext::ApplyTrade(
 
   const trading::Qty new_leaves =
       record.leaves_qty - event.exec_qty;
+  const std::uint32_t conservative_fee_rate_ppm =
+      record.fee_terms.ConservativeFeeRatePpm();
+  const std::uint32_t executed_fee_rate_ppm =
+      is_taker ? record.fee_terms.taker_fee_rate_ppm
+               : record.fee_terms.maker_fee_rate_ppm;
   if (account_side == trading::Side::kBuy) {
     std::int64_t old_fee = 0;
     std::int64_t old_frozen_cash = 0;
@@ -110,14 +115,14 @@ AccountEventStatus AccountContext::ApplyTrade(
     std::int64_t exec_fee = 0;
     if (!CalculateFrozenBuyCash(
             record.orig_freeze_price, record.leaves_qty,
-            record.est_fee_rate_ppm, &old_fee, &old_frozen_cash) ||
+            conservative_fee_rate_ppm, &old_fee, &old_frozen_cash) ||
         !CalculateFrozenBuyCash(
             record.orig_freeze_price, new_leaves,
-            record.est_fee_rate_ppm, &new_fee, &new_frozen_cash) ||
+            conservative_fee_rate_ppm, &new_fee, &new_frozen_cash) ||
         !CalculateNotional(event.exec_price, event.exec_qty,
                            &exec_notional) ||
         !CalculateEstimatedFee(event.exec_price, event.exec_qty,
-                               record.est_fee_rate_ppm, &exec_fee)) {
+                               executed_fee_rate_ppm, &exec_fee)) {
       return AccountEventStatus::kOverflow;
     }
 
@@ -160,7 +165,7 @@ AccountEventStatus AccountContext::ApplyTrade(
     if (!CalculateNotional(event.exec_price, event.exec_qty,
                            &exec_notional) ||
         !CalculateEstimatedFee(event.exec_price, event.exec_qty,
-                               record.est_fee_rate_ppm, &exec_fee)) {
+                               executed_fee_rate_ppm, &exec_fee)) {
       return AccountEventStatus::kOverflow;
     }
     if (exec_notional < exec_fee) {
@@ -209,6 +214,8 @@ AccountEventStatus AccountContext::ApplyCanceled(
 
   const trading::Qty new_leaves =
       record.leaves_qty - event.canceled_qty;
+  const std::uint32_t conservative_fee_rate_ppm =
+      record.fee_terms.ConservativeFeeRatePpm();
   if (record.side == trading::Side::kBuy) {
     std::int64_t old_fee = 0;
     std::int64_t old_frozen_cash = 0;
@@ -216,10 +223,10 @@ AccountEventStatus AccountContext::ApplyCanceled(
     std::int64_t new_frozen_cash = 0;
     if (!CalculateFrozenBuyCash(
             record.orig_freeze_price, record.leaves_qty,
-            record.est_fee_rate_ppm, &old_fee, &old_frozen_cash) ||
+            conservative_fee_rate_ppm, &old_fee, &old_frozen_cash) ||
         !CalculateFrozenBuyCash(
             record.orig_freeze_price, new_leaves,
-            record.est_fee_rate_ppm, &new_fee, &new_frozen_cash)) {
+            conservative_fee_rate_ppm, &new_fee, &new_frozen_cash)) {
       return AccountEventStatus::kOverflow;
     }
 

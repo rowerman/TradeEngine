@@ -6,7 +6,9 @@
 
 在全系统架构对齐后，`OmsLedger` 承担**全局唯一的权威账本（Single Source of Truth for Accounts, Positions & Orders）与顶层业务入口**职责：
 - **唯一账户持久化源**：所有账户资金、持仓、订单主状态与成交流水统一由 `OmsLedger` 通过 [RaftProxy](https://github.com/rowerman/RaftProxy) 的 MVCC 事务落盘至 [KV-store](https://github.com/rowerman/KV-store)，`RiskGate` 不再独立写账户 KV，彻底消除两本账冲突；
-- **全局 `order_id` 分配与幂等入口**：在接单阶段完成 `client_order_id` 幂等去重并分配全局唯一 `order_id`，构造统一 `trading::OrderCommand`（支持新单与撤单）发往 `RiskGate`；
+- **全局 `order_id` 分配、费率固化与幂等入口**：在接单阶段完成
+  `client_order_id` 幂等去重并分配全局唯一 `order_id`，确定该订单的
+  maker/taker 费率条款，构造 `trading::RiskOrderRequest` 发往 `RiskGate`；
 - **消费双边 `TradeEvent` 原子清算**：直接消费 `MatchCore::Egress` 吐出的双边 `trading::TradeEvent`，在单个 `RaftProxy` 事务中按 `orig_freeze_price` 完成买方差额退还、卖方入账、双方持仓交割与订单状态更新。
 
 ### 1.1 核心能力清单
@@ -14,6 +16,9 @@
 - **强类型订单状态机**：基于 `std::variant` + `std::visit` 建模，覆盖 `Created -> Working -> Filled / Canceled / Rejected`，记录 `orig_freeze_price` 以支持成交价格改善时的精确资金解冻。
 - **C++20 协程异步编排与队列唤醒桥接**：通过 `CoroTask<T>` 编排“幂等检查 → 订单落盘 → 投递 `RiskGate` 等待 `RiskDecision`”的异步链路，并用事件桥接器将底层无锁队列回报映射回协程 `std::coroutine_handle<>` 唤醒。
 - **双边成交原子 MVCC 清结算**：利用 `RaftProxy` 分布式事务，保证单笔成交的买方实扣/退差、卖方入账、双方持仓变动与 `oms/trd/{date}/{trade_id}` 幂等键原子生效。
+- **手续费唯一来源**：订单费率在接单时由 OmsLedger 固化并持久化；MatchCore
+  和 Egress 只产生不含手续费的原始 `TradeEvent`，实际 maker/taker 费用在
+  清算阶段由 OmsLedger 计算并写入成交明细。
 - **权威启动恢复导出**：重启时从 `KV-store` 恢复全部账户余额、持仓及未达终态的活跃挂单，并导出 `InitialAccountState` 供联动层灌入 `RiskGate` 重建内存头寸。
 - **日终轧差对账（EOD Clearing）**：`std::jthread` + `std::stop_token` 定时扫描当日全部 `oms/trd/{date}/`，核对总账资金守恒并用 `std::format` 输出结构化审计报告。
 - **MatchCore Egress 回报适配**：实现 `MatchEventSink` 适配器，将 Egress 分发的全部 `MatchEvent` 有序复制到 `ReportDispatcher` 输入队列。
@@ -42,10 +47,10 @@
  v
 +-------------------------------------------------------------------+
 | [Layer 1] 幂等接入与协程编排层 (OrderCoroPipeline) |
-| - 事务校验 oms/idem/ 去重 -> 分配全局 order_id -> 构造 OrderCommand|
+| - 事务校验 oms/idem/ 去重 -> 分配 order_id -> 固化费率 -> RiskOrderRequest|
 | - 挂起协程等待 RiskGate 返回 RiskDecision (通过 PendingRiskTable) |
 +-------------------------------------------------------------------+
- | trading::OrderCommand (NewOrder / CancelOrder)
+ | trading::RiskOrderRequest (OrderCommand + OrderFeeTerms)
  v
 +-------------------------------------------------------------------+
 | [Layer 2] 强类型订单状态机 (OrderStateMachine - std::variant) |
@@ -69,7 +74,12 @@
 ### 2.2 协程与底层无锁队列的唤醒桥接
 
 为解决“前端 C++20 协程”与“后端 `RiskGate` 无锁分片线程”的异步衔接问题：
-1. 下单/撤单协程构造 `trading::OrderCommand`（分配唯一 `req_id`，新单通过 `RaftPD::IdAllocator` 号段分配全局单调 `order_id`）后，在 `PendingRiskTable` 中以 **`req_id`** 为键注册 `RiskAwaiter`（避免同一 `order_id` 并发撤单唤醒撞车），将指令推入对应 `RiskShard` 队列并 `co_await` 挂起。
+1. 下单协程构造 `trading::OrderCommand`（分配唯一 `req_id`，新单通过
+   `RaftPD::IdAllocator` 号段分配全局单调 `order_id`），OmsLedger 根据账户、
+   方向及费率规则确定 `trading::OrderFeeTerms`，再组装
+   `trading::RiskOrderRequest`。撤单费率条款可保持默认值，因为撤单不产生
+   成交费用。请求在 `PendingRiskTable` 中以 **`req_id`** 为键注册
+   `RiskAwaiter` 后推入对应 `RiskShard` 队列并 `co_await` 挂起。
 2. `RiskShard` 完成微秒级风控校验后，将 `(req_id, RiskDecision)` 写回结果队列。
 3. `OmsLedger` 的 `CallbackLoop` 按 `req_id` 取出句柄调用 `handle.resume()`：若被拒则更新为 `StateRejected`；若通过则**先在单个 `RaftProxy` 事务中原子写入 `oms/ord/{id}=Working` + `oms/acct/{id}/bal`（`available -= freeze, frozen += freeze`）**，事务落盘后再投递 `MatchCore`，彻底杜绝 `kill -9` 冻结窗口撕裂。
 
@@ -93,7 +103,8 @@ namespace oms {
 
 struct StateCreated  { trading::Qty req_qty; trading::Price limit_price; };
 struct StateWorking  { trading::Qty leaves_qty; trading::Qty cum_qty;
-                       trading::Price orig_freeze_price; int64_t frozen_cash; };
+                       trading::Price orig_freeze_price; int64_t frozen_cash;
+                       trading::OrderFeeTerms fee_terms; };
 struct StateFilled   { trading::Qty filled_qty; trading::Price avg_price; int64_t total_fee; };
 struct StateCanceled { trading::Qty filled_qty; trading::Qty canceled_qty; };
 struct StateRejected { trading::RejectReason reject_reason; };
@@ -109,6 +120,18 @@ using OrderState = std::variant<
 1. **重复成交回报**：以唯一键 `oms/trd/{date}/{trade_id}` 作为分布式幂等锁，同一 `trade_id` 重复到达时事务内直接识别并返回成功，绝不二次划账。
 2. **终态保护**：处于 `StateFilled` / `StateCanceled` / `StateRejected` 终态的订单，忽略后续迟到的冗余状态事件并写入审计日志。
 
+### 3.3 手续费归属与计算
+
+- OmsLedger 是订单费率的唯一决策者。接单时根据账户、方向、品种和业务规则
+  解析出 maker/taker 两档费率，并作为 `OrderRecord` 的不可变条款持久化。
+- RiskGate 通过 `RiskOrderRequest` 获取同一费率快照。买方下单时成交角色尚未
+  确定，按两档较大费率保守预冻结；成交后按实际 maker/taker 角色释放。
+- MatchCore 和 Egress 不计算费用。Egress 分发的原始 `TradeEvent` 只包含
+  成交价、数量、订单和账户等成交事实。
+- `SettlementEngine` 收到原始 `TradeEvent` 后，根据双方 `order_id` 对应的
+  `OrderRecord.fee_terms` 选择 maker/taker 费率，分别计算买方和卖方实际
+  费用，并写入成交清算明细。
+
 ---
 
 ## 4. 权威 KV-store 键空间与 MVCC 事务规范
@@ -118,8 +141,8 @@ using OrderState = std::variant<
 | 数据类型 | Key 编码格式 | Value 内容 | 事务语义 |
 | :--- | :--- | :--- | :--- |
 | 客户幂等映射 | `oms/idem/{account_id}/{client_order_id}` | `order_id` | 接单入口事务写入，防止重试生成双单 |
-| 订单主状态 | `oms/ord/{order_id:020d}` | `OrderRecord`（含 `orig_freeze_price` 与 `OrderState`） | 状态跃迁与资金清算同事务更新 |
-| 成交清算明细 | `oms/trd/{date}/{trade_id:020d}` | `maker_ord, taker_ord, buyer, seller, price, qty, fee` | 唯一 `trade_id` 幂等防重入，方便按日 `Scan` 轧差 |
+| 订单主状态 | `oms/ord/{order_id:020d}` | `OrderRecord`（含 `orig_freeze_price`、`fee_terms` 与 `OrderState`） | 状态跃迁与资金清算同事务更新 |
+| 成交清算明细 | `oms/trd/{date}/{trade_id:020d}` | `maker_ord, taker_ord, buyer, seller, price, qty, maker_fee, taker_fee` | 唯一 `trade_id` 幂等防重入，方便按日 `Scan` 轧差 |
 | 账户资金主账本 | `oms/acct/{account_id}/bal` | `available_cash, frozen_cash, version` | **全局唯一权威资金账本** |
 | 账户持仓主账本 | `oms/acct/{account_id}/pos/{symbol_id}` | `available_qty, frozen_qty, avg_cost` | **全局唯一权威持仓账本** |
 | 日终对账报告 | `oms/eod/{date}` | 轧差摘要与校验和 | `std::jthread` 日终任务归档 |
@@ -127,8 +150,14 @@ using OrderState = std::variant<
 **单笔双边成交清算事务（消费 `trading::TradeEvent`）**：
 在单个 `RaftProxy` MVCC 事务内原子执行：
 1. 检查 `oms/trd/{date}/{trade_id:020d}` 是否已存在（存在则幂等跳过）。
-2. 读取买方订单的 `orig_freeze_price`，更新买方 `oms/acct/{buyer}/bal`（`frozen_cash -= orig_freeze_price * qty`，差额退回 `available_cash`，实扣 `exec_price * qty + fee`）与 `pos/{symbol_id}`（`available_qty += qty`）。
-3. 更新卖方 `oms/acct/{seller}/pos/{symbol_id}`（`frozen_qty -= qty`）与 `bal`（`available_cash += exec_price * qty - fee`）。
+2. 根据买方订单的 `orig_freeze_price` 和 `fee_terms`，确定其实际
+   maker/taker 角色与 `buyer_fee`，更新买方 `oms/acct/{buyer}/bal`
+   （`frozen_cash -= orig_freeze_price * qty`，差额退回
+   `available_cash`，实扣 `exec_price * qty + buyer_fee`）与
+   `pos/{symbol_id}`（`available_qty += qty`）。
+3. 根据卖方订单的 `fee_terms` 确定实际 maker/taker 角色与 `seller_fee`，
+   更新卖方 `oms/acct/{seller}/pos/{symbol_id}`（`frozen_qty -= qty`）与
+   `bal`（`available_cash += exec_price * qty - seller_fee`）。
 4. 更新 `oms/ord/{maker_order_id}` 与 `oms/ord/{taker_order_id}` 的最新状态，并写入 `oms/trd/{date}/{trade_id:020d}`。
 
 ---

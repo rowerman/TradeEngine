@@ -5,6 +5,7 @@
 - [RiskGate 根模块](riskgate.md)
 - [构建与测试](build_system.md)
 - [RiskConfig 配置模型](common/risk_config.md)
+- [OrderFeeTerms 订单费率契约](common/order_fee_terms.md)
 - [DoubleBuffer 双缓冲](common/double_buffer.md)
 - [SlidingWindowCounter 滑动时间窗](common/sliding_window.md)
 - [ConfigKvStore 配置持久化](gateway/config_kv_store.md)

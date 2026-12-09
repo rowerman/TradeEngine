@@ -45,8 +45,8 @@ enum class ConfigLoadStatus {
 namespace detail {
 
 inline constexpr std::uint32_t kConfigMagic = 0x46434752U;
-inline constexpr std::uint32_t kConfigFormatVersion = 1U;
-inline constexpr std::size_t kMinimumConfigSize = 60;
+inline constexpr std::uint32_t kConfigFormatVersion = 2U;
+inline constexpr std::size_t kMinimumConfigSize = 56;
 
 inline void AppendU32(std::string& output, std::uint32_t value) {
   for (std::uint32_t index = 0; index < 4; ++index) {
@@ -189,7 +189,7 @@ class ConfigKvStore {
               });
 
     std::string payload;
-    payload.reserve(60 + symbols.size() * 36);
+    payload.reserve(56 + symbols.size() * 36);
     detail::AppendU32(payload, detail::kConfigMagic);
     detail::AppendU32(payload, detail::kConfigFormatVersion);
     detail::AppendU64(payload, config.version);
@@ -200,7 +200,6 @@ class ConfigKvStore {
     detail::AppendU32(payload, config.max_cancels_per_sec);
     detail::AppendU32(payload, config.max_cancel_ratio_bps);
     detail::AppendU32(payload, config.min_cancel_ratio_samples);
-    detail::AppendU32(payload, config.est_fee_rate_ppm);
     detail::AppendU32(payload, static_cast<std::uint32_t>(symbols.size()));
 
     for (const auto& [symbol_id, limit] : symbols) {
@@ -263,7 +262,6 @@ class ConfigKvStore {
         !detail::ReadU32(payload, offset, &decoded.max_cancel_ratio_bps) ||
         !detail::ReadU32(payload, offset,
                           &decoded.min_cancel_ratio_samples) ||
-        !detail::ReadU32(payload, offset, &decoded.est_fee_rate_ppm) ||
         !detail::ReadU32(payload, offset, &value32)) {
       return false;
     }

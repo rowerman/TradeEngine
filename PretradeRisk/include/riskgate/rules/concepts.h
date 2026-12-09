@@ -9,11 +9,11 @@ namespace riskgate {
 
 template <typename Rule, typename Context>
 concept RiskRule = requires(const Rule& rule,
-                            const trading::OrderCommand& command,
+                            const trading::RiskOrderRequest& request,
                             Context& context,
                             const RiskConfig& config) {
   {
-    rule.Check(command, context, config)
+    rule.Check(request, context, config)
   } -> std::same_as<trading::RiskDecision>;
 };
 

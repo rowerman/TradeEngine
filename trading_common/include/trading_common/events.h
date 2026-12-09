@@ -49,6 +49,32 @@ struct alignas(8) OrderCommand {
   std::uint64_t timestamp_ns{0};  // 请求创建时间，单位纳秒
 };
 
+// OmsLedger 在接单时固化的 maker/taker 手续费率。
+struct OrderFeeTerms {
+  std::uint32_t maker_fee_rate_ppm{0};
+  std::uint32_t taker_fee_rate_ppm{0};
+
+  bool operator==(const OrderFeeTerms&) const = default;
+
+  bool IsValid() const noexcept {
+    return maker_fee_rate_ppm <= 1'000'000 &&
+           taker_fee_rate_ppm <= 1'000'000;
+  }
+
+  // 订单角色未定时供预冻结使用保守费率。
+  std::uint32_t ConservativeFeeRatePpm() const noexcept {
+    return maker_fee_rate_ppm > taker_fee_rate_ppm
+               ? maker_fee_rate_ppm
+               : taker_fee_rate_ppm;
+  }
+};
+
+// OmsLedger 发往 RiskGate 的订单请求，费用条款在下单时固定。
+struct alignas(8) RiskOrderRequest {
+  OrderCommand command{};
+  OrderFeeTerms fee_terms{};
+};
+
 // RiskGate 返回的异步风控结果，包含 OMS 落账所需的冻结金额和数量。
 struct alignas(8) RiskDecision {
   std::uint64_t req_id{0};  // 对应 OrderCommand 的请求标识
@@ -175,6 +201,13 @@ static_assert(alignof(OrderCommand) == 8);
 static_assert(offsetof(OrderCommand, symbol_id) == 12);
 static_assert(offsetof(OrderCommand, order_id) == 16);
 static_assert(offsetof(OrderCommand, timestamp_ns) == 48);
+
+static_assert(std::is_standard_layout_v<OrderFeeTerms>);
+static_assert(std::is_trivially_copyable_v<OrderFeeTerms>);
+static_assert(sizeof(OrderFeeTerms) == 8);
+static_assert(std::is_standard_layout_v<RiskOrderRequest>);
+static_assert(std::is_trivially_copyable_v<RiskOrderRequest>);
+static_assert(sizeof(RiskOrderRequest) == 64);
 
 static_assert(std::is_standard_layout_v<RiskDecision>);
 static_assert(std::is_trivially_copyable_v<RiskDecision>);

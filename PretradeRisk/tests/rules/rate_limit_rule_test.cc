@@ -43,6 +43,11 @@ trading::OrderCommand MakeCommand(trading::CmdType cmd_type,
   return command;
 }
 
+trading::RiskOrderRequest MakeRequest(trading::CmdType cmd_type,
+                                      trading::OrderId order_id = 1) {
+  return {.command = MakeCommand(cmd_type, order_id)};
+}
+
 riskgate::RiskConfig MakeConfig() {
   riskgate::RiskConfig config;
   config.max_orders_per_sec = 1000;
@@ -59,13 +64,13 @@ TEST(RateLimitRuleTest, RejectsNewOrderAtThresholdUntilWindowExpires) {
   riskgate::RiskConfig config = MakeConfig();
   config.max_orders_per_sec = 2;
   riskgate::RateLimitRule rule;
-  const trading::OrderCommand command =
-      MakeCommand(trading::CmdType::kNewOrder);
+  const trading::RiskOrderRequest request =
+      MakeRequest(trading::CmdType::kNewOrder);
 
   const trading::RiskDecision rejected =
-      rule.CheckAt(command, context, config, AtMilliseconds(100));
+      rule.CheckAt(request, context, config, AtMilliseconds(100));
   const trading::RiskDecision recovered =
-      rule.CheckAt(command, context, config, AtMilliseconds(1100));
+      rule.CheckAt(request, context, config, AtMilliseconds(1100));
 
   EXPECT_FALSE(rejected.approved);
   EXPECT_EQ(rejected.reject_reason, trading::RejectReason::kRateLimited);
@@ -82,7 +87,7 @@ TEST(RateLimitRuleTest, RejectsCancelAtFrequencyThreshold) {
   riskgate::RateLimitRule rule;
 
   const trading::RiskDecision decision = rule.CheckAt(
-      MakeCommand(trading::CmdType::kCancelOrder), context, config,
+      MakeRequest(trading::CmdType::kCancelOrder), context, config,
       AtMilliseconds(100));
 
   EXPECT_FALSE(decision.approved);
@@ -103,7 +108,7 @@ TEST(RateLimitRuleTest, AllowsCancelRatioExactlyAtThreshold) {
   riskgate::RateLimitRule rule;
 
   const trading::RiskDecision decision = rule.CheckAt(
-      MakeCommand(trading::CmdType::kCancelOrder), context, config,
+      MakeRequest(trading::CmdType::kCancelOrder), context, config,
       AtMilliseconds(100));
 
   EXPECT_TRUE(decision.approved);
@@ -123,7 +128,7 @@ TEST(RateLimitRuleTest, RejectsCancelRatioAboveThreshold) {
   riskgate::RateLimitRule rule;
 
   const trading::RiskDecision decision = rule.CheckAt(
-      MakeCommand(trading::CmdType::kCancelOrder), context, config,
+      MakeRequest(trading::CmdType::kCancelOrder), context, config,
       AtMilliseconds(100));
 
   EXPECT_FALSE(decision.approved);
@@ -140,7 +145,7 @@ TEST(RateLimitRuleTest, SkipsCancelRatioBelowMinimumSamples) {
   riskgate::RateLimitRule rule;
 
   const trading::RiskDecision decision = rule.CheckAt(
-      MakeCommand(trading::CmdType::kCancelOrder), context, config,
+      MakeRequest(trading::CmdType::kCancelOrder), context, config,
       AtMilliseconds(100));
 
   EXPECT_TRUE(decision.approved);
@@ -168,7 +173,7 @@ TEST(RateLimitRuleTest, ComposesWithRiskPipeline) {
       riskgate::RateLimitRule{}};
 
   const trading::RiskDecision decision = pipeline.Evaluate(
-      MakeCommand(trading::CmdType::kNewOrder), context, config);
+      MakeRequest(trading::CmdType::kNewOrder), context, config);
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason, trading::RejectReason::kRateLimited);

@@ -16,6 +16,39 @@ TEST(EventsTest, InitializesOrderCommandWithSafeDefaults) {
   EXPECT_EQ(command.qty, 0);
 }
 
+TEST(EventsTest, SelectsConservativeFeeRateAndValidatesBounds) {
+  const trading::OrderFeeTerms terms{
+      .maker_fee_rate_ppm = 200,
+      .taker_fee_rate_ppm = 500,
+  };
+  EXPECT_TRUE(terms.IsValid());
+  EXPECT_EQ(terms.ConservativeFeeRatePpm(), 500U);
+
+  const trading::OrderFeeTerms invalid{
+      .maker_fee_rate_ppm = 1'000'001,
+      .taker_fee_rate_ppm = 0,
+  };
+  EXPECT_FALSE(invalid.IsValid());
+}
+
+TEST(EventsTest, CarriesOrderAndFeeTermsInRiskRequest) {
+  trading::RiskOrderRequest request{
+      .command = trading::OrderCommand{
+          .req_id = 11,
+          .order_id = 22,
+      },
+      .fee_terms = trading::OrderFeeTerms{
+          .maker_fee_rate_ppm = 100,
+          .taker_fee_rate_ppm = 300,
+      },
+  };
+
+  EXPECT_EQ(request.command.req_id, 11U);
+  EXPECT_EQ(request.command.order_id, 22U);
+  EXPECT_EQ(request.fee_terms.maker_fee_rate_ppm, 100U);
+  EXPECT_EQ(request.fee_terms.taker_fee_rate_ppm, 300U);
+}
+
 TEST(EventsTest, ResolvesBuyerAndSellerForBuyAggressor) {
   trading::TradeEvent trade{};
   trade.aggressor_side = trading::Side::kBuy;
@@ -111,6 +144,8 @@ TEST(EventsTest, CarriesOrderIdentityThroughRiskDecision) {
 }
 
 static_assert(std::is_trivially_copyable_v<trading::OrderCommand>);
+static_assert(std::is_trivially_copyable_v<trading::OrderFeeTerms>);
+static_assert(std::is_trivially_copyable_v<trading::RiskOrderRequest>);
 static_assert(std::is_trivially_copyable_v<trading::RiskDecision>);
 static_assert(std::is_trivially_copyable_v<trading::TradeEvent>);
 static_assert(std::is_trivially_copyable_v<trading::OrderAckEvent>);

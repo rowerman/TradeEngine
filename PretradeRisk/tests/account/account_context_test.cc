@@ -31,6 +31,19 @@ trading::OrderCommand MakeCommand(trading::Side side,
   return command;
 }
 
+trading::RiskOrderRequest MakeRequest(
+    trading::Side side,
+    trading::Price price,
+    trading::Qty qty,
+    trading::OrderId order_id,
+    trading::AccountId account_id = 9,
+    const trading::OrderFeeTerms& fee_terms = {}) {
+  return {
+      .command = MakeCommand(side, price, qty, order_id, account_id),
+      .fee_terms = fee_terms,
+  };
+}
+
 trading::TradeEvent MakeBuyTrade(trading::Price exec_price,
                                  trading::Qty exec_qty,
                                  trading::Qty buyer_leaves) {
@@ -74,7 +87,7 @@ TEST(AccountContextTest, SettlesBuyPriceImprovementAndCancel) {
   riskgate::BalanceRule rule;
   const riskgate::RiskConfig config;
   ASSERT_TRUE(
-      rule.Check(MakeCommand(trading::Side::kBuy, 105'000, 100, 1),
+      rule.Check(MakeRequest(trading::Side::kBuy, 105'000, 100, 1),
                  context, config)
           .approved);
 
@@ -107,20 +120,24 @@ TEST(AccountContextTest, SettlesBuyPriceImprovementAndCancel) {
 }
 
 TEST(AccountContextTest, AccountsForExecutedFeeOnBuySettlement) {
-  riskgate::AccountContext context(9, 10'001);
+  riskgate::AccountContext context(9, 1'000'010);
   std::int64_t frozen_amount = 0;
-  ASSERT_EQ(context.balance.FreezeBuy(1, 7, 10'000, 1, 1,
+  const trading::OrderFeeTerms fee_terms{
+      .maker_fee_rate_ppm = 1,
+      .taker_fee_rate_ppm = 10,
+  };
+  ASSERT_EQ(context.balance.FreezeBuy(1, 7, 10'000, 100, fee_terms,
                                       &frozen_amount),
             riskgate::BalanceFreezeStatus::kOk);
-  ASSERT_EQ(frozen_amount, 10'001);
+  ASSERT_EQ(frozen_amount, 1'000'010);
 
-  const trading::TradeEvent trade = MakeBuyTrade(9'000, 1, 0);
+  const trading::TradeEvent trade = MakeBuyTrade(9'000, 100, 0);
   ASSERT_EQ(context.ApplyTrade(trade, trading::Side::kBuy),
             riskgate::AccountEventStatus::kOk);
 
-  EXPECT_EQ(context.balance.AvailableCash(), 1'000);
+  EXPECT_EQ(context.balance.AvailableCash(), 100'001);
   EXPECT_EQ(context.balance.FrozenCash(), 0);
-  EXPECT_EQ(context.balance.AvailablePosition(7), 1);
+  EXPECT_EQ(context.balance.AvailablePosition(7), 100);
   EXPECT_EQ(context.balance.ActiveOrderCount(), 0U);
 }
 
@@ -130,7 +147,7 @@ TEST(AccountContextTest, SettlesSellTradeAndRestoresCanceledPosition) {
   riskgate::BalanceRule rule;
   const riskgate::RiskConfig config;
   ASSERT_TRUE(
-      rule.Check(MakeCommand(trading::Side::kSell, 100'000, 60, 2),
+      rule.Check(MakeRequest(trading::Side::kSell, 100'000, 60, 2),
                  context, config)
           .approved);
 
@@ -158,11 +175,16 @@ TEST(AccountContextTest, SettlesSellTradeAndRestoresCanceledPosition) {
 }
 
 TEST(AccountContextTest, SettlesMakerRolesUsingMakerLeaves) {
-  riskgate::AccountContext buyer(9, 10'500'000);
+  riskgate::AccountContext buyer(9, 10'500'105);
   riskgate::BalanceRule rule;
   const riskgate::RiskConfig config;
+  const trading::OrderFeeTerms fee_terms{
+      .maker_fee_rate_ppm = 1,
+      .taker_fee_rate_ppm = 10,
+  };
   ASSERT_TRUE(
-      rule.Check(MakeCommand(trading::Side::kBuy, 105'000, 100, 1),
+      rule.Check(MakeRequest(trading::Side::kBuy, 105'000, 100, 1, 9,
+                             fee_terms),
                  buyer, config)
           .approved);
   const trading::TradeEvent buy_maker_trade{
@@ -181,14 +203,15 @@ TEST(AccountContextTest, SettlesMakerRolesUsingMakerLeaves) {
   };
   EXPECT_EQ(buyer.ApplyTrade(buy_maker_trade, trading::Side::kBuy),
             riskgate::AccountEventStatus::kOk);
-  EXPECT_EQ(buyer.balance.AvailableCash(), 60'000);
-  EXPECT_EQ(buyer.balance.FrozenCash(), 8'400'000);
+  EXPECT_EQ(buyer.balance.AvailableCash(), 60'018);
+  EXPECT_EQ(buyer.balance.FrozenCash(), 8'400'084);
   EXPECT_EQ(buyer.balance.AvailablePosition(7), 20);
 
   riskgate::AccountContext seller(9);
   ASSERT_TRUE(seller.balance.SetAvailablePosition(7, 100));
   ASSERT_TRUE(
-      rule.Check(MakeCommand(trading::Side::kSell, 100'000, 60, 4),
+      rule.Check(MakeRequest(trading::Side::kSell, 100'000, 60, 4, 9,
+                             fee_terms),
                  seller, config)
           .approved);
   const trading::TradeEvent sell_maker_trade{
@@ -207,7 +230,7 @@ TEST(AccountContextTest, SettlesMakerRolesUsingMakerLeaves) {
   };
   EXPECT_EQ(seller.ApplyTrade(sell_maker_trade, trading::Side::kSell),
             riskgate::AccountEventStatus::kOk);
-  EXPECT_EQ(seller.balance.AvailableCash(), 2'000'000);
+  EXPECT_EQ(seller.balance.AvailableCash(), 1'999'998);
   EXPECT_EQ(seller.balance.AvailablePosition(7), 40);
   EXPECT_EQ(seller.balance.FrozenPosition(7), 40);
 }
@@ -215,13 +238,17 @@ TEST(AccountContextTest, SettlesMakerRolesUsingMakerLeaves) {
 TEST(AccountContextTest, DeductsExecutedFeeFromSellProceeds) {
   riskgate::AccountContext context(9);
   ASSERT_TRUE(context.balance.SetAvailablePosition(7, 1));
-  ASSERT_EQ(context.balance.FreezeSell(2, 7, 1, 1),
+  const trading::OrderFeeTerms fee_terms{
+      .maker_fee_rate_ppm = 1,
+      .taker_fee_rate_ppm = 1'000,
+  };
+  ASSERT_EQ(context.balance.FreezeSell(2, 7, 1, fee_terms),
             riskgate::BalanceFreezeStatus::kOk);
 
   const trading::TradeEvent trade = MakeSellTrade(10'000, 1, 0);
   EXPECT_EQ(context.ApplyTrade(trade, trading::Side::kSell),
             riskgate::AccountEventStatus::kOk);
-  EXPECT_EQ(context.balance.AvailableCash(), 9'999);
+  EXPECT_EQ(context.balance.AvailableCash(), 9'990);
   EXPECT_EQ(context.balance.FrozenPosition(7), 0);
   EXPECT_EQ(context.balance.ActiveOrderCount(), 0U);
 }
@@ -231,7 +258,7 @@ TEST(AccountContextTest, RejectsMismatchedOrDuplicateTradeWithoutMutation) {
   riskgate::BalanceRule rule;
   const riskgate::RiskConfig config;
   ASSERT_TRUE(
-      rule.Check(MakeCommand(trading::Side::kBuy, 105'000, 100, 1),
+      rule.Check(MakeRequest(trading::Side::kBuy, 105'000, 100, 1),
                  context, config)
           .approved);
 
@@ -276,7 +303,7 @@ TEST(AccountContextTest, RejectsInvalidCancelWithoutMutation) {
   riskgate::BalanceRule rule;
   const riskgate::RiskConfig config;
   ASSERT_TRUE(
-      rule.Check(MakeCommand(trading::Side::kBuy, 105'000, 100, 1),
+      rule.Check(MakeRequest(trading::Side::kBuy, 105'000, 100, 1),
                  context, config)
           .approved);
 

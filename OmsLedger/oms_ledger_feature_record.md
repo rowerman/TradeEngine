@@ -18,7 +18,9 @@
 
 ### [ ] F1.1 强类型 `OrderState`（含 `orig_freeze_price`）与 `overloaded` 访问者
 
-- **目标**：用 `std::variant` 建模订单 5 个状态，并在 `StateWorking` 中保存原始冻结单价 `orig_freeze_price`，确保成交价格改善时可精确退还差额。
+- **目标**：用 `std::variant` 建模订单 5 个状态，并在 `StateWorking` 中保存
+  原始冻结价 `orig_freeze_price` 和接单时固化的 maker/taker 费率条款，
+  确保成交价格改善与双方费用结算可精确追溯。
 - **文件位置**：`include/omsledger/state/order_state.h`
 - **测试验收**：验证各状态编译期穷举、大小与 `IsTerminal()` 判定正确。
 
@@ -46,13 +48,18 @@
 
 ### [ ] F2.2 `OrderCoroPipeline`（支持新单与撤单协程流水线）
 
-- **目标**：串联“幂等检查 → `co_await` `RiskGate` 校验 → `RaftProxy` 单事务原子落盘 `Working + 冻结额度` → 投递 `MatchCore`”，同时支持新单与撤单指令。
+- **目标**：串联“幂等检查 → 固化订单 maker/taker 费率 → 组装
+  `RiskOrderRequest` → `co_await` `RiskGate` 校验 → `RaftProxy` 单事务
+  原子落盘 `Working + 冻结额度` → 投递 `MatchCore`”，同时支持新单与撤单
+  指令。撤单不产生成交费用，费率条款可保持默认值。
 - **文件位置**：`include/omsledger/coro/order_pipeline.h`、`src/coro/order_pipeline.cc`
 - **测试验收**：Mock 风控环境下并发跑 1,000 笔新单与撤单协程，验证通过/拒绝路径均无内存泄漏。
 
 ### [ ] F2.3 回报分发器（`ReportDispatcher`）
 
-- **目标**：消费 `MatchCore::Egress` 吐出的 `trading::MatchEvent`，按 `order_id` 驱动状态机并触发清结算事务。
+- **目标**：消费 `MatchCore::Egress` 吐出的原始 `trading::MatchEvent`，按
+  `order_id` 驱动状态机并触发清结算事务。原始 `TradeEvent` 不携带手续费，
+  费率由 OmsLedger 的订单记录提供。
 - **文件位置**：`include/omsledger/coro/report_dispatcher.h`
 - **测试验收**：端到端模拟挂单 → 部分成交 → 撤单事件流，验证状态机同步推进。
 
@@ -69,7 +76,11 @@
 
 ### [ ] F3.1 `SettlementEngine` 双边成交原子清算事务
 
-- **目标**：收到双边 `trading::TradeEvent` 后，在单个 `RaftProxy` MVCC 事务中原子更新买方/卖方 `oms/acct/{id}/bal` 与 `pos/{symbol}`（按 `orig_freeze_price` 退还买方差额）、双方 `oms/ord/{id}` 与 `oms/trd/{date}/{trade_id:020d}`。
+- **目标**：收到双边 `trading::TradeEvent` 后，根据双方订单实际 maker/taker
+  角色和 `OrderRecord.fee_terms` 分别计算 `maker_fee`、`taker_fee`，在单个
+  `RaftProxy` MVCC 事务中原子更新买方/卖方 `oms/acct/{id}/bal` 与
+  `pos/{symbol}`（按 `orig_freeze_price` 退还买方差额）、双方
+  `oms/ord/{id}` 与 `oms/trd/{date}/{trade_id:020d}`。
 - **文件位置**：`include/omsledger/clearing/settlement_engine.h`、`src/clearing/settlement_engine.cc`
 - **测试验收**：在真实 `RaftProxy` + `KV-store` 集群上并发清算 1,000 笔交叉成交，期间强杀 1 个 `KV-store` Leader，验证零双花、买卖双方资金与持仓 100% 守恒。
 
@@ -85,6 +96,8 @@
 
 ### [ ] F4.1 `EodReconciler`（`std::jthread` + `std::format`）
 
-- **目标**：后台定时或手动触发扫描 `oms/trd/{date}/`，核对 `Σ(买方资金流出) == Σ(卖方资金流入 + 手续费)` 与全账户余额守恒，用 `std::format` 输出结构化报表并归档至 `oms/eod/{date}`。
+- **目标**：后台定时或手动触发扫描 `oms/trd/{date}/`，核对
+  `Σ(买方资金流出) == Σ(卖方资金流入 + maker_fee + taker_fee)` 与全账户
+  余额守恒，用 `std::format` 输出结构化报表并归档至 `oms/eod/{date}`。
 - **文件位置**：`include/omsledger/clearing/eod_reconciler.h`、`src/clearing/eod_reconciler.cc`
 - **测试验收**：故意篡改 KV 中某账户 1 分钱余额，验证 `EodReconciler` 精准报警并定位差异账户。
