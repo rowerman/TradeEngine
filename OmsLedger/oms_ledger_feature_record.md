@@ -16,7 +16,7 @@
 
 ## Phase 1：基于 `std::variant` 的强类型订单状态机
 
-### [ ] F1.1 强类型 `OrderState`（含 `orig_freeze_price`）与 `overloaded` 访问者
+### [x] F1.1 强类型 `OrderState`（含 `orig_freeze_price`）与 `overloaded` 访问者
 
 - **目标**：用 `std::variant` 建模订单 5 个状态，并在 `StateWorking` 中保存
   原始冻结价 `orig_freeze_price` 和接单时固化的 maker/taker 费率条款，

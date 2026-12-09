@@ -21,3 +21,26 @@ target_compile_options(
 
 include(GoogleTest)
 gtest_discover_tests(smoke_test)
+
+add_executable(
+  order_state_test
+  state/order_state_test.cc
+)
+
+target_link_libraries(
+  order_state_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  order_state_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(order_state_test)

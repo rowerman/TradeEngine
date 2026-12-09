@@ -2,9 +2,11 @@
 
 OmsLedger 是订单主状态、账户资金与持仓、成交清算明细的唯一权威账本。
 Phase 0 已建立可链接 `trading_common` 与 `RaftProxy` 客户端的工程骨架。
+强类型订单状态是后续状态机、协程编排和清结算的业务语义基础。
 
 ## 模块索引
 
+- [订单状态](state/order_state.md)
 - [构建系统](build_system.md)
 
 ## 依赖关系
@@ -17,3 +19,5 @@ Phase 0 已建立可链接 `trading_common` 与 `RaftProxy` 客户端的工程�
 
 - 修改依赖目标名时必须同步检查 `omsledger::omsledger` 的传递依赖。
 - RaftProxy 和 RaftKV 路径变化时应通过 CMake 缓存变量覆盖。
+- 新增订单状态时必须同步更新所有显式 `std::visit` 穷举访问点。
+- 已进入终态的订单只允许审计记录，不允许再次推进业务状态。
