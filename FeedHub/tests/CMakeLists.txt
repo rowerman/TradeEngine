@@ -89,3 +89,18 @@ target_link_libraries(
 
 gtest_discover_tests(book_l2_order_book_test)
 
+add_executable(
+  aggregator_bar_aggregator_test
+  aggregator/bar_aggregator_test.cc
+)
+
+target_link_libraries(
+  aggregator_bar_aggregator_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(aggregator_bar_aggregator_test)
+

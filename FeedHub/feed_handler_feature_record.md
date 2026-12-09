@@ -72,7 +72,7 @@
 
 * **测试验收**：与 `MatchCore` 输出的增量行情联动，校验重建后的 Top-5 盘口与 `MatchCore` 内部快照 100% 吻合，验证定时切片回调按预期频率触发。
 
-### \[ \] F2.2 基于 `std::ranges` 的多周期 OHLCV 聚合器（`BarAggregator`）
+### \[x\] F2.2 基于 `std::ranges` 的多周期 OHLCV 聚合器（`BarAggregator`）
 
 * **目标**：按 `std::chrono` 周期（1s / 1m / 1d）对齐时间戳，实时聚合开盘价、最高价、最低价、收盘价、成交量与 VWAP，支持多播 `OnBarClosed` 回调（同时分发给实时策略订阅端与存储归档端）及不完整桶标记（`is_incomplete`）。
 

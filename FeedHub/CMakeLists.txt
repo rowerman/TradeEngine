@@ -139,6 +139,7 @@ target_compile_options(
 add_library(
   feedhub
   STATIC
+    src/aggregator/bar_aggregator.cc
     src/book/l2_order_book.cc
     src/integration/matchcore_feed_sink.cc
 )
