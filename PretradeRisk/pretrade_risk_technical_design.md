@@ -84,24 +84,30 @@
 ```cpp
 namespace riskgate {
 
-template <typename Rule>
-concept RiskRule = requires(const Rule& rule, const trading::OrderCommand& cmd,
-                            AccountContext& ctx, const RiskConfig& cfg) {
+template <typename Rule, typename Context>
+concept RiskRule = requires(const Rule& rule,
+                            const trading::OrderCommand& cmd,
+                            Context& ctx,
+                            const RiskConfig& cfg) {
   { rule.Check(cmd, ctx, cfg) } -> std::same_as<trading::RiskDecision>;
 };
 
-template <RiskRule... Rules>
+template <typename... Rules>
 class RiskPipeline {
  public:
   explicit RiskPipeline(Rules... rules) : rules_(std::move(rules)...) {}
 
+  template <typename Context>
+    requires(RiskRule<Rules, Context> && ...)
   trading::RiskDecision Evaluate(const trading::OrderCommand& cmd,
-                                 AccountContext& ctx,
+                                 Context& ctx,
                                  const RiskConfig& cfg) const {
-    trading::RiskDecision res = trading::RiskDecision::Pass();
-    std::apply([&](const auto&... rule) {
-      (((res = rule.Check(cmd, ctx, cfg)).passed) && ...);
-    }, rules_);
+    trading::RiskDecision res = MakePassDecision(cmd);
+    if constexpr (sizeof...(Rules) > 0) {
+      std::apply([&](const auto&... rule) {
+        ((res = rule.Check(cmd, ctx, cfg), res.approved) && ...);
+      }, rules_);
+    }
     return res;
   }
 
@@ -111,6 +117,13 @@ class RiskPipeline {
 
 } // namespace riskgate
 ```
+
+- `Context` 保持模板化，F2.1 不提前依赖尚未实现的 `AccountContext`。
+- `MakePassDecision(cmd)` 将 `req_id`、订单号、账户、命令类型、风险价格和
+  `approved_qty` 从命令复制到默认通过结果。
+- 折叠表达式按模板参数从左到右求值。某一规则返回 `approved == false` 后，
+  后续规则不执行。
+- 规则对象静态保存在 `std::tuple` 中，热路径不经过虚函数表。
 
 ### 3.2 关键边界规则修复
 

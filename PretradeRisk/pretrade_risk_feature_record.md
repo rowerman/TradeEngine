@@ -33,11 +33,11 @@
 
 ## Phase 2：基于 `Concepts` 的编译期风控流水线
 
-### [ ] F2.1 `RiskRule` Concept 与 `RiskPipeline` 组合器
+### [x] F2.1 `RiskRule` Concept 与 `RiskPipeline` 组合器
 
-- **目标**：用 C++20 `Concepts` 和折叠表达式实现编译期短路风控链。
+- **目标**：用 C++20 `Concepts` 和折叠表达式实现编译期短路风控链；规则输入为 `OrderCommand`、可变 Context 和 `RiskConfig`，统一返回 `trading::RiskDecision`，拒绝后后续规则不执行。
 - **文件位置**：`include/riskgate/rules/concepts.h`、`include/riskgate/rules/pipeline.h`
-- **测试验收**：构造 3 条规则验证失败时立即短路，后续规则不执行。
+- **测试验收**：构造 3 条规则验证失败时立即短路，后续规则不执行；空流水线返回完整通过决策，非法规则在编译期被 Concept 排除。
 
 ### [ ] F2.2 价格笼子校验（涨跌停与基准价偏离）
 

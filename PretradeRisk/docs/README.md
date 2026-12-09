@@ -8,6 +8,7 @@
 - [DoubleBuffer 双缓冲](common/double_buffer.md)
 - [SlidingWindowCounter 滑动时间窗](common/sliding_window.md)
 - [ConfigKvStore 配置持久化](gateway/config_kv_store.md)
+- [RiskRule 与 RiskPipeline](rules/pipeline.md)
 
 ## 设计依据
 

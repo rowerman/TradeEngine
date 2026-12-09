@@ -1,0 +1,20 @@
+# RiskRule 与 RiskPipeline
+
+## 负责功能
+
+定义编译期风控规则接口，并按模板参数顺序执行规则。任一规则返回
+`approved == false` 后立即停止，后续规则不会执行。
+
+## 调用关系
+
+- 被哪些模块调用：后续 `AccountContext`、`RiskShard` 和 Gateway 风控入口。
+- 调用了哪些模块：`RiskConfig` 以及 `trading_common` 的命令和决策契约。
+
+## 修改注意事项
+
+- `RiskRule<Rule, Context>` 要求 `Check()` 返回 `trading::RiskDecision`。
+- Context 保持模板化；不得在 F2.1 提前耦合尚未实现的 `AccountContext`。
+- 规则通过 `std::tuple` 静态保存，热路径不得引入虚函数或动态规则对象。
+- 规则应使用 `MakePassDecision()` / `MakeRejectDecision()` 保留请求号、订单号、
+  账户、命令类型、风险价格和批准数量等公共字段。
+- 规则顺序属于风控语义，新增规则时必须同步短路顺序测试。
