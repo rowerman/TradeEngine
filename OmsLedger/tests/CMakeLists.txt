@@ -182,3 +182,62 @@ target_compile_options(
 )
 
 gtest_discover_tests(matchcore_event_adapter_test)
+
+add_executable(
+  settlement_engine_test
+  clearing/settlement_engine_test.cc
+)
+
+target_link_libraries(
+  settlement_engine_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  settlement_engine_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(settlement_engine_test)
+
+add_executable(
+  settlement_engine_integration_test
+  integration/settlement_engine_integration_test.cc
+)
+
+target_link_libraries(
+  settlement_engine_integration_test
+  PRIVATE
+    omsledger::omsledger
+)
+
+target_compile_options(
+  settlement_engine_integration_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+if(OMSLEDGER_ENABLE_FULL_CLUSTER_TEST)
+  add_test(
+    NAME settlement_cluster_integration
+    COMMAND
+      bash
+      "${CMAKE_CURRENT_SOURCE_DIR}/integration/run_settlement_cluster.sh"
+  )
+  set_tests_properties(
+    settlement_cluster_integration
+    PROPERTIES
+      LABELS "integration"
+      RUN_SERIAL TRUE
+      TIMEOUT 900
+  )
+endif()

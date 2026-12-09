@@ -51,6 +51,11 @@ endif()
 
 option(OMSLEDGER_ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(OMSLEDGER_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
+option(
+  OMSLEDGER_ENABLE_FULL_CLUSTER_TEST
+  "Enable real RaftPD/RaftKV settlement integration tests"
+  ON
+)
 
 if(OMSLEDGER_ENABLE_ASAN AND OMSLEDGER_ENABLE_TSAN)
   message(
@@ -242,6 +247,9 @@ endif()
 add_library(
   omsledger
   STATIC
+    src/clearing/ledger_records.cc
+    src/clearing/raftproxy_transaction_factory.cc
+    src/clearing/settlement_engine.cc
     src/coro/order_pipeline.cc
     src/coro/report_dispatcher.cc
     src/coro/risk_awaiter.cc
