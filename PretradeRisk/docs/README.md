@@ -14,6 +14,7 @@
 - [AccountContext 账户结算上下文](account/account_context.md)
 - [RiskShard 账户分片](account/risk_shard.md)
 - [RiskRule 与 RiskPipeline](rules/pipeline.md)
+- [RiskPipeline 派发性能基准](rules/pipeline_benchmark.md)
 - [PriceLimitRule 价格笼子](rules/price_limit_rule.md)
 - [SelfTradePreventionRule 自成交防范](rules/stp_rule.md)
 - [RateLimitRule 速率限制与撤单比](rules/rate_limit_rule.md)
@@ -23,3 +24,7 @@
 
 - [技术设计](../pretrade_risk_technical_design.md)
 - [逐特性开发与验收清单](../pretrade_risk_feature_record.md)
+
+## 基准实验记录
+
+- [2026-12-09 RiskPipeline 规则派发对比测试](benchmarks/20261209-pipeline-dispatch.md)

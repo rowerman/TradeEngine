@@ -271,6 +271,37 @@ target_compile_options(
     -Werror
 )
 
+add_executable(
+  pipeline_bench
+  bench/pipeline_bench.cc
+)
+
+target_link_libraries(
+  pipeline_bench
+  PRIVATE
+    riskgate::riskgate
+)
+
+target_compile_options(
+  pipeline_bench
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(
+    pipeline_bench
+    PRIVATE
+      -O3
+      -DNDEBUG
+      -fno-devirtualize
+      -fno-devirtualize-speculatively
+  )
+endif()
+
 include(GoogleTest)
 gtest_discover_tests(account_context_test)
 gtest_discover_tests(balance_rule_test)

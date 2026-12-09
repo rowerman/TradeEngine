@@ -20,3 +20,9 @@
 - 规则应使用 `MakePassDecision()` / `MakeRejectDecision()` 保留请求号、订单号、
   账户、命令类型、风险价格和批准数量等公共字段。
 - 规则顺序属于风控语义，新增规则时必须同步短路顺序测试。
+
+## 性能基准
+
+`tests/bench/pipeline_bench.cc` 使用相同规则语义和请求序列，对比编译期
+规则链与虚函数规则列表。构建与运行方法及本机结果见
+[派发性能基准](pipeline_benchmark.md)。

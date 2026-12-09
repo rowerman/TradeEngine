@@ -15,7 +15,8 @@
 - **市价单防穿仓预冻结**：限价买单按 `limit_price * qty + est_fee` 预冻结；市价买单强制按当日**涨停价（`upper_limit_price`）**预冻结，杜绝 `price == 0` 绕过余额检查。
 - **价格改善（Price Improvement）精确解冻**：记录每笔订单的原始冻结单价 `orig_freeze_price`，当实际成交价优于委托价时，实时将差额 `(orig_freeze_price - exec_price) * qty` 退还至内存 `available_cash`。
 - **双缓冲配置无锁热更新**：支持盘中动态更新涨跌停价、单笔限额与限流阈值，热路径读取零锁、零撕裂。
-- **编译期零开销规则链**：基于 C++20 `Concepts` 与模板折叠表达式静态编排风控规则，消除虚函数调用开销。
+- **编译期静态规则链**：基于 C++20 `Concepts` 与模板折叠表达式静态编排风控
+  规则，移除运行时规则注册；实际派发收益通过 F4.2 基准验证。
 - **MatchCore Egress 回报适配**：实现 `MatchEventSink` 适配器，复制成交与订单事件，并将成交按 maker/taker 账户分别路由到对应 `RiskShard`。
 
 ### 1.2 核心技术选型总览
@@ -349,6 +350,22 @@ class RiskPipeline {
 - 冷启动不重建限流窗口和 STP 价位表；这两个运行期状态从服务恢复时刻重新
   统计，账户资金、持仓和订单剩余冻结以 OmsLedger 快照为准。
 
+### 3.13 规则链派发性能基准
+
+- `pipeline_bench` 使用四条轻量规则和 1,024 个请求，对比
+  `RiskPipeline<Rules...>` 与 `unique_ptr<VirtualRiskRule>` 列表的决策延迟。
+- 静态侧通过 `std::tuple` 展开具体规则；动态侧保持间接虚函数调用。基准
+  目标使用 `-O3 -DNDEBUG` 并禁用去虚拟化，但不对静态规则启用特殊优化。
+- 每种实现预热 100,000 次，随后执行 5 轮、每轮 10,000,000 次，报告耗时
+  中位数和单次延迟。两种实现先验证通过/拒绝决策一致，再校验热循环校验和。
+- 当前 QEMU x86_64 环境中，代表结果为静态组合约 66.5 ns/op、虚函数列表约
+  13.9 ns/op，静态延迟约为虚函数列表的 4.79 倍。该结果说明现有静态展开的
+  代码体积和决策复制开销不能默认为零，后续优化必须以实测回归为准。
+- 基准数字受虚拟机和 CPU 调度影响，只作为同一环境的相对参考，不设置跨
+  机器性能阈值。
+- 完整测试环境、原始输出和六次复跑记录见
+  `docs/benchmarks/20261209-pipeline-dispatch.md`。
+
 ---
 
 ## 4. 工程目录结构与分阶段开发路线图
@@ -376,4 +393,4 @@ riskgate/
 | M1 | 并发原语与双缓冲配置 | `DoubleBuffer<RiskConfig>`、环形时间桶 `SlidingWindow`、`rg/cfg/risk_rules` 加载器 | 4 读 1 写高并发配置切换 TSan 零告警 |
 | M2 | `Concepts` 规则流水线 | `RiskPipeline`、价格笼子、STP 自成交、撤单比、限价/市价资金预冻结规则 | 覆盖新单 + 撤单 + 市价买单按涨停价冻结全部单测 |
 | M3 | 多分片 `RiskShard` 与闭环 | `MatchCoreEventAdapter`、按 `account_id % M` 分片、`OrderFreezeRecord` 差额退还、双边 `TradeEvent` 路由 | Egress 回报零丢失且 maker/taker 均准确路由，联动 `MatchCore` 跑 10 万笔混合交易资金与持仓严格守恒 |
-| M4 | 性能基准与重启加载接口 | `LoadInitialState(accounts, active_orders)` 恢复接口 + 静态/动态多态压测 | 验证重启重建内存头寸 100% 精确，输出编译期展开延迟提升报告 |
+| M4 | 性能基准与重启加载接口 | `LoadInitialState(accounts, active_orders)` 恢复接口 + 静态/动态多态压测 | 验证重启重建内存头寸 100% 精确，输出两种规则派发方式的延迟对比报告 |

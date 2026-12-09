@@ -6,7 +6,11 @@
 Phase 1 原语、F2.1 规则流水线、F2.2 价格笼子、F2.3 自成交防范以及
 F2.4 速率限制与撤单比、F2.5 资金与持仓预冻结，以及 F3.1 账户成交结算与
 撤单解冻、F3.2 多分片 `RiskGateway` 与 MatchCore MPSC 入口对接，以及
-F3.3 MatchCore Egress 回报适配、F4.1 冷启动账户与冻结状态灌入。
+F3.3 MatchCore Egress 回报适配、F4.1 冷启动账户与冻结状态灌入，以及
+F4.2 编译期规则链与虚函数列表派发基准。
+
+规则派发基准的完整环境、原始输出和复跑记录见
+[2026-12-09 RiskPipeline 规则派发对比测试](benchmarks/20261209-pipeline-dispatch.md)。
 
 ## 调用关系
 

@@ -31,6 +31,18 @@ ASan 与 TSan 开关互斥，只支持 GCC 或 Clang。
 当前 x86_64 Linux 环境启用 TSan 时会通过 `setarch x86_64 -R` 启动测试进程，
 避免新内核高熵地址布局与 TSan 影子内存冲突。
 
+## 性能基准
+
+```bash
+cmake --build build --target pipeline_bench
+./build/tests/pipeline_bench
+```
+
+`pipeline_bench` 默认执行 5 轮、每轮 10,000,000 次正式测量并输出单次延迟
+报告。该目标单独使用 `-O3 -DNDEBUG`，不注册为普通 CTest 用例。完整实验
+记录见
+[2026-12-09 RiskPipeline 规则派发对比测试](benchmarks/20261209-pipeline-dispatch.md)。
+
 ## 当前测试
 
 - `smoke_test`：验证工程和 `trading_common` 公共契约接入。
@@ -50,3 +62,8 @@ ASan 与 TSan 开关互斥，只支持 GCC 或 Clang。
 - `matchcore_event_adapter_test`：验证 Egress 单边/双边路由、同账户双角色、
   会话计数、阻塞反压和真实分片成交结算。
 - `trading_common_unit_tests`：验证费率条款与 `RiskOrderRequest` 公共契约。
+
+## 当前基准
+
+- `pipeline_bench`：对比编译期 `RiskPipeline` 与虚函数规则列表的派发延迟，
+  结果见 [RiskPipeline 派发性能基准](rules/pipeline_benchmark.md)。
