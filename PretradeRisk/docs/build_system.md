@@ -36,3 +36,4 @@ ASan 与 TSan 开关互斥，只支持 GCC 或 Clang。
 - `config_kv_store_test`：验证配置版本、KV 失败、CRC、确定性编码和往返。
 - `sliding_window_test`：验证毫秒边界、环形桶复用、时间跳跃和清零。
 - `pipeline_test`：验证规则顺序、短路、空流水线和 Concept 约束。
+- `price_limit_rule_test`：验证涨跌停边界、tick 对齐、市价单保守价和缺失标的。

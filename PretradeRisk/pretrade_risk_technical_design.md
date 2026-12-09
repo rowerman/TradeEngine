@@ -105,7 +105,9 @@ class RiskPipeline {
     trading::RiskDecision res = MakePassDecision(cmd);
     if constexpr (sizeof...(Rules) > 0) {
       std::apply([&](const auto&... rule) {
-        ((res = rule.Check(cmd, ctx, cfg), res.approved) && ...);
+        const bool all_passed =
+            ((res = rule.Check(cmd, ctx, cfg), res.approved) && ...);
+        static_cast<void>(all_passed);
       }, rules_);
     }
     return res;
@@ -199,6 +201,22 @@ class RiskPipeline {
 - 陈旧桶在计数时被忽略，环形槽复用时替换为新桶；环形桶不会无限增长。
 - 该原语不内置同步，由同一 `RiskShard` 内的账户串行路径访问。下单和撤单
   分别使用独立实例，避免共享计数器引入额外竞争。
+
+### 3.5 价格笼子规则
+
+- `PriceLimitRule` 以 `RiskConfig::symbol_limits` 为唯一价格边界来源，
+  `prev_close_price`、`upper_limit_price`、`lower_limit_price` 和
+  `tick_size` 均为整数定点数。
+- `kLimit`、`kIOC`、`kFOK`：
+  - `price > 0` 且 `price % tick_size == 0`；
+  - `lower_limit_price <= price <= upper_limit_price`，边界值允许通过。
+- `kMarket`：
+  - 命令价格必须为 0；
+  - 使用 `upper_limit_price` 填充 `RiskDecision.risk_price`，供资金冻结规则
+    直接复用。
+- 标的未出现在配置表中时 Fail-Closed，返回 `kPriceOutsideLimit`；非法价格
+  或 tick 不对齐返回 `kInvalidOrder`。
+- 撤单命令不进入价格笼子分支，直接返回通过结果。
 
 ---
 

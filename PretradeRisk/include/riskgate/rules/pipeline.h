@@ -25,9 +25,11 @@ class RiskPipeline {
     if constexpr (sizeof...(Rules) > 0) {
       std::apply(
           [&](const auto&... rule) {
-            ((result = rule.Check(command, context, config),
-              result.approved) &&
-             ...);
+            const bool all_passed =
+                ((result = rule.Check(command, context, config),
+                  result.approved) &&
+                 ...);
+            static_cast<void>(all_passed);
           },
           rules_);
     }

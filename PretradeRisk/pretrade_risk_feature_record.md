@@ -39,11 +39,11 @@
 - **文件位置**：`include/riskgate/rules/concepts.h`、`include/riskgate/rules/pipeline.h`
 - **测试验收**：构造 3 条规则验证失败时立即短路，后续规则不执行；空流水线返回完整通过决策，非法规则在编译期被 Concept 排除。
 
-### [ ] F2.2 价格笼子校验（涨跌停与基准价偏离）
+### [x] F2.2 价格笼子校验（涨跌停与基准价偏离）
 
-- **目标**：结合标的基准价（支持从 A 股日线昨收价加载）校验限价单价格是否在涨跌停范围内。
+- **目标**：结合标的昨收价、涨跌停价和 tick size 校验限价/IOC/FOK 价格是否在闭区间内且 tick 对齐；市价单价格必须为 0，并以涨停价作为保守风险价；缺失标的 Fail-Closed。
 - **文件位置**：`include/riskgate/rules/price_limit_rule.h`
-- **测试验收**：边界值测试（涨停价通过、超出 1 tick 拒绝）。
+- **测试验收**：涨停/跌停价通过，超出 1 tick 拒绝；覆盖 tick 不对齐、市价单、缺失标的、非法价格、撤单直通和流水线集成。
 
 ### [ ] F2.3 自成交防范规则（`SelfTradePreventionRule`）
 
