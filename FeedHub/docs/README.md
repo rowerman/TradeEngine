@@ -5,6 +5,8 @@
 - [构建系统](build_system.md)
 - [FeedHub 根模块](feedhub.md)
 - [MatchCore 行情入口适配器](integration/matchcore_feed_sink.md)
+- [定长行情协议](protocol/wire_format.md)
+- [定长行情批解码器](protocol/decoder.md)
 
 随着 Phase 1 至 Phase 4 的模块实现，协议、总线、盘口、聚合、存储和恢复模块
 分别补充到与 `include/feedhub/` 子目录对应的文档目录。

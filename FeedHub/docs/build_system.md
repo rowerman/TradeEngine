@@ -40,5 +40,6 @@ Phase 3 和 Phase 4 中实现。
 
 `smoke_test` 验证工程元数据、C++20 标准、`std::ranges` 和 `std::span` 可用；
 `matchcore_feed_sink_test` 验证 MatchCore 行情入口的字段保持、顺序、反压和
-关闭行为。后续每次修改只运行受影响模块的单元测试及对应 Sanitizer 测试。
+关闭行为；`protocol_decoder_test` 验证大端转换、完整帧、半包、随机切分和
+非法 magic。后续每次修改只运行受影响模块的单元测试及对应 Sanitizer 测试。
 

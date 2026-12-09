@@ -24,7 +24,7 @@
 
 ## Phase 1：零拷贝协议解码与 1 写多读广播总线
 
-### \[ \] F1.1 定长二进制协议定义与 `std::bit_cast` 解码器
+### \[x\] F1.1 定长二进制协议定义与 `std::bit_cast` 解码器
 
 * **目标**：使用 `std::span<const std::byte>`、`std::bit_cast` 与 `constexpr` 字节序转换实现无未定义行为的零拷贝解包。
 

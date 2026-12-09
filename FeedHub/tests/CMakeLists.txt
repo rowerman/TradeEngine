@@ -29,3 +29,18 @@ target_link_libraries(
 
 gtest_discover_tests(matchcore_feed_sink_test)
 
+add_executable(
+  protocol_decoder_test
+  protocol/decoder_test.cc
+)
+
+target_link_libraries(
+  protocol_decoder_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(protocol_decoder_test)
+
