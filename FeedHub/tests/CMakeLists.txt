@@ -59,3 +59,18 @@ target_link_libraries(
 
 gtest_discover_tests(protocol_gap_detector_test)
 
+add_executable(
+  bus_broadcast_ring_buffer_test
+  bus/broadcast_ring_buffer_test.cc
+)
+
+target_link_libraries(
+  bus_broadcast_ring_buffer_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(bus_broadcast_ring_buffer_test)
+

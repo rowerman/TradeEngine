@@ -42,5 +42,6 @@ Phase 3 和 Phase 4 中实现。
 `matchcore_feed_sink_test` 验证 MatchCore 行情入口的字段保持、顺序、反压和
 关闭行为；`protocol_decoder_test` 验证大端转换、完整帧、半包、随机切分和
 非法 magic；`protocol_gap_detector_test` 验证连续、重复、跳号和最大值序列。
+`bus_broadcast_ring_buffer_test` 验证多游标、覆盖恢复和 500 万条并发广播。
 后续每次修改只运行受影响模块的单元测试及对应 Sanitizer 测试。
 
