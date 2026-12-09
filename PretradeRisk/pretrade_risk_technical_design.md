@@ -123,7 +123,56 @@ class RiskPipeline {
      - 买方释放冻结 `freeze_price * trade_qty`，实扣 `exec_price * trade_qty + actual_fee`，差额退回 `available_cash`，并增加对应 `symbol_id` 持仓。
      - 卖方释放冻结持仓 `trade_qty`，增加 `available_cash += exec_price * trade_qty - actual_fee`。
 3. **双缓冲配置持久化**：
-   - `DoubleBuffer<RiskConfig>` 负责内存无锁切换；配置更新接口同时将新 `RiskConfig` 写入 `KV-store` 唯一配置键 `rg/cfg/risk_rules`，供重启时自动加载涨跌停和限流参数。
+   - `DoubleBuffer<RiskConfig>` 负责内存无锁切换；`ConfigKvStore` 将新 `RiskConfig` 写入 `KV-store` 唯一配置键 `rg/cfg/risk_rules`，成功后发布到内存，供重启时自动加载涨跌停和限流参数。
+
+### 3.3 配置模型与无锁热更新细节
+
+#### 3.3.1 `RiskConfig`
+
+- `SymbolLimitConfig` 全量使用 `trading_common` 整数定点类型：
+  - `prev_close_price`：A 股昨收价；
+  - `upper_limit_price`、`lower_limit_price`：当日涨跌停价；
+  - `tick_size`：最小变动价位，默认 `trading::kPriceTick`。
+- `RiskConfig` 包含：
+  - `version`：配置版本，由 `ConfigKvStore::Update` 每次递增；
+  - `max_order_qty`、`max_order_notional`：单笔数量与名义金额上限；
+  - `max_orders_per_sec`、`max_cancels_per_sec`：新单和撤单频率上限；
+  - `max_cancel_ratio_bps`：撤单比上限，8000 表示 80.00%；
+  - `min_cancel_ratio_samples`：启用撤单比判断前的最小样本数；
+  - `est_fee_rate_ppm`：预估手续费率，300 表示 0.0003；
+  - `symbol_limits`：按 `symbol_id` 索引的标的配置。
+- 所有价格、数量、金额和费率均使用整数；手续费率计算使用整数或
+  `__int128` 中间值，禁止浮点数参与风控判断与持久化。
+- 默认手续费率为 0；频率限制使用宽松正数；标的配置默认为空。未配置
+  涨跌停价的标的由 `PriceLimitRule` Fail-Closed 拒绝。
+- 配置不变量包括：价格和限额为正、跌停价不高于昨收价、涨停价不低于
+  昨收价、tick size 为正、撤单比不超过 10000 BPS、费率不超过 100%。
+
+#### 3.3.2 `DoubleBuffer<T>`
+
+- 使用两个 64 字节缓存行对齐的槽位、原子活跃槽位索引和每槽读者计数。
+- 读线程加载活跃槽位、增加读者计数并二次确认槽位；确认失败时回退重试。
+  `ReadGuard` 析构时释放读者计数，热路径不使用互斥锁。
+- 写线程使用 `atomic_flag` 串行化低频更新，选择非活跃槽并等待旧读者退出
+  后覆盖，再以 release 语义发布新槽。已存在的 `ReadGuard` 始终读取完整
+  旧配置。
+- `RiskConfig::version` 与同批价格/阈值字段一起发布，用版本关联校验并发
+  测试中的字段一致性。
+
+#### 3.3.3 `ConfigKvStore`
+
+- `RiskConfigKvClient` 是可注入的同步 KV 端口，提供单 Key `Get`/`Put`；
+  生产环境可适配 RaftKV，单测使用内存实现。
+- 固定配置键为 `rg/cfg/risk_rules`。
+- 编码格式为小端：
+  `[Magic:4B][FormatVersion:4B][ConfigVersion:8B][标量字段区]`
+  `[SymbolCount:4B][按 SymbolId 升序的标的配置][CRC32:4B]`。
+- 编码不得直接 `memcpy` 整个结构体；`unordered_map` 编码前按 SymbolId
+  排序，保证同一配置产生确定载荷。
+- 解码必须校验 magic、格式版本、总长度、CRC、SymbolId 严格升序以及配置
+  不变量。
+- `Update` 先递增版本并持久化，KV 成功后才发布内存配置；任一步失败保持
+  旧配置。`Load` 仅在读取和解码成功后替换内存配置。
 
 ---
 

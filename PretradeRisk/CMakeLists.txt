@@ -12,6 +12,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+find_package(Threads REQUIRED)
+
 set(
   TRADING_COMMON_SOURCE_DIR
   "${CMAKE_CURRENT_SOURCE_DIR}/../trading_common"
@@ -85,6 +87,7 @@ target_link_libraries(
   riskgate
   INTERFACE
     trading_common::trading_common
+    Threads::Threads
     riskgate_build_options
 )
 

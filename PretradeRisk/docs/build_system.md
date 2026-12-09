@@ -28,3 +28,9 @@ ctest --test-dir build-tsan --output-on-failure
 ASan 与 TSan 开关互斥，只支持 GCC 或 Clang。
 当前 x86_64 Linux 环境启用 TSan 时会通过 `setarch x86_64 -R` 启动测试进程，
 避免新内核高熵地址布局与 TSan 影子内存冲突。
+
+## 当前测试
+
+- `smoke_test`：验证工程和 `trading_common` 公共契约接入。
+- `double_buffer_test`：验证配置快照稳定性和 4 读 1 写并发一致性。
+- `config_kv_store_test`：验证配置版本、KV 失败、CRC、确定性编码和往返。

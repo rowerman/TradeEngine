@@ -4,6 +4,9 @@
 
 - [RiskGate 根模块](riskgate.md)
 - [构建与测试](build_system.md)
+- [RiskConfig 配置模型](common/risk_config.md)
+- [DoubleBuffer 双缓冲](common/double_buffer.md)
+- [ConfigKvStore 配置持久化](gateway/config_kv_store.md)
 
 ## 设计依据
 

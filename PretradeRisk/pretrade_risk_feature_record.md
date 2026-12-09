@@ -16,12 +16,12 @@
 
 ## Phase 1：无锁双缓冲与滑动时间窗原语
 
-### [ ] F1.1 无锁双缓冲配置容器 `DoubleBuffer<RiskConfig>`
+### [x] F1.1 无锁双缓冲配置容器 `DoubleBuffer<RiskConfig>`
 
-- **目标**：实现读写无锁的配置热更新容器，并支持从 `KV-store` 键 `rg/cfg/risk_rules` 读取/保存配置。
-- **文件位置**：`include/riskgate/common/double_buffer.h`、`include/riskgate/gateway/config_kv_store.h`
+- **目标**：实现读写无锁的配置热更新容器，并支持从 `KV-store` 键 `rg/cfg/risk_rules` 读取/保存配置；配置使用定点数、整数 BPS/PPM、带版本的显式二进制编码，标的配置包含昨收价、涨跌停价和 tick size。
+- **文件位置**：`include/riskgate/common/risk_config.h`、`include/riskgate/common/double_buffer.h`、`include/riskgate/gateway/config_kv_store.h`
 - **必写函数**：`ReadGuard AcquireRead()`、`void Update(const RiskConfig& new_cfg)`。
-- **测试验收**：4 个读线程高频读取 + 1 个写线程每 10ms 切换配置，TSan 零告警、零字段撕裂。
+- **测试验收**：4 个读线程高频读取 + 1 个写线程每 10ms 切换配置，验证 `version` 与关联价格字段一致，TSan 零告警、零字段撕裂；配置 KV 往返、CRC、缺失键和写入失败路径测试通过。
 
 ### [ ] F1.2 高精度滑动时间窗计数器 `SlidingWindowCounter`
 

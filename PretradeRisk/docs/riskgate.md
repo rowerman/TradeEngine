@@ -2,8 +2,8 @@
 
 ## 负责功能
 
-`riskgate` 是盘前风控网关的根 CMake 目标。当前 Phase 0 只提供可构建、
-可测试的工程骨架和公共依赖入口，尚未实现风控业务。
+`riskgate` 是盘前风控网关的根 CMake 目标。当前已完成 Phase 0 工程骨架
+以及 F1.1 配置模型、双缓冲和配置 KV 持久化。
 
 ## 调用关系
 
@@ -18,3 +18,5 @@
 - 新增业务模块时按 `common`、`rules`、`account`、`gateway` 分层，避免
   反向依赖。
 - 公共交易类型必须复用 `trading_common`，不得在 RiskGate 内重复定义。
+- 配置热路径通过 `DoubleBuffer::ReadGuard` 读取；KV 持久化只允许在低频
+  配置控制面执行。

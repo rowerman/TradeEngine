@@ -19,5 +19,49 @@ target_compile_options(
     -Werror
 )
 
+add_executable(
+  double_buffer_test
+  common/double_buffer_test.cc
+)
+
+target_link_libraries(
+  double_buffer_test
+  PRIVATE
+    riskgate::riskgate
+    GTest::gtest_main
+)
+
+target_compile_options(
+  double_buffer_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_executable(
+  config_kv_store_test
+  gateway/config_kv_store_test.cc
+)
+
+target_link_libraries(
+  config_kv_store_test
+  PRIVATE
+    riskgate::riskgate
+    GTest::gtest_main
+)
+
+target_compile_options(
+  config_kv_store_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
 include(GoogleTest)
+gtest_discover_tests(double_buffer_test)
+gtest_discover_tests(config_kv_store_test)
 gtest_discover_tests(smoke_test)
