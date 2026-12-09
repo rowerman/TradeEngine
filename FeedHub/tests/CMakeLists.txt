@@ -44,3 +44,18 @@ target_link_libraries(
 
 gtest_discover_tests(protocol_decoder_test)
 
+add_executable(
+  protocol_gap_detector_test
+  protocol/gap_detector_test.cc
+)
+
+target_link_libraries(
+  protocol_gap_detector_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(protocol_gap_detector_test)
+
