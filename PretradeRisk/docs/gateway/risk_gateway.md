@@ -4,7 +4,7 @@
 
 按 `account_id % M` 将 `RiskOrderRequest` 路由到固定数量的 `RiskShard`，
 管理分片线程生命周期，并向 OmsLedger 提供决策读取和 MatchCore 命令投递
-接口。
+接口，同时提供 OmsLedger 权威状态的启动灌入接口。
 
 ## 调用关系
 
@@ -17,11 +17,15 @@
 
 ## 接口边界
 
+- `LoadInitialState()` 仅允许在 `Start()` 前调用，整批校验成功后按
+  `account_id % M` 写入各分片；非法快照或重复账户不会留下部分恢复状态。
 - `Submit()` 多生产者并发调用，入口队列满时阻塞反压。
 - `PopDecisions()` 只能由一个 OmsLedger 回调消费者调用。
 - `PublishToMatchCore()` 只接收不含费率的原始 `OrderCommand`；费率由
   OmsLedger 固化，不能进入 MatchCore。
 - `Start()` 前完成账户和持仓初始化；停止前先停止所有请求生产者。
+- 新进程恢复时优先使用 `LoadInitialState()` 一次性恢复可用/冻结资金、
+  持仓和活跃订单；简单的空账户测试可继续使用 `RegisterAccount()`。
 - `Stop()` 会等待各分片排空已入队请求和对应决策。
 
 ## 修改注意事项

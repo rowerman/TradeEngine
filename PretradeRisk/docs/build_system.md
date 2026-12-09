@@ -42,10 +42,11 @@ ASan 与 TSan 开关互斥，只支持 GCC 或 Clang。
 - `stp_rule_test`：验证自成交拦截、撤单释放、价位维护和市价单判断。
 - `rate_limit_rule_test`：验证新单/撤单频率、撤单比边界和窗口恢复。
 - `balance_rule_test`：验证买单资金、市价单涨停价冻结、手续费、持仓和溢出。
-- `account_context_test`：验证买方价格改善、撤单解冻、卖方结算和异常回报。
+- `account_context_test`：验证买方价格改善、撤单解冻、卖方结算、异常回报
+  和冷启动快照一致性。
 - `risk_shard_test`：验证分片决策、拒绝、未知账户、输入校验和停止排空。
-- `risk_gateway_test`：验证账户路由、FIFO、MatchCore 命令投递和 10 万笔
-  并发请求。
+- `risk_gateway_test`：验证账户路由、FIFO、MatchCore 命令投递、冷启动
+  批量恢复、整批原子拒绝和 10 万笔并发请求。
 - `matchcore_event_adapter_test`：验证 Egress 单边/双边路由、同账户双角色、
   会话计数、阻塞反压和真实分片成交结算。
 - `trading_common_unit_tests`：验证费率条款与 `RiskOrderRequest` 公共契约。

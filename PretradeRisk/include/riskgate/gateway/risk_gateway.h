@@ -6,7 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <span>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -63,6 +66,41 @@ class RiskGateway : public MatchEventRouter {
     }
     return shards_[ShardIndexForAccount(account_id)]
         ->RegisterAccount(account_id, available_cash);
+  }
+
+  // 启动前批量恢复 OmsLedger 导出的账户、持仓和活跃冻结记录。
+  bool LoadInitialState(
+      std::span<const AccountInitialState> states) {
+    if (started_.load(std::memory_order_acquire)) {
+      return false;
+    }
+
+    std::unordered_set<trading::AccountId> account_ids;
+    account_ids.reserve(states.size());
+    for (const AccountInitialState& state : states) {
+      if (!account_ids.insert(state.account_id).second ||
+          FindAccount(state.account_id) != nullptr) {
+        return false;
+      }
+    }
+
+    std::vector<AccountContext> staged;
+    staged.reserve(states.size());
+    for (const AccountInitialState& state : states) {
+      std::optional<AccountContext> account =
+          AccountContext::FromInitialState(state);
+      if (!account.has_value()) {
+        return false;
+      }
+      staged.push_back(std::move(*account));
+    }
+
+    for (AccountContext& account : staged) {
+      const trading::AccountId account_id = account.account_id();
+      shards_[ShardIndexForAccount(account_id)]
+          ->LoadAccount(std::move(account));
+    }
+    return true;
   }
 
   // 账户持仓必须在启动分片线程前完成注册。

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 #include "riskgate/account/account_context.h"
 #include "riskgate/rules/balance_rule.h"
@@ -321,6 +322,126 @@ TEST(AccountContextTest, RejectsInvalidCancelWithoutMutation) {
   EXPECT_EQ(context.balance.AvailableCash(), 0);
   EXPECT_EQ(context.balance.FrozenCash(), 10'500'000);
   EXPECT_EQ(context.balance.FindFreezeRecord(1)->leaves_qty, 100);
+}
+
+TEST(AccountContextTest, RejectsMalformedInitialState) {
+  std::vector<riskgate::AccountInitialState> cases;
+  cases.push_back(riskgate::AccountInitialState{
+      .account_id = 9,
+      .available_cash = 0,
+      .frozen_cash = 0,
+      .positions =
+          {
+              riskgate::PositionInitialState{
+                  .symbol_id = 7,
+                  .available_qty = 1,
+                  .frozen_qty = 0,
+              },
+              riskgate::PositionInitialState{
+                  .symbol_id = 7,
+                  .available_qty = 2,
+                  .frozen_qty = 0,
+              },
+          },
+      .active_orders = {},
+  });
+  cases.push_back(riskgate::AccountInitialState{
+      .account_id = 9,
+      .available_cash = 0,
+      .frozen_cash = 0,
+      .positions = {},
+      .active_orders =
+          {
+              riskgate::OrderFreezeRecord{
+                  .order_id = 1,
+                  .symbol_id = 7,
+                  .side = trading::Side::kBuy,
+                  .orig_freeze_price = 10'000,
+                  .orig_qty = 10,
+                  .leaves_qty = 10,
+                  .fee_terms = {},
+                  .estimated_fee = 0,
+              },
+              riskgate::OrderFreezeRecord{
+                  .order_id = 1,
+                  .symbol_id = 8,
+                  .side = trading::Side::kBuy,
+                  .orig_freeze_price = 10'000,
+                  .orig_qty = 10,
+                  .leaves_qty = 10,
+                  .fee_terms = {},
+                  .estimated_fee = 0,
+              },
+          },
+  });
+  cases.push_back(riskgate::AccountInitialState{
+      .account_id = 9,
+      .available_cash = 0,
+      .frozen_cash = 0,
+      .positions = {},
+      .active_orders =
+          {
+              riskgate::OrderFreezeRecord{
+                  .order_id = 1,
+                  .symbol_id = 7,
+                  .side = trading::Side::kBuy,
+                  .orig_freeze_price = 10'000,
+                  .orig_qty = 10,
+                  .leaves_qty = 10,
+                  .fee_terms =
+                      trading::OrderFeeTerms{
+                          .maker_fee_rate_ppm = 1'000'001,
+                          .taker_fee_rate_ppm = 0,
+                      },
+                  .estimated_fee = 0,
+              },
+          },
+  });
+  cases.push_back(riskgate::AccountInitialState{
+      .account_id = 9,
+      .available_cash = 0,
+      .frozen_cash = 0,
+      .positions =
+          {
+              riskgate::PositionInitialState{
+                  .symbol_id = 7,
+                  .available_qty = 10,
+                  .frozen_qty = 10,
+              },
+          },
+      .active_orders = {},
+  });
+  cases.push_back(riskgate::AccountInitialState{
+      .account_id = 9,
+      .available_cash = 0,
+      .frozen_cash = 0,
+      .positions =
+          {
+              riskgate::PositionInitialState{
+                  .symbol_id = 7,
+                  .available_qty = 10,
+                  .frozen_qty = 10,
+              },
+          },
+      .active_orders =
+          {
+              riskgate::OrderFreezeRecord{
+                  .order_id = 1,
+                  .symbol_id = 7,
+                  .side = trading::Side::kSell,
+                  .orig_freeze_price = 0,
+                  .orig_qty = 10,
+                  .leaves_qty = 9,
+                  .fee_terms = {},
+                  .estimated_fee = 0,
+              },
+          },
+  });
+
+  for (const riskgate::AccountInitialState& state : cases) {
+    EXPECT_FALSE(
+        riskgate::AccountContext::FromInitialState(state).has_value());
+  }
 }
 
 }  // namespace

@@ -20,6 +20,8 @@
 - 规则链必须完整通过后才记录限流和 STP 状态；拒绝订单不得污染状态。
 - 未知账户必须 Fail-Closed，返回 `kSystemUnavailable`。
 - 账户和持仓初始化只能在分片线程启动前完成；状态检查只能在停止后执行。
+- `LoadAccount()` 仅接收 `RiskGateway` 已完成整批校验的账户上下文，不得在
+  运行期直接调用。
 - 决策队列满时阻塞反压，不能丢弃决策。
 - Egress 事件由 `MatchCoreEventAdapter` 拆分，本模块只消费已经按账户和
   maker/taker 角色路由的任务。

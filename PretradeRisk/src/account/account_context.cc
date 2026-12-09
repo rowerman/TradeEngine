@@ -1,6 +1,9 @@
 #include "riskgate/account/account_context.h"
 
 #include <limits>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 namespace riskgate {
 namespace {
@@ -57,7 +60,127 @@ bool CalculateFrozenBuyCash(trading::Price freeze_price,
   return true;
 }
 
+bool AddQty(trading::Qty value, trading::Qty* total) {
+  if (*total > std::numeric_limits<trading::Qty>::max() - value) {
+    return false;
+  }
+  *total += value;
+  return true;
+}
+
+bool AddCash(std::int64_t value, std::int64_t* total) {
+  if (*total > std::numeric_limits<std::int64_t>::max() - value) {
+    return false;
+  }
+  *total += value;
+  return true;
+}
+
 }  // namespace
+
+std::optional<AccountContext> AccountContext::FromInitialState(
+    const AccountInitialState& state) {
+  if (state.account_id == 0 || state.available_cash < 0 ||
+      state.frozen_cash < 0 ||
+      state.available_cash >
+          std::numeric_limits<std::int64_t>::max() -
+              state.frozen_cash) {
+    return std::nullopt;
+  }
+
+  std::unordered_map<trading::SymbolId, PositionBalance> positions;
+  positions.reserve(state.positions.size());
+  // 持仓先完整校验并暂存，失败时不触碰账户。
+  for (const PositionInitialState& position : state.positions) {
+    if (position.symbol_id == 0 || position.available_qty < 0 ||
+        position.frozen_qty < 0 ||
+        position.available_qty >
+            std::numeric_limits<trading::Qty>::max() -
+                position.frozen_qty ||
+        !positions
+             .emplace(position.symbol_id,
+                      PositionBalance{
+                          .available_qty = position.available_qty,
+                          .frozen_qty = position.frozen_qty,
+                      })
+             .second) {
+      return std::nullopt;
+    }
+  }
+
+  std::unordered_map<trading::SymbolId, trading::Qty>
+      sell_frozen_positions;
+  sell_frozen_positions.reserve(state.positions.size());
+  std::unordered_set<trading::OrderId> order_ids;
+  order_ids.reserve(state.active_orders.size());
+  std::unordered_map<trading::OrderId, OrderFreezeRecord> orders;
+  orders.reserve(state.active_orders.size());
+  std::int64_t total_frozen_cash = 0;
+  // 活跃订单必须能完整解释快照中的冻结资金和冻结持仓。
+  for (const OrderFreezeRecord& record : state.active_orders) {
+    if (record.order_id == 0 || record.symbol_id == 0 ||
+        record.orig_qty <= 0 || record.leaves_qty <= 0 ||
+        record.leaves_qty > record.orig_qty ||
+        !record.fee_terms.IsValid() ||
+        !order_ids.insert(record.order_id).second) {
+      return std::nullopt;
+    }
+
+    if (record.side == trading::Side::kBuy) {
+      std::int64_t estimated_fee = 0;
+      std::int64_t frozen_cash = 0;
+      if (record.orig_freeze_price <= 0 ||
+          !CalculateFrozenBuyCash(
+              record.orig_freeze_price, record.leaves_qty,
+              record.fee_terms.ConservativeFeeRatePpm(),
+              &estimated_fee, &frozen_cash) ||
+          estimated_fee != record.estimated_fee ||
+          !AddCash(frozen_cash, &total_frozen_cash)) {
+        return std::nullopt;
+      }
+    } else if (record.side == trading::Side::kSell) {
+      if (record.orig_freeze_price != 0 ||
+          record.estimated_fee != 0 ||
+          !AddQty(
+              record.leaves_qty,
+              &sell_frozen_positions[record.symbol_id])) {
+        return std::nullopt;
+      }
+    } else {
+      return std::nullopt;
+    }
+    orders.emplace(record.order_id, record);
+  }
+
+  // 冻结总额由订单逐笔重算，不接受无订单来源的冻结。
+  if (total_frozen_cash != state.frozen_cash) {
+    return std::nullopt;
+  }
+  for (const auto& [symbol_id, position] : positions) {
+    const auto sell_frozen = sell_frozen_positions.find(symbol_id);
+    const trading::Qty expected_frozen =
+        sell_frozen == sell_frozen_positions.end()
+            ? 0
+            : sell_frozen->second;
+    if (position.frozen_qty != expected_frozen) {
+      return std::nullopt;
+    }
+  }
+  for (const auto& [symbol_id, frozen_qty] : sell_frozen_positions) {
+    const auto position = positions.find(symbol_id);
+    if (frozen_qty > 0 &&
+        (position == positions.end() ||
+         position->second.frozen_qty != frozen_qty)) {
+      return std::nullopt;
+    }
+  }
+
+  AccountContext context(state.account_id, state.available_cash);
+  context.balance.frozen_cash_ = state.frozen_cash;
+  context.balance.positions_ = std::move(positions);
+  context.balance.active_orders_ = std::move(orders);
+  return context;
+}
 
 AccountEventStatus AccountContext::ApplyTrade(
     const trading::TradeEvent& event,

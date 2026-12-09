@@ -6,7 +6,7 @@
 Phase 1 原语、F2.1 规则流水线、F2.2 价格笼子、F2.3 自成交防范以及
 F2.4 速率限制与撤单比、F2.5 资金与持仓预冻结，以及 F3.1 账户成交结算与
 撤单解冻、F3.2 多分片 `RiskGateway` 与 MatchCore MPSC 入口对接，以及
-F3.3 MatchCore Egress 回报适配。
+F3.3 MatchCore Egress 回报适配、F4.1 冷启动账户与冻结状态灌入。
 
 ## 调用关系
 
@@ -29,3 +29,5 @@ F3.3 MatchCore Egress 回报适配。
   配置控制面执行。
 - `RiskGateway` 按 `account_id % M` 路由请求，同一账户只能由单个分片线程
   修改。
+- `LoadInitialState()` 必须在分片启动前完成；快照校验失败时不得发布部分
+  账户状态。

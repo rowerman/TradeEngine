@@ -73,6 +73,12 @@ class RiskShard {
         .second;
   }
 
+  // 仅由启动控制面写入已完成校验的账户状态。
+  void LoadAccount(AccountContext account) {
+    accounts_.insert_or_assign(account.account_id(),
+                               std::move(account));
+  }
+
   bool SetAvailablePosition(trading::AccountId account_id,
                             trading::SymbolId symbol_id,
                             trading::Qty available_qty) {

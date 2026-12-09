@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -212,6 +213,228 @@ TEST(RiskGatewayTest, HandlesCancelBranchWithoutSecondFreeze) {
   ASSERT_NE(account, nullptr);
   EXPECT_EQ(account->balance.FrozenCash(), 1'000'000);
   EXPECT_EQ(account->rate_limit.CancelCount(), 1U);
+}
+
+TEST(RiskGatewayTest, LoadsInitialStateAndSettlesReports) {
+  MemoryConfigClient client;
+  riskgate::ConfigKvStore config(client, MakeConfig());
+  MatchCoreInput matchcore_input;
+  auto gateway =
+      std::make_unique<Gateway>(config, matchcore_input);
+  const std::array<riskgate::AccountInitialState, 1> states{
+      riskgate::AccountInitialState{
+          .account_id = 9,
+          .available_cash = 100'000,
+          .frozen_cash = 1'000'010,
+          .positions =
+              {
+                  riskgate::PositionInitialState{
+                      .symbol_id = 7,
+                      .available_qty = 60,
+                      .frozen_qty = 40,
+                  },
+              },
+          .active_orders =
+              {
+                  riskgate::OrderFreezeRecord{
+                      .order_id = 1,
+                      .symbol_id = 7,
+                      .side = trading::Side::kBuy,
+                      .orig_freeze_price = 10'000,
+                      .orig_qty = 100,
+                      .leaves_qty = 100,
+                      .fee_terms =
+                          trading::OrderFeeTerms{
+                              .maker_fee_rate_ppm = 1,
+                              .taker_fee_rate_ppm = 10,
+                          },
+                      .estimated_fee = 10,
+                  },
+                  riskgate::OrderFreezeRecord{
+                      .order_id = 2,
+                      .symbol_id = 7,
+                      .side = trading::Side::kSell,
+                      .orig_freeze_price = 0,
+                      .orig_qty = 50,
+                      .leaves_qty = 40,
+                      .fee_terms =
+                          trading::OrderFeeTerms{
+                              .maker_fee_rate_ppm = 1,
+                              .taker_fee_rate_ppm = 10,
+                          },
+                      .estimated_fee = 0,
+                  },
+              },
+      },
+  };
+
+  ASSERT_TRUE(gateway->LoadInitialState(states));
+  ASSERT_TRUE(gateway->Start());
+  const trading::TradeEvent trade{
+      .trade_id = 100,
+      .symbol_id = 7,
+      .aggressor_side = trading::Side::kBuy,
+      .exec_price = 9'000,
+      .exec_qty = 60,
+      .maker_order_id = 3,
+      .maker_account_id = 10,
+      .maker_leaves_qty = 100,
+      .taker_order_id = 1,
+      .taker_account_id = 9,
+      .taker_leaves_qty = 40,
+      .timestamp_ns = 100,
+  };
+  ASSERT_TRUE(gateway->EnqueueTrade(trade, trading::Side::kBuy));
+  ASSERT_TRUE(gateway->EnqueueOrderEvent(
+      trading::OrderCanceledEvent{
+          .req_id = 200,
+          .order_id = 2,
+          .account_id = 9,
+          .symbol_id = 7,
+          .side = trading::Side::kSell,
+          .canceled_qty = 40,
+          .timestamp_ns = 200,
+      }));
+  ASSERT_TRUE(gateway->EnqueueOrderEvent(
+      trading::OrderCanceledEvent{
+          .req_id = 300,
+          .order_id = 1,
+          .account_id = 9,
+          .symbol_id = 7,
+          .side = trading::Side::kBuy,
+          .canceled_qty = 40,
+          .timestamp_ns = 300,
+      }));
+  gateway->Stop();
+
+  const riskgate::AccountContext* account =
+      gateway->FindAccount(9);
+  ASSERT_NE(account, nullptr);
+  EXPECT_EQ(account->balance.AvailableCash(), 560'004);
+  EXPECT_EQ(account->balance.FrozenCash(), 0);
+  EXPECT_EQ(account->balance.AvailablePosition(7), 160);
+  EXPECT_EQ(account->balance.FrozenPosition(7), 0);
+  EXPECT_EQ(account->balance.ActiveOrderCount(), 0U);
+}
+
+TEST(RiskGatewayTest, RestoresMultipleAccountsByShard) {
+  MemoryConfigClient client;
+  riskgate::ConfigKvStore config(client, MakeConfig());
+  MatchCoreInput matchcore_input;
+  auto gateway =
+      std::make_unique<Gateway>(config, matchcore_input);
+  const std::array<riskgate::AccountInitialState, 2> states{
+      riskgate::AccountInitialState{
+          .account_id = 1,
+          .available_cash = 1'000,
+          .frozen_cash = 0,
+          .positions =
+              {
+                  riskgate::PositionInitialState{
+                      .symbol_id = 7,
+                      .available_qty = 11,
+                      .frozen_qty = 0,
+                  },
+              },
+          .active_orders = {},
+      },
+      riskgate::AccountInitialState{
+          .account_id = 2,
+          .available_cash = 2'000,
+          .frozen_cash = 0,
+          .positions =
+              {
+                  riskgate::PositionInitialState{
+                      .symbol_id = 7,
+                      .available_qty = 22,
+                      .frozen_qty = 0,
+                  },
+              },
+          .active_orders = {},
+      },
+  };
+  ASSERT_TRUE(gateway->LoadInitialState(states));
+
+  const riskgate::AccountContext* first =
+      gateway->FindAccount(1);
+  const riskgate::AccountContext* second =
+      gateway->FindAccount(2);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(first->balance.AvailableCash(), 1'000);
+  EXPECT_EQ(first->balance.AvailablePosition(7), 11);
+  EXPECT_EQ(second->balance.AvailableCash(), 2'000);
+  EXPECT_EQ(second->balance.AvailablePosition(7), 22);
+}
+
+TEST(RiskGatewayTest, RejectsInconsistentInitialStateAtomically) {
+  MemoryConfigClient client;
+  riskgate::ConfigKvStore config(client, MakeConfig());
+  MatchCoreInput matchcore_input;
+  auto gateway =
+      std::make_unique<Gateway>(config, matchcore_input);
+  const std::array<riskgate::AccountInitialState, 2> states{
+      riskgate::AccountInitialState{
+          .account_id = 9,
+          .available_cash = 10'000,
+          .frozen_cash = 0,
+          .positions = {},
+          .active_orders = {},
+      },
+      riskgate::AccountInitialState{
+          .account_id = 10,
+          .available_cash = 0,
+          .frozen_cash = 0,
+          .positions = {},
+          .active_orders =
+              {
+                  riskgate::OrderFreezeRecord{
+                      .order_id = 1,
+                      .symbol_id = 7,
+                      .side = trading::Side::kBuy,
+                      .orig_freeze_price = 10'000,
+                      .orig_qty = 10,
+                      .leaves_qty = 10,
+                      .fee_terms = {},
+                      .estimated_fee = 0,
+                  },
+              },
+      },
+  };
+
+  EXPECT_FALSE(gateway->LoadInitialState(states));
+  EXPECT_EQ(gateway->FindAccount(9), nullptr);
+  EXPECT_EQ(gateway->FindAccount(10), nullptr);
+}
+
+TEST(RiskGatewayTest, RejectsDuplicateOrLateInitialState) {
+  MemoryConfigClient client;
+  riskgate::ConfigKvStore config(client, MakeConfig());
+  MatchCoreInput matchcore_input;
+  auto gateway =
+      std::make_unique<Gateway>(config, matchcore_input);
+  const riskgate::AccountInitialState state{
+      .account_id = 9,
+      .available_cash = 10'000,
+      .frozen_cash = 0,
+      .positions = {},
+      .active_orders = {},
+  };
+  const std::array<riskgate::AccountInitialState, 2> duplicates{
+      state, state};
+  EXPECT_FALSE(gateway->LoadInitialState(duplicates));
+
+  ASSERT_TRUE(gateway->RegisterAccount(9, 20'000));
+  const std::array<riskgate::AccountInitialState, 1> existing{state};
+  EXPECT_FALSE(gateway->LoadInitialState(existing));
+  ASSERT_TRUE(gateway->Start());
+  EXPECT_FALSE(gateway->LoadInitialState(existing));
+  gateway->Stop();
+
+  const riskgate::AccountContext* account =
+      gateway->FindAccount(9);
+  ASSERT_NE(account, nullptr);
+  EXPECT_EQ(account->balance.AvailableCash(), 20'000);
 }
 
 TEST(RiskGatewayTest, HandlesOneHundredThousandConcurrentOrders) {

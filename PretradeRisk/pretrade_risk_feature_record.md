@@ -95,11 +95,12 @@
 
 ## Phase 4：冷启动头寸同步接口与性能基准
 
-### [ ] F4.1 启动状态灌入接口（`LoadInitialState`）
+### [x] F4.1 启动状态灌入接口（`LoadInitialState`）
 
 - **目标**：提供由联动层调用的初始化接口，从 `OmsLedger` 权威账本批量加载初始资金、持仓及未决挂单的 `OrderFreezeRecord`，确保重启后与持久化账本 100% 一致。
-- **文件位置**：`src/gateway/risk_gateway.cc`
-- **测试验收**：注入含活跃挂单的初始快照后，补发成交/撤单回报，验证解冻与资金计算零误差。
+- **文件位置**：`include/riskgate/account/account_context.h`、`src/account/account_context.cc`、`include/riskgate/account/risk_shard.h`、`include/riskgate/gateway/risk_gateway.h`、`tests/account/account_context_test.cc`、`tests/gateway/risk_gateway_test.cc`
+- **核心约束**：整批账户、持仓和活跃订单先校验后发布；买单冻结额与卖单冻结持仓必须和账户快照一致，启动后不得再次灌入。
+- **测试验收**：注入含买卖活跃挂单的初始快照后，补发成交/撤单回报，验证解冻与资金计算零误差；非法批次不留下部分账户状态。
 
 ### [ ] F4.2 编译期静态组合 vs 虚函数多态延迟基准测试
 
