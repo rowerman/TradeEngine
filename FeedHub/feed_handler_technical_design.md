@@ -76,7 +76,8 @@
                 +---------------------------------+
                 | [Side-Channel] RecoveryManager  |
                 | 只读查询 KV-store 中的 MatchCore |
-                | mc/snap/{sym}/latest & mc/wal/  |
+                | mc/snap/{sym}/meta + 活跃订单  |
+                | & mc/wal/{sym}/{seq}            |
                 +---------------------------------+
 ```
 
@@ -88,11 +89,11 @@
 
 ### 2.3 零侵入 `MatchCore` 的多消费者异常恢复机制
 
-为在不修改 `MatchCore` 架构且不干扰其热路径的前提下解决网络丢包（`kGapDetected`）与内部慢消费覆写（`kOverrun`），`FeedHub` 直接复用 `MatchCore` 已持久化在 `KV-store` 中的两份权威冷路径数据（`mc/snap/{symbol_id}/latest` 全量挂单快照与 `mc/wal/{symbol_id}/{seq:020d}` 定序指令流），按各消费者状态特性实施差异化追平：
+为在不修改 `MatchCore` 架构且不干扰其热路径的前提下解决网络丢包（`kGapDetected`）与内部慢消费覆写（`kOverrun`），`FeedHub` 直接复用 `MatchCore` 已持久化在 `KV-store` 中的权威冷路径数据。最新快照由 `mc/snap/{symbol_id}/meta` 指向当前世代，活跃挂单保存在 `mc/snap/{symbol_id}/{snap_id:012d}/ord/{seq_num:020d}`，后续增量为 `mc/wal/{symbol_id}/{seq_num:020d}` 定序指令流；`FeedHub` 按各消费者状态特性实施差异化追平：
 
 1. **Consumer A（`L2OrderBook`）—— 暂存增量 + 快照重叠合并（防追赶死循环）**：
    - **状态切换与增量暂存**：收到 `kOverrun` 或 `kGapDetected` 时，将盘口标记为 `kRecovering`（暂停对外输出错误 BBO 及落盘失真切片），**前台消费线程不停顿**，继续全速从广播队列读取新到达的增量消息并缓存至本地 `pending_deltas_` 队列（从 `resume_seq` 起记），避免二次覆写。
-   - **后台拉取与重放对齐**：`RecoveryManager` 异步从 `KV-store` 读取 `mc/snap/{symbol_id}/latest`（附带快照截止序列号 `snap_seq`）。若 `snap_seq < resume_seq`，则补充扫描 `mc/wal` 追至 `resume_seq`；随后用快照重建基准盘口，丢弃 `pending_deltas_` 中 `seq_num <= snap_seq` 的已包含增量，按序重放 `seq_num > snap_seq` 的所有暂存增量，完成后切回 `kNormal`。
+   - **后台拉取与重放对齐**：`RecoveryManager` 异步读取 `mc/snap/{symbol_id}/meta` 和其当前世代活跃挂单（附带快照截止序列号 `snap_seq`）。若 `snap_seq < resume_seq`，则补充扫描 `mc/wal` 追至 `resume_seq`；随后用快照重建基准盘口，丢弃 `pending_deltas_` 中 `seq_num <= snap_seq` 的已包含增量，按序重放 `seq_num > snap_seq` 的所有暂存增量，完成后切回 `kNormal`。
 2. **Consumer B（`BarAggregator`）—— 脏桶标记与 WAL 成交区间回溯**：
    - 收到 `kOverrun` / `kGapDetected` 时，立即给当前未闭合的时间桶打上 `is_incomplete = true` 标记（防止策略误用残缺 K 线）。
    - 向 `RecoveryManager` 提交缺失序列号区间 `[lost_seq_start, lost_seq_end]`，后台扫描 `mc/wal/{symbol_id}/` 提取遗漏成交补算回对应时间桶的 `High / Low / Volume / Turnover`（若跨周期边界则自动开启完整新桶实现自愈）。
@@ -181,6 +182,9 @@ inline std::optional<RawTickWire> DecodeTick(std::span<const std::byte> frame) {
 | K 线数据（OHLCV） | `md/bar/{symbol_id}/{period}/{ts_sec:012d}` | `open, high, low, close, volume, turnover, is_incomplete` | 按时间范围 `Scan` 拉取指定标的 K 线序列 |
 | 逐笔成交归档 | `md/tick/{symbol_id}/{ts_ns:019d}_{seq}` | `price, qty, side` | 高频逐笔回放与微结构分析 |
 | 序列号断点 | `md/ckpt/{feed_id}` | `last_seq_num, last_ts_ns` | 重启后校验是否漏收行情及驱动异步补录 |
+| MatchCore 快照元信息 | `mc/snap/{symbol_id}/meta` | `latest_snap_id, last_seq_num, last_feed_seq_num, best_bid, best_ask` | 定位恢复使用的当前世代 |
+| MatchCore 活跃挂单 | `mc/snap/{symbol_id}/{snap_id:012d}/ord/{seq_num:020d}` | 定序号、订单号、账户、价格、剩余数量和方向 | 重建基准盘口 |
+| MatchCore 定序 WAL | `mc/wal/{symbol_id}/{seq_num:020d}` | 完整 `trading::OrderCommand` | 按序列号区间补读指令 |
 
 ### 4.2 DuckDB A 股日线数据联动方案
 

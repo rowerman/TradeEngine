@@ -281,6 +281,7 @@ add_library(
     src/aggregator/bar_aggregator.cc
     src/book/l2_order_book.cc
     src/integration/matchcore_feed_sink.cc
+    src/recovery/recovery_manager.cc
     src/storage/daily_bar_importer.cc
     src/storage/kv_market_store.cc
 )

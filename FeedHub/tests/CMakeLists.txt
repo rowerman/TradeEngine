@@ -105,6 +105,21 @@ target_link_libraries(
 gtest_discover_tests(aggregator_bar_aggregator_test)
 
 add_executable(
+  recovery_recovery_manager_test
+  recovery/recovery_manager_test.cc
+)
+
+target_link_libraries(
+  recovery_recovery_manager_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(recovery_recovery_manager_test)
+
+add_executable(
   storage_kv_market_store_test
   storage/kv_market_store_test.cc
 )

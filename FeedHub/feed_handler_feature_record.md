@@ -118,15 +118,15 @@
 
 ## Phase 4：旁路异常恢复与多消费者状态追平
 
-### \[ \] F4.1 旁路恢复协调器（`RecoveryManager`）与 `KV-store` 快照/WAL 读取
+### \[x\] F4.1 旁路恢复协调器（`RecoveryManager`）与 `KV-store` 快照/WAL 读取
 
-* **目标**：在不修改 `MatchCore` 的前提下，封装只读查询 `KV-store` 中 `mc/snap/{symbol_id}/latest` 单 Key 快照与 `mc/wal/{symbol_id}/{seq:020d}` 定序日志的异步补偿客户端。
+* **目标**：在不修改 `MatchCore` 的前提下，封装只读查询 `KV-store` 中 `mc/snap/{symbol_id}/meta`、当前世代活跃挂单键与 `mc/wal/{symbol_id}/{seq:020d}` 定序日志的异步补偿客户端。
 
 * **文件位置**：`include/feedhub/recovery/recovery_manager.h`、`src/recovery/recovery_manager.cc`
 
-* **必写函数**：`RequestBookRecovery(symbol_id, resume_seq)`、`RequestWalRange(symbol_id, start_seq, end_seq)`。
+* **必写函数**：`RequestBookRecovery(symbol_id, resume_seq)`、`RequestWalRange(symbol_id, start_seq, end_seq)`；均返回 `std::future` 对应的恢复结果。
 
-* **测试验收**：对接模拟/真实 `KV-store` 中的 `MatchCore` 快照与 WAL 数据，验证能精确解析出指定序列号区间的活跃挂单与历史指令。
+* **测试验收**：对接模拟/真实 `KV-store` 中的 `MatchCore` 快照与 WAL 数据，验证能精确解析出最新世代活跃挂单、`resume_seq` 之前的盘口 WAL 和指定闭区间内的历史指令；覆盖稀疏全局序列号、快照缺失、无效请求和损坏载荷。
 
 ### \[ \] F4.2 三大消费者差异化状态追平闭环
 

@@ -8,7 +8,8 @@
 当前包含工程名称/版本常量、MatchCore Egress 行情入口适配器、定长行情批解码、
 序列号缺口检测、无锁广播环形队列、L2 盘口镜像和多周期 OHLCV 聚合器。
 行情归档通过 `KvMarketStore` 写入 L2、K 线和逐笔成交时序键空间；核心库
-包含不依赖 DuckDB 的 `DailyBarImporter`。
+包含不依赖 DuckDB 的 `DailyBarImporter`，并提供异步 `RecoveryManager`
+只读加载 MatchCore 快照和 WAL。
 
 ## 调用关系
 
@@ -18,6 +19,7 @@
 - 行情存储通过 `MarketKvClient` 端口访问 KV，默认构建不链接外部网络客户端。
 - 启用 `FEEDHUB_WITH_KV_STORE` 后增加真实 RaftKV 行情客户端目标。
 - 启用 `FEEDHUB_WITH_DUCKDB` 后增加隔离的 DuckDB 日线源目标。
+- `RecoveryManager` 通过 `MarketKvClient` 读取 MatchCore 快照和 WAL。
 - 当前不调用 RaftProxy。
 
 ## 修改注意

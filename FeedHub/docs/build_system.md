@@ -56,6 +56,8 @@ ctest --preset debug
 断点单调性和损坏载荷失败语义。
 `storage_daily_bar_importer_test` 验证公共日线契约、UTC 日桶、四位定点、
 排序、重复日期和批量写入失败语义。
+`recovery_recovery_manager_test` 验证 MatchCore 快照/WAL 兼容解析、闭区间、
+稀疏序列号、异步排队和失败事务性。
 启用 `FEEDHUB_WITH_KV_STORE` 时，`integration_raftkv_market_store_test` 会
 启动真实单节点 RaftKV，经 TCP 验证写入、分页 Scan 和服务重启持久化。
 启用 `FEEDHUB_WITH_DUCKDB` 时，`integration_ashare_verify_test` 从本地
