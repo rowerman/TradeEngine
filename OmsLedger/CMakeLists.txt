@@ -131,22 +131,34 @@ if(NOT TARGET raftproxy_txn)
   )
 endif()
 
-add_library(omsledger INTERFACE)
+add_library(
+  omsledger
+  STATIC
+    src/state/state_machine.cc
+)
 add_library(omsledger::omsledger ALIAS omsledger)
 
-target_compile_features(omsledger INTERFACE cxx_std_20)
+target_compile_features(omsledger PUBLIC cxx_std_20)
 target_include_directories(
   omsledger
-  INTERFACE
+  PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
 target_link_libraries(
   omsledger
-  INTERFACE
+  PUBLIC
     trading_common::trading_common
     raftproxy_txn
     omsledger_build_options
+)
+target_compile_options(
+  omsledger
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
 )
 
 include(CTest)

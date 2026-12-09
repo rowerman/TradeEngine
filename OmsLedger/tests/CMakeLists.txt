@@ -44,3 +44,26 @@ target_compile_options(
 )
 
 gtest_discover_tests(order_state_test)
+
+add_executable(
+  state_machine_test
+  state/state_machine_test.cc
+)
+
+target_link_libraries(
+  state_machine_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  state_machine_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(state_machine_test)

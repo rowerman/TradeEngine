@@ -24,7 +24,7 @@
 - **文件位置**：`include/omsledger/state/order_state.h`
 - **测试验收**：验证各状态编译期穷举、大小与 `IsTerminal()` 判定正确。
 
-### [ ] F1.2 状态机跃迁规则与乱序回报吸收（`OrderStateMachine`）
+### [x] F1.2 状态机跃迁规则与乱序回报吸收（`OrderStateMachine`）
 
 - **目标**：消费 `trading::MatchEvent`（双边 `TradeEvent` 与单边 `OrderAck/Canceled/Rejected`），安全吸收重复与乱序到达的回报。
 - **文件位置**：`include/omsledger/state/state_machine.h`、`src/state/state_machine.cc`

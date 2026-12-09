@@ -15,8 +15,8 @@
 
 ## 调用关系
 
-- 被哪些模块调用：当前无调用方；后续由 `OrderStateMachine`、订单流水线
-  和清结算模块使用。
+- 被哪些模块调用：`OrderStateMachine` 维护状态跃迁；订单流水线和清结算
+  模块后续也会使用该状态模型。
 - 调用了哪些模块：仅使用 `trading_common` 的 `Qty`、`Price`、
   `OrderFeeTerms` 和 `RejectReason`。
 

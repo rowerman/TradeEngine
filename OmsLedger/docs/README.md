@@ -7,6 +7,7 @@ Phase 0 已建立可链接 `trading_common` 与 `RaftProxy` 客户端的工程�
 ## 模块索引
 
 - [订单状态](state/order_state.md)
+- [订单状态机](state/state_machine.md)
 - [构建系统](build_system.md)
 
 ## 依赖关系
