@@ -218,6 +218,22 @@ class RiskPipeline {
   或 tick 不对齐返回 `kInvalidOrder`。
 - 撤单命令不进入价格笼子分支，直接返回通过结果。
 
+### 3.6 自成交防范规则
+
+- `SelfTradePreventionState` 由账户上下文持有，按 `symbol_id` 维护活跃订单
+  索引、买方价格降序价位表和卖方价格升序价位表。
+- 订单只有通过全部风控并由 OMS 确认后才调用 `AddOrder()`，避免后续资金
+  规则拒绝时污染 STP 状态。
+- 成交回报调用 `UpdateLeaves()` 更新剩余量；剩余量归零时移除订单。撤单
+  完成后调用 `RemoveOrder()`。
+- `SelfTradePreventionRule` 从 Context 的 `self_trade_prevention` 成员读取
+  账户级状态：
+  - 限价类买单 `price >= lowest_sell` 时返回 `kSelfTrade`；
+  - 限价类卖单 `price <= highest_buy` 时返回 `kSelfTrade`；
+  - 市价买单存在任一活跃卖单、市价卖单存在任一活跃买单时拒绝。
+- 撤单命令不进入自成交判断。状态对象不内置锁，由同一 `RiskShard` 内的
+  账户串行路径访问。
+
 ---
 
 ## 4. 工程目录结构与分阶段开发路线图

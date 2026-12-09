@@ -10,6 +10,7 @@
 - [ConfigKvStore 配置持久化](gateway/config_kv_store.md)
 - [RiskRule 与 RiskPipeline](rules/pipeline.md)
 - [PriceLimitRule 价格笼子](rules/price_limit_rule.md)
+- [SelfTradePreventionRule 自成交防范](rules/stp_rule.md)
 
 ## 设计依据
 

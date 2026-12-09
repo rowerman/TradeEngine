@@ -37,3 +37,4 @@ ASan 与 TSan 开关互斥，只支持 GCC 或 Clang。
 - `sliding_window_test`：验证毫秒边界、环形桶复用、时间跳跃和清零。
 - `pipeline_test`：验证规则顺序、短路、空流水线和 Concept 约束。
 - `price_limit_rule_test`：验证涨跌停边界、tick 对齐、市价单保守价和缺失标的。
+- `stp_rule_test`：验证自成交拦截、撤单释放、价位维护和市价单判断。
