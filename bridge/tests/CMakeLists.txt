@@ -57,3 +57,33 @@ set_tests_properties(
       "TRADEBRIDGE_F1_2_RESULT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../results/20261210-2.json;TRADEBRIDGE_RESULT_SUFFIX=normal"
     TIMEOUT 180
 )
+
+add_executable(
+  ashare_replay_driver_test
+  replay/ashare_replay_driver_test.cc
+)
+
+target_link_libraries(
+  ashare_replay_driver_test
+  PRIVATE
+    tradebridge::replay
+    GTest::gtest_main
+)
+
+target_compile_options(
+  ashare_replay_driver_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_test(NAME ashare_replay_driver_test COMMAND ashare_replay_driver_test)
+set_tests_properties(
+  ashare_replay_driver_test
+  PROPERTIES
+    ENVIRONMENT
+      "TRADEBRIDGE_F2_1_RESULT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../results/20261210-3.json"
+    TIMEOUT 180
+)

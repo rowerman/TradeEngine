@@ -1,0 +1,23 @@
+{
+  "feature": "F2.1",
+  "source": "memory_daily_bar_source",
+  "bars_loaded": 1,
+  "orders_generated": 11,
+  "orders_accepted": 8,
+  "orders_rejected": 3,
+  "unexpected_results": 0,
+  "orders": [
+    {"scenario":"limit_sell","order_id":1,"status":"accepted","reject_reason":"none","as_expected":true},
+    {"scenario":"market_buy","order_id":2,"status":"accepted","reject_reason":"none","as_expected":true},
+    {"scenario":"limit_buy","order_id":3,"status":"accepted","reject_reason":"none","as_expected":true},
+    {"scenario":"cancel_limit_buy","order_id":3,"status":"accepted","reject_reason":"none","as_expected":true},
+    {"scenario":"ioc_sell","order_id":4,"status":"accepted","reject_reason":"none","as_expected":true},
+    {"scenario":"fok_liquidity_sell","order_id":5,"status":"accepted","reject_reason":"none","as_expected":true},
+    {"scenario":"fok_buy","order_id":6,"status":"accepted","reject_reason":"none","as_expected":true},
+    {"scenario":"self_trade_sell","order_id":7,"status":"accepted","reject_reason":"none","as_expected":true},
+    {"scenario":"self_trade_buy","order_id":8,"status":"risk_rejected","reject_reason":"self_trade","as_expected":true},
+    {"scenario":"above_upper_limit_buy","order_id":9,"status":"risk_rejected","reject_reason":"price_outside_limit","as_expected":true},
+    {"scenario":"insufficient_funds_buy","order_id":10,"status":"risk_rejected","reject_reason":"insufficient_funds","as_expected":true}
+  ],
+  "result": "PASS"
+}

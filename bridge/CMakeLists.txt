@@ -38,7 +38,7 @@ add_subdirectory(
   "${CMAKE_BINARY_DIR}/_deps/riskgate"
 )
 
-set(FEEDHUB_WITH_DUCKDB OFF CACHE BOOL "" FORCE)
+set(FEEDHUB_WITH_DUCKDB ON CACHE BOOL "" FORCE)
 set(FEEDHUB_WITH_KV_STORE OFF CACHE BOOL "" FORCE)
 set(FEEDHUB_WITH_RAFT_PROXY OFF CACHE BOOL "" FORCE)
 add_subdirectory(
@@ -82,6 +82,36 @@ target_link_libraries(
 )
 target_compile_options(
   tradebridge_runtime
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_library(
+  tradebridge_replay
+  STATIC
+    src/replay/ashare_replay_driver.cc
+)
+add_library(tradebridge::replay ALIAS tradebridge_replay)
+
+target_compile_features(tradebridge_replay PUBLIC cxx_std_20)
+target_include_directories(
+  tradebridge_replay
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(
+  tradebridge_replay
+  PUBLIC
+    tradebridge::runtime
+  PRIVATE
+    feedhub::duckdb_daily_bar_source
+)
+target_compile_options(
+  tradebridge_replay
   PRIVATE
     -Wall
     -Wextra

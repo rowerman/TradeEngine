@@ -529,6 +529,11 @@ bool TradingRuntime::SetAvailablePosition(
 
 bool TradingRuntime::Start() { return impl_->Start(); }
 
+bool TradingRuntime::UpdateRiskConfig(
+    const riskgate::RiskConfig& config) {
+  return impl_->config_store.Update(config);
+}
+
 void TradingRuntime::Shutdown() { impl_->Shutdown(); }
 
 bool TradingRuntime::IsRunning() const noexcept {

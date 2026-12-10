@@ -27,6 +27,7 @@
 
 - `RegisterAccount()`、`SetAvailablePosition()`：启动前初始化 RiskGate 内存状态。
 - `Start()`：一次性启动全部线程；失败或重复启动返回 `false`。
+- `UpdateRiskConfig()`：原子更新 RiskGate 内存配置并写入配置 KV。
 - `Submit()`：提交新单或撤单，返回 `std::future<OrderPipelineResult>`。
 - `Shutdown()`：停止接单、排空链路并回收线程；重复调用安全。
 - `Stats()`：读取各环节累计事件数和行情连续性指标。

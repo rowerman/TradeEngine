@@ -46,11 +46,17 @@
 
 ## Phase 2：A 股日线仿真驱动与跨模块不变量审计
 
-### [ ] F2.1 A 股日线合成订单流驱动器（`AShareReplayDriver`）
+### [x] F2.1 A 股日线合成订单流驱动器（`AShareReplayDriver`）
 
-- **目标**：读取本地 A 股日线 CSV，根据昨收价自动生成 `RiskConfig` 涨跌停规则注入 `RiskGate`，并围绕当日 `Open/High/Low/Close/Volume` 生成含限价、市价、IOC、FOK、撤单及少量故意构造的异常订单（自成交、超涨停、余额不足）。
+- **目标**：读取本地 A 股日线数据（DuckDB），根据昨收价自动生成 `RiskConfig` 涨跌停规则注入 `RiskGate`，并围绕当日 `Open/High/Low/Close/Volume` 生成含限价、市价、IOC、FOK、撤单及少量故意构造的异常订单（自成交、超涨停、余额不足）。
 - **文件位置**：`include/tradebridge/replay/ashare_replay_driver.h`、`src/replay/ashare_replay_driver.cc`
 - **测试验收**：验证合法订单顺利成交、异常订单被 `RiskGate` 精准拦截并返回对应 `RejectReason`。
+- **实现状态**：已通过 `trading::IDailyBarSource` 接入 FeedHub
+  `DuckDbDailyBarSource`，从 `quant.duckdb` 读取最新日线及前一交易日收盘价，
+  自动生成 10%/20% 涨跌停配置并注入 RiskGate。每个标的生成 11 笔混合场景，
+  端到端验证 8 笔正常接收，自成交/超涨停/余额不足分别返回
+  `kSelfTrade`/`kPriceOutsideLimit`/`kInsufficientFunds`；真实 DuckDB 读取、
+  普通和 sanitizer 结果落盘到 `results/20261210-3-*`。
 
 ### [ ] F2.2 全系统四大不变量审计器（`SystemInvariantAuditor`）
 

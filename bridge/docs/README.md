@@ -4,6 +4,8 @@
   回报闭环。
 - [FeedBridge](runtime/feed_bridge.md)：把 Egress 行情帧送入 FeedHub，支持
   进程内、本地回环 TCP 和 UDP 回放。
+- [AShareReplayDriver](replay/ashare_replay_driver.md)：从 DuckDB A 股日线生成
+  涨跌停风控配置和混合订单流。
 
 联调执行结果保存在 `results/`，每次结果包含机器可读指标和逐笔指令结果，
 便于后续回归对照。

@@ -20,7 +20,7 @@
 
 * **四阶段启动恢复屏障（`RecoveryOrchestrator`）**：强制执行“Raft 集群健康检查 → OMS 权威账本恢复并灌入 RiskGate → MatchCore 快照重放并同步初始 L2 至 FeedHub → 打开接单闸门”。
 
-* **A 股日线合成订单流驱动器（`AShareReplayDriver`）**：读取本地 A 股日线 CSV，按昨收价自动注入 `RiskGate` 涨跌停配置，按日内 `Open/High/Low/Close/Volume` 生成含限价/市价/IOC/FOK/撤单的逼真委托流。
+* **A 股日线合成订单流驱动器（`AShareReplayDriver`）**：通过公共日线端口读取本地 DuckDB `md.daily_bar`，按昨收价自动注入 `RiskGate` 涨跌停配置，按日内 `Open/High/Low/Close/Volume` 生成含限价/市价/IOC/FOK/撤单的逼真委托流。
 
 * **跨模块混沌与不变量审计器（`SystemInvariantAuditor`）**：联动 `RaftProxy` 与 `KV-store` 真实集群，在高压交易期间注入 Leader `kill -9` 与交易进程重启，结束后执行全系统三方交叉对账。
 
@@ -197,7 +197,7 @@ FeedHub 广播总线，不增加网络编码和中间队列。联调或网络验
 
 ### 4.2 混沌故障与全链路测试场景
 
-1. **场景 A（A 股日线全天仿真压测）**：加载真实 A 股日线 CSV，为每个标的注入涨跌停价格笼子，跑通 10 万笔混合订单（Limit / Market / IOC / FOK / Cancel + 故意构造的自成交与超额买单），验证 INV-1 \~ INV-4 全部通过。
+1. **场景 A（A 股日线全天仿真压测）**：从本地 DuckDB `md.daily_bar` 加载真实 A 股日线，为每个标的注入涨跌停价格笼子，跑通 10 万笔混合订单（Limit / Market / IOC / FOK / Cancel + 故意构造的自成交与超额买单），验证 INV-1 \~ INV-4 全部通过。
 
 2. **场景 B（`KV-store` Leader 强杀）**：在 10 万笔交易进行到 50% 时对当前 `KV-store` Leader 执行 `kill -9`，验证 `RaftProxy` 事务自动重试成功、撮合热路径无卡顿、最终 INV-1 \~ INV-4 100% 成立。
 

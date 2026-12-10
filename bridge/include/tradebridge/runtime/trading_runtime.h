@@ -69,6 +69,9 @@ class TradingRuntime {
   // 运行时只允许启动一次；启动成功后开始接收订单。
   bool Start();
 
+  // 原子更新 RiskGate 内存配置及配置 KV。
+  bool UpdateRiskConfig(const riskgate::RiskConfig& config);
+
   // 停止接单并等待已提交协程及所有内部队列排空。
   void Shutdown();
 
