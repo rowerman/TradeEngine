@@ -18,6 +18,7 @@
 
 - 在启动前注册账户资金与持仓；
 - 启动 OMS 回报、风控决策、定序、撮合、Egress 和 FeedHub 消费线程；
+- 通过可配置的 `FeedBridge` 选择进程内、本地回环 TCP 或 UDP 行情传输；
 - 通过 `std::future` 返回每笔 OMS 协程的最终处理结果；
 - 停机时先停止接单并等待在途协程，再按上游到下游顺序排空队列；
 - 维护风控、OMS 回报、行情帧、缺口和最终 L2 盘口统计。
@@ -30,6 +31,7 @@
 - `Shutdown()`：停止接单、排空链路并回收线程；重复调用安全。
 - `Stats()`：读取各环节累计事件数和行情连续性指标。
 - `GetL2Snapshot()`：读取 FeedHub 当前 Top-N 盘口副本。
+- `TradingRuntimeOptions::feed_transport`：选择行情桥接模式，默认进程内运行。
 
 ## 调用关系
 
@@ -46,17 +48,21 @@
   风控协程已结束。
 - 停机顺序为：停止接单和风控请求，排空 Sequencer、MatchingShard、Egress，
   最后停止 RiskGate 回报处理、OMS 回报和 FeedHub 消费。
+- MatchingShard 线程退出后必须补处理输入队列残留命令，避免 future 完成后
+  最后一笔命令尚未撮合就被停机截断。
 - `TradingRuntime` 只能启动一次，未实现原地重启。
 
 ## 联调结果
 
 F1.1 端到端测试执行 100 笔限价、市价、IOC、FOK 和撤单指令，并把逐笔结果与
-汇总指标写入 `AiRecord/results/20261210-1.json`。普通构建、ASan 和 TSan
-执行结论记录在 `AiRecord/results/20261210-1-verification.md`。
+汇总指标写入 `results/20261210-1.json`。普通构建、ASan 和 TSan 执行结论
+记录在 `results/20261210-1-verification.md`。
 
 ## 修改注意事项
 
 - 修改队列容量时同步检查背压、Egress 队列类型和停机排空逻辑。
 - `ReportDispatcher` 的订单注册与派发由同一把运行时锁串行化，不能绕过。
 - FeedHub 消费线程依赖 Egress 的全局连续 `feed_seq_num`，不能重新编号。
+- 网络回放只承载 Egress 当前的 L2 更新和成交帧，`snapshot_id` 非零的恢复
+  快照不能在回环协议中静默丢失。
 - 新增外部线程时必须纳入 `Shutdown()`，并保证先停止生产者再停止消费者。

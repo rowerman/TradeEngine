@@ -52,7 +52,7 @@ cmake --build /tmp/tradebridge_build_asan \
   --target trading_runtime_test --parallel
 ctest --test-dir /tmp/tradebridge_build_asan \
   -R trading_runtime_test --output-on-failure
-env TRADEBRIDGE_RESULT_FILE="$PWD/AiRecord/results/20261210-1-asan.json" \
+env TRADEBRIDGE_RESULT_FILE="$PWD/results/20261210-1-asan.json" \
   /tmp/tradebridge_build_asan/tests/trading_runtime_test \
   --gtest_filter=TradingRuntimeTest.*
 ```
@@ -69,7 +69,7 @@ cmake -S . -B /tmp/tradebridge_build_tsan -G Ninja \
 cmake --build /tmp/tradebridge_build_tsan \
   --target trading_runtime_test --parallel
 setarch x86_64 -R env \
-  TRADEBRIDGE_RESULT_FILE="$PWD/AiRecord/results/20261210-1-tsan.json" \
+  TRADEBRIDGE_RESULT_FILE="$PWD/results/20261210-1-tsan.json" \
   /tmp/tradebridge_build_tsan/tests/trading_runtime_test \
   --gtest_filter=TradingRuntimeTest.*
 ```

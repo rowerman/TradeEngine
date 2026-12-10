@@ -1,0 +1,60 @@
+{
+  "feature": "F1.2",
+  "result": "PASS",
+  "modes": [
+    {
+      "mode": "loopback_udp",
+      "expected_frames": 4,
+      "consumed_frames": 4,
+      "published_frames": 4,
+      "decoded_frames": 4,
+      "gaps": 0,
+      "duplicates": 0,
+      "overruns": 0,
+      "invalid_frames": 0,
+      "send_failures": 0,
+      "receive_failures": 0,
+      "network_bytes_sent": 200,
+      "network_bytes_received": 200,
+      "last_feed_seq_num": 4,
+      "l2_matches": false,
+      "l2_checked": false
+    },
+    {
+      "mode": "in_process",
+      "expected_frames": 50000,
+      "consumed_frames": 50000,
+      "published_frames": 50000,
+      "decoded_frames": 0,
+      "gaps": 0,
+      "duplicates": 0,
+      "overruns": 0,
+      "invalid_frames": 0,
+      "send_failures": 0,
+      "receive_failures": 0,
+      "network_bytes_sent": 0,
+      "network_bytes_received": 0,
+      "last_feed_seq_num": 50000,
+      "l2_matches": true,
+      "l2_checked": true
+    },
+    {
+      "mode": "loopback_tcp",
+      "expected_frames": 50000,
+      "consumed_frames": 50000,
+      "published_frames": 50000,
+      "decoded_frames": 50000,
+      "gaps": 0,
+      "duplicates": 0,
+      "overruns": 0,
+      "invalid_frames": 0,
+      "send_failures": 0,
+      "receive_failures": 0,
+      "network_bytes_sent": 2000000,
+      "network_bytes_received": 2000000,
+      "last_feed_seq_num": 50000,
+      "l2_matches": true,
+      "l2_checked": true
+    }
+  ]
+}

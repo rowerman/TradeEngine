@@ -19,7 +19,6 @@
 #include <vector>
 
 #include "feedhub/aggregator/bar_aggregator.h"
-#include "feedhub/bus/broadcast_ring_buffer.h"
 #include "feedhub/protocol/gap_detector.h"
 #include "matchcore/engine/matching_shard.h"
 #include "matchcore/engine/sequencer.h"
@@ -40,7 +39,6 @@ constexpr std::size_t kMatchingOutputCapacity =
     matchcore::kEgressQueueCapacity;
 constexpr std::size_t kOrderCapacityPerShard = 8192;
 constexpr std::size_t kBatchSize = 256;
-constexpr std::size_t kFeedBusCapacity = 8192;
 constexpr std::size_t kTradeIdBlockSize = 1024;
 
 using Sequencer =
@@ -52,24 +50,9 @@ using MatchShard =
                              kMatchingOutputCapacity>;
 using RiskGateway =
     riskgate::RiskGateway<kRiskShardCount, Sequencer::InputQueue>;
-using FeedBus =
-    feedhub::BroadcastRingBuffer<trading::MarketFeedFrame,
-                                 kFeedBusCapacity>;
 
 struct SubmissionState {
   std::promise<oms::OrderPipelineResult> promise;
-};
-
-class FeedBusSink final : public matchcore::MarketFeedSink {
- public:
-  explicit FeedBusSink(FeedBus& bus) : bus_(bus) {}
-
-  void PublishMarketFeed(const trading::MarketFeedFrame& frame) override {
-    bus_.Publish(frame);
-  }
-
- private:
-  FeedBus& bus_;
 };
 
 class RuntimeMatchCoreSink final : public oms::MatchCoreCommandSink {
@@ -155,7 +138,8 @@ struct TradingRuntime::Impl {
               return risk_gateway.Submit(request);
             },
             fee_terms, working_store_bridge, matchcore_sink),
-        feed_sink(feed_bus),
+        feed_bridge(feed_bus,
+                    {.mode = options.feed_transport}),
         risk_event_sink(risk_gateway),
         oms_event_sink(report_dispatcher),
         feed_cursor(std::make_unique<FeedBus::ConsumerCursor>(feed_bus)) {
@@ -166,7 +150,7 @@ struct TradingRuntime::Impl {
       queues[index] = &shards[index]->output_queue();
     }
     egress = std::make_unique<matchcore::EgressRouter>(
-        queues, trade_id_allocator, feed_sink, risk_event_sink,
+        queues, trade_id_allocator, feed_bridge, risk_event_sink,
         oms_event_sink, 1, kTradeIdBlockSize);
   }
 
@@ -193,6 +177,11 @@ struct TradingRuntime::Impl {
       return false;
     }
     started = true;
+
+    if (!feed_bridge.Start()) {
+      started = false;
+      return false;
+    }
 
     // 先启动下游消费者，最后开放风控和外部接单入口。
     feed_thread = std::jthread(
@@ -254,16 +243,23 @@ struct TradingRuntime::Impl {
     for (std::jthread& worker : shard_threads) {
       worker.join();
     }
+    // 定序器已把命令放入 shard 通道，线程停止后仍需补处理残留命令。
+    for (const std::unique_ptr<MatchShard>& shard : shards) {
+      while (shard->ProcessAvailable(kBatchSize) != 0) {
+      }
+    }
 
     egress_thread.request_stop();
     egress_thread.join();
+
+    // Egress 已停止生产，关闭桥接并排空网络接收线程。
+    feed_bridge.Close();
 
     risk_gateway.Stop();
 
     report_thread.request_stop();
     report_thread.join();
 
-    feed_closed.store(true, std::memory_order_release);
     feed_thread.join();
 
     {
@@ -285,7 +281,9 @@ struct TradingRuntime::Impl {
         // 风控结果在回调线程直接恢复对应 OMS 协程。
         const oms::RiskCompletionStatus status =
             pending_risk.Complete(decision);
-        if (status == oms::RiskCompletionStatus::kResumed) {
+        // 先于协程挂起到达的结果会存储待取，同样属于成功完成。
+        if (status == oms::RiskCompletionStatus::kResumed ||
+            status == oms::RiskCompletionStatus::kStored) {
           risk_completions.fetch_add(1, std::memory_order_relaxed);
         } else {
           risk_completion_failures.fetch_add(
@@ -352,7 +350,7 @@ struct TradingRuntime::Impl {
         feed_overruns.fetch_add(1, std::memory_order_relaxed);
         continue;
       }
-      if (feed_closed.load(std::memory_order_acquire)) {
+      if (feed_bridge.IsClosed()) {
         break;
       }
       std::this_thread::yield();
@@ -453,7 +451,7 @@ struct TradingRuntime::Impl {
   oms::OrderCoroPipeline order_pipeline;
 
   FeedBus feed_bus;
-  FeedBusSink feed_sink;
+  FeedBridge feed_bridge;
   riskgate::MatchCoreEventAdapter risk_event_sink;
   oms::MatchCoreEventAdapter oms_event_sink;
   std::unique_ptr<FeedBus::ConsumerCursor> feed_cursor;
@@ -470,7 +468,6 @@ struct TradingRuntime::Impl {
                      std::unique_ptr<feedhub::BarAggregator>>
       bar_aggregators;
   feedhub::GapDetector gap_detector{1};
-  std::atomic<bool> feed_closed{false};
 
   std::mutex lifecycle_mutex;
   std::mutex submission_mutex;

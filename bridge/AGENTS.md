@@ -7,6 +7,7 @@
 - 每次只实现一个Phase中的一个feature，实现结束后告诉我你修改了哪些文件
 - 在写函数级别和类级别的注释时，要简洁明了；注释用中文
 - 实现文件 `.cc` 中的关键逻辑也要写简洁中文注释，不能只给头文件写注释
+- 将联调结果落盘到/home/hanwen/C++/TradeEngine/bridge/results
 
 # 外部duckdb数据
 - 数据库在：/home/hanwen/quant/data

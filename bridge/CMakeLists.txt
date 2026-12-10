@@ -59,6 +59,7 @@ set(BUILD_TESTING "${TRADEBRIDGE_BUILD_TESTING}")
 add_library(
   tradebridge_runtime
   STATIC
+    src/runtime/feed_bridge.cc
     src/runtime/trading_runtime.cc
 )
 add_library(tradebridge::runtime ALIAS tradebridge_runtime)

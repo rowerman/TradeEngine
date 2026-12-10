@@ -32,11 +32,15 @@
   Egress 三路回报和 FeedHub 广播消费接线；100 笔混合指令全部接收，OMS 回报
   120 条、行情 100 帧且无缺口，普通/ASan/TSan 测试通过。
 
-### [ ] F1.2 进程内零拷贝行情桥接与网络回放适配
+### [x] F1.2 进程内零拷贝行情桥接与网络回放适配
 
 - **目标**：支持将 `MatchCore::Egress` 产出的 48 字节 `MarketFeedFrame` 直接零拷贝送入 `FeedHub::Decoder`，并预留本地回环 UDP/TCP 传输开关以测试真实网络半包拆包。
 - **文件位置**：`src/runtime/feed_bridge.cc`
 - **测试验收**：开启本地回环 TCP 模式跑 5 万帧行情，校验 `GapDetector` 零丢包、`L2OrderBook` 与 `MatchCore` 盘口 100% 吻合。
+- **实现状态**：已新增 `FeedBridge`，支持进程内直接接入、本地回环 TCP
+  半包拆包和 UDP 回放。进程内与 TCP 各回放 5 万帧，序号缺口/重复/覆盖均为
+  0，FeedHub Top-10 盘口与 MatchCore 完全一致；普通、ASan、TSan 结果落盘到
+  `results/20261210-2-*`。
 
 ---
 

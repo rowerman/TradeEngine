@@ -13,6 +13,7 @@
 #include "omsledger/state/idempotency.h"
 #include "riskgate/common/risk_config.h"
 #include "riskgate/gateway/config_kv_store.h"
+#include "tradebridge/runtime/feed_bridge.h"
 
 namespace raftpd {
 class IdAllocator;
@@ -22,6 +23,7 @@ namespace tradebridge {
 
 struct TradingRuntimeOptions {
   std::size_t report_queue_capacity{8192};
+  FeedBridgeMode feed_transport{FeedBridgeMode::kInProcess};
 };
 
 struct TradingRuntimeStats {

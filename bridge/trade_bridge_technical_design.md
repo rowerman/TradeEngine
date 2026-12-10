@@ -142,6 +142,20 @@ static_assert(std::is_trivially_copyable_v<TradeEvent>);
 
 ```
 
+### 2.3 MatchCore 行情桥接细节
+
+`FeedBridge` 作为 `matchcore::MarketFeedSink` 接在 Egress 与 FeedHub 之间。
+默认进程内模式直接使用 Egress 栈上的 48 字节 `MarketFeedFrame` 引用写入
+FeedHub 广播总线，不增加网络编码和中间队列。联调或网络验证时可切换为
+`127.0.0.1` TCP/UDP：
+
+- TCP 接收线程使用 37 字节块读取，保留半包并调用 `feedhub::DecodeBatch`；
+- 回环网络沿用 FeedHub 40 字节 `RawTickWire`，完整承载 Egress 当前的 L2
+  更新、删除标志和成交字段；
+- `snapshot_id` 非零的恢复快照不能由现有回环协议表达，桥接显式计数并拒绝，
+  防止字段静默丢失；
+- 广播总线保持单生产者写入，FeedHub 消费线程继续使用独立游标。
+
 ## 3. 四阶段启动恢复屏障（`RecoveryOrchestrator`）
 
 为彻底消除冷启动竞态与重启状态撕裂，`TradeBridge` 强制按以下 4 个不可逾越的阶段启动系统（通过 `std::latch` 同步每阶段完成信号）：

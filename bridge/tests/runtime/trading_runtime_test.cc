@@ -197,14 +197,16 @@ riskgate::RiskConfig MakeRiskConfig() {
 }
 
 struct Harness {
-  Harness()
+  explicit Harness(
+      tradebridge::TradingRuntimeOptions options = {})
       : allocator_(
             [this](std::uint32_t count, std::uint64_t* first_id) {
               return reserver_.Reserve(count, first_id);
             },
             64),
         runtime_(config_client_, config_, idempotency_store_,
-                 allocator_, fees_, working_, reports_, trade_ids_) {}
+                 allocator_, fees_, working_, reports_, trade_ids_,
+                 options) {}
 
   MemoryConfigClient config_client_;
   riskgate::RiskConfig config_{MakeRiskConfig()};
@@ -614,6 +616,31 @@ TEST(TradingRuntimeTest, RoutesOneHundredMixedCommandsAndPersistsResult) {
       records, stats, *final_l2, harness.working_.commit_count(),
       harness.reports_.committed_events(),
       harness.reports_.settled_trades());
+}
+
+TEST(TradingRuntimeTest, RoutesFeedThroughLoopbackTcp) {
+  Harness harness({
+      .feed_transport = tradebridge::FeedBridgeMode::kLoopbackTcp,
+  });
+  tradebridge::TradingRuntime& runtime = harness.runtime_;
+  ASSERT_TRUE(runtime.RegisterAccount(kBuyerAccount, 100'000'000'000));
+  ASSERT_TRUE(runtime.Start());
+
+  auto result = runtime.Submit(NewOrder(
+      20'001, kBuyerAccount, trading::Side::kBuy,
+      trading::OrderType::kLimit, trading::ToFixedPrice(10.0)));
+  ASSERT_EQ(result.get().status, oms::OrderPipelineStatus::kAccepted);
+  ASSERT_TRUE(WaitUntil([&runtime] {
+    const auto snapshot = runtime.GetL2Snapshot(kSymbolId);
+    return snapshot.has_value() && snapshot->bid_count == 1 &&
+           snapshot->bids[0].total_qty == 1;
+  }));
+
+  runtime.Shutdown();
+  const tradebridge::TradingRuntimeStats stats = runtime.Stats();
+  EXPECT_EQ(stats.feed_frames, 1U);
+  EXPECT_EQ(stats.feed_gaps, 0U);
+  EXPECT_EQ(stats.feed_overruns, 0U);
 }
 
 }  // namespace
