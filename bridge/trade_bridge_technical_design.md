@@ -188,6 +188,11 @@ FeedHub 广播总线，不增加网络编码和中间队列。联调或网络验
 FeedHub 镜像，Egress 从最后一个快照帧之后继续编号。任一阶段失败时
 `RecoveryOrchestrator` 返回失败阶段，且 `TradingRuntime` 保持未运行状态。
 
+F3.2 的一键联调入口通过 `run_full_trading_cluster.sh` 启动 3 节点 RaftPD、
+3 节点 RaftKV、KV Agent 和 RaftProxy，再运行 `tradebridge_cluster`。该入口
+使用真实存储健康探针和 RaftPD 号段完成启动，并以确定性内存账本执行 1 万笔
+正常路径交易和 INV-1 至 INV-4 审计；故障注入留给 F3.3。
+
 ## 4. 联合检验矩阵与三方不变量审计
 
 ### 4.1 必须 100% 满足的四大跨模块不变量

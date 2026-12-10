@@ -148,6 +148,29 @@ target_compile_options(
     -Werror
 )
 
+add_executable(
+  tradebridge_cluster
+  src/app/full_cluster_main.cc
+)
+
+target_compile_features(tradebridge_cluster PRIVATE cxx_std_20)
+target_link_libraries(
+  tradebridge_cluster
+  PRIVATE
+    tradebridge::replay
+    tradebridge::audit
+    raftproxy_pd_proto
+    raftkv_rpc
+)
+target_compile_options(
+  tradebridge_cluster
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
 if(TRADEBRIDGE_BUILD_TESTING)
   enable_testing()
   find_package(GTest CONFIG REQUIRED)

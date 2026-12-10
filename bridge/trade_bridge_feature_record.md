@@ -84,11 +84,16 @@
   订单定序号、行情序号及 FeedHub 初始 L2 均在接单前对齐。冷启动、快照/WAL
   重启及四类恢复失败路径通过，结果落盘到 `results/20261210-5-*`。
 
-### [ ] F3.2 7 组件一键联调脚本（`run_full_trading_cluster.sh`）
+### [x] F3.2 7 组件一键联调脚本（`run_full_trading_cluster.sh`）
 
 - **目标**：一键拉起 3 节点 `RaftPD`、3 节点 `KV-store`、1 节点 `RaftProxy` 以及 `TradeBridge` 交易集群，并支持自动导入 A 股历史日线基准数据。
 - **文件位置**：`scripts/run_full_trading_cluster.sh`
 - **测试验收**：单条命令启动全套 7 组件集群，跑通端到端 1 万笔交易并正常打印日终审计报告。
+- **实现状态**：已新增 `tradebridge_cluster` 入口和一键脚本，启动 3 节点
+  RaftPD、3 节点 RaftKV、KV Agent、RaftProxy，并执行 DuckDB 驱动、真实
+  RaftPD 号段、恢复屏障和四模块交易链路。默认 1 万笔订单形成 5,000 笔成交，
+  INV-1 至 INV-4 全部通过，行情缺口和 OMS 派发失败均为 0；结果落盘到
+  `results/20261210-6.json`。
 
 ### [ ] F3.3 混沌故障演练：Leader `kill -9` 与交易进程崩溃重启
 
