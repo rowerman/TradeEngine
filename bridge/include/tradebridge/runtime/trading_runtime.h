@@ -13,6 +13,7 @@
 #include "omsledger/state/idempotency.h"
 #include "riskgate/common/risk_config.h"
 #include "riskgate/gateway/config_kv_store.h"
+#include "tradebridge/audit/system_invariant_auditor.h"
 #include "tradebridge/runtime/feed_bridge.h"
 
 namespace raftpd {
@@ -86,6 +87,11 @@ class TradingRuntime {
   // 返回 FeedHub 当前 Top-N 盘口副本；标的不存在时返回空。
   [[nodiscard]] std::optional<feedhub::L2Snapshot> GetL2Snapshot(
       trading::SymbolId symbol_id,
+      std::size_t depth = feedhub::kMaxL2Depth) const;
+
+  // 仅停机后调用；返回四项不变量审计所需的终态快照。
+  [[nodiscard]] std::optional<TradingRuntimeAuditSnapshot>
+  CaptureAuditSnapshot(
       std::size_t depth = feedhub::kMaxL2Depth) const;
 
  private:

@@ -195,6 +195,12 @@ FeedHub 广播总线，不增加网络编码和中间队列。联调或网络验
 | **INV-3（盘口镜像一致）** | 行情无丢包、无串档 | `FeedHub::L2OrderBook` 的 Top-10 买卖档位价格与挂单总量 == `MatchCore::OrderBook` 内部快照 | 
 | **INV-4（成交量三方一致）** | 清算与行情聚合零偏差 | `OmsLedger` KV 中 `oms/trd/` 累计成交量 == `FeedHub` 存入 `md/bar/` 的 K 线总成交量 == `MatchCore` 累计撮合成交量 | 
 
+`SystemInvariantAuditor` 在 Runtime 停机排空后采集统一快照：RiskGate 账户、
+OMS `oms/acct/` 与 `oms/trd/`、FeedHub/MatchCore Top-10 盘口，以及 Egress 到
+OMS 回报入口和 FeedHub 成交帧的分标的成交量。INV-1 另外核对内存资金与 OMS
+账本，INV-2 核对逐账户持仓，INV-3/4 按标的比较，避免全市场总量抵消掩盖局部
+错账。
+
 ### 4.2 混沌故障与全链路测试场景
 
 1. **场景 A（A 股日线全天仿真压测）**：从本地 DuckDB `md.daily_bar` 加载真实 A 股日线，为每个标的注入涨跌停价格笼子，跑通 10 万笔混合订单（Limit / Market / IOC / FOK / Cancel + 故意构造的自成交与超额买单），验证 INV-1 \~ INV-4 全部通过。

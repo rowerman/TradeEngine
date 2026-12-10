@@ -58,11 +58,16 @@
   `kSelfTrade`/`kPriceOutsideLimit`/`kInsufficientFunds`；真实 DuckDB 读取、
   普通和 sanitizer 结果落盘到 `results/20261210-3-*`。
 
-### [ ] F2.2 全系统四大不变量审计器（`SystemInvariantAuditor`）
+### [x] F2.2 全系统四大不变量审计器（`SystemInvariantAuditor`）
 
 - **目标**：自动化校验 INV-1（全账户资金+手续费守恒且内存与 KV 一致）、INV-2（全账户持仓守恒）、INV-3（`FeedHub` L2 镜像 == `MatchCore` 盘口）、INV-4（`OmsLedger` 成交量 == `FeedHub` K 线成交量 == `MatchCore` 成交量）。
 - **文件位置**：`include/tradebridge/audit/system_invariant_auditor.h`、`src/audit/system_invariant_auditor.cc`
 - **测试验收**：跑完 10 万笔 A 股合成订单后执行审计，四项不变量全部 `EXPECT_TRUE`。
+- **实现状态**：已定义账户、盘口和成交量审计快照；Runtime 停机后导出 RiskGate
+  账户、FeedHub/MatchCore Top-10 盘口和两路成交量，OMS 快照从
+  `oms/acct/`、`oms/trd/` 只读采集。普通和 ASan/UBSan 各跑 10 万笔订单、
+  5 万笔成交，INV-1 至 INV-4 全部通过；TSan 以 2,000 笔压力流验证新增并发
+  路径。结果落盘到 `results/20261210-4-*`。
 
 ---
 

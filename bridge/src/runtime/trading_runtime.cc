@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <exception>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -15,6 +16,7 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -66,6 +68,30 @@ class RuntimeMatchCoreSink final : public oms::MatchCoreCommandSink {
 
  private:
   RiskGateway& risk_gateway_;
+};
+
+class RuntimeOmsEventSink final : public matchcore::MatchEventSink {
+ public:
+  RuntimeOmsEventSink(oms::ReportDispatcher& reports,
+                      std::mutex& trade_mutex,
+                      std::map<trading::SymbolId, trading::Qty>& trade_qty)
+      : reports_(reports),
+        trade_mutex_(trade_mutex),
+        trade_qty_(trade_qty) {}
+
+  void PublishMatchEvent(const trading::MatchEvent& event) override {
+    if (const auto* trade =
+            std::get_if<trading::TradeEvent>(&event)) {
+      std::lock_guard lock(trade_mutex_);
+      trade_qty_[trade->symbol_id] += trade->exec_qty;
+    }
+    reports_.Enqueue(event);
+  }
+
+ private:
+  oms::ReportDispatcher& reports_;
+  std::mutex& trade_mutex_;
+  std::map<trading::SymbolId, trading::Qty>& trade_qty_;
 };
 
 class RuntimeWorkingStore final : public oms::OrderWorkingStore {
@@ -141,7 +167,8 @@ struct TradingRuntime::Impl {
         feed_bridge(feed_bus,
                     {.mode = options.feed_transport}),
         risk_event_sink(risk_gateway),
-        oms_event_sink(report_dispatcher),
+        oms_event_sink(report_dispatcher, trade_volume_mutex,
+                       matchcore_trade_qty),
         feed_cursor(std::make_unique<FeedBus::ConsumerCursor>(feed_bus)) {
     queues.fill(nullptr);
     for (std::size_t index = 0; index < kMatchShardCount; ++index) {
@@ -393,6 +420,10 @@ struct TradingRuntime::Impl {
 
     if (frame.frame_type == trading::MarketFeedFrameType::kTrade) {
       feed_trades.fetch_add(1, std::memory_order_relaxed);
+      {
+        std::lock_guard lock(trade_volume_mutex);
+        feedhub_trade_qty[frame.symbol_id] += frame.qty;
+      }
       std::unique_ptr<feedhub::BarAggregator>& bars =
           bar_aggregators[frame.symbol_id];
       if (bars == nullptr) {
@@ -439,6 +470,115 @@ struct TradingRuntime::Impl {
     return iterator->second->GetTopN(depth);
   }
 
+  std::optional<TradingRuntimeAuditSnapshot> CaptureAuditSnapshot(
+      std::size_t depth) const {
+    std::lock_guard lifecycle_lock(lifecycle_mutex);
+    if (!stopped || depth == 0 || depth > feedhub::kMaxL2Depth) {
+      return std::nullopt;
+    }
+
+    TradingRuntimeAuditSnapshot snapshot;
+    std::vector<trading::SymbolId> symbols;
+    {
+      const auto config = config_store.AcquireRead();
+      symbols.reserve(config->symbol_limits.size());
+      for (const auto& [symbol_id, limit] : config->symbol_limits) {
+        static_cast<void>(limit);
+        symbols.push_back(symbol_id);
+      }
+    }
+
+    std::vector<trading::AccountId> accounts;
+    {
+      std::lock_guard lock(account_ids_mutex);
+      accounts.assign(account_ids.begin(), account_ids.end());
+    }
+    snapshot.risk_accounts.reserve(accounts.size());
+    for (const trading::AccountId account_id : accounts) {
+      const riskgate::AccountContext* account =
+          risk_gateway.FindAccount(account_id);
+      if (account == nullptr) {
+        return std::nullopt;
+      }
+      AuditAccountSnapshot account_snapshot{
+          .account_id = account_id,
+          .available_cash = account->balance.AvailableCash(),
+          .frozen_cash = account->balance.FrozenCash(),
+          .positions = {},
+      };
+      for (const trading::SymbolId symbol_id : symbols) {
+        account_snapshot.positions.emplace(
+            symbol_id,
+            AuditPositionSnapshot{
+                .available_qty =
+                    account->balance.AvailablePosition(symbol_id),
+                .frozen_qty =
+                    account->balance.FrozenPosition(symbol_id),
+            });
+      }
+      snapshot.risk_accounts.push_back(std::move(account_snapshot));
+    }
+
+    {
+      std::lock_guard lock(feed_mutex);
+      for (const trading::SymbolId symbol_id : symbols) {
+        const auto feed_book = l2_books.find(symbol_id);
+        if (feed_book != l2_books.end() &&
+            feed_book->second != nullptr) {
+          snapshot.feedhub_l2.emplace(
+              symbol_id, feed_book->second->GetTopN(depth));
+        }
+      }
+    }
+
+    // 停机后订单簿由单线程读取，转换为与 FeedHub 相同的 Top-N 结构。
+    for (const trading::SymbolId symbol_id : symbols) {
+      const MatchShard::Book* book = nullptr;
+      for (const std::unique_ptr<MatchShard>& shard : shards) {
+        book = shard->FindBook(symbol_id);
+        if (book != nullptr) {
+          break;
+        }
+      }
+      if (book == nullptr) {
+        continue;
+      }
+      feedhub::L2Snapshot match_snapshot{
+          .symbol_id = symbol_id,
+          .last_feed_seq_num = egress->last_feed_seq_num(),
+      };
+      const std::vector<trading::L2LevelDelta> bids =
+          book->ExportL2Snapshot(trading::Side::kBuy, depth);
+      const std::vector<trading::L2LevelDelta> asks =
+          book->ExportL2Snapshot(trading::Side::kSell, depth);
+      match_snapshot.bid_count = bids.size();
+      match_snapshot.ask_count = asks.size();
+      for (std::size_t index = 0; index < bids.size(); ++index) {
+        match_snapshot.bids[index] = {
+            .price = bids[index].price,
+            .total_qty = bids[index].new_total_qty,
+            .order_count = bids[index].new_order_count,
+        };
+      }
+      for (std::size_t index = 0; index < asks.size(); ++index) {
+        match_snapshot.asks[index] = {
+            .price = asks[index].price,
+            .total_qty = asks[index].new_total_qty,
+            .order_count = asks[index].new_order_count,
+        };
+      }
+      snapshot.matchcore_l2.emplace(symbol_id,
+                                    std::move(match_snapshot));
+    }
+
+    {
+      std::lock_guard lock(trade_volume_mutex);
+      snapshot.feedhub_trade_qty = feedhub_trade_qty;
+      snapshot.matchcore_trade_qty = matchcore_trade_qty;
+    }
+    return snapshot;
+  }
+
   riskgate::ConfigKvStore config_store;
   Sequencer sequencer;
   RiskGateway risk_gateway;
@@ -453,7 +593,10 @@ struct TradingRuntime::Impl {
   FeedBus feed_bus;
   FeedBridge feed_bridge;
   riskgate::MatchCoreEventAdapter risk_event_sink;
-  oms::MatchCoreEventAdapter oms_event_sink;
+  mutable std::mutex trade_volume_mutex;
+  std::map<trading::SymbolId, trading::Qty> feedhub_trade_qty;
+  std::map<trading::SymbolId, trading::Qty> matchcore_trade_qty;
+  RuntimeOmsEventSink oms_event_sink;
   std::unique_ptr<FeedBus::ConsumerCursor> feed_cursor;
 
   std::array<std::unique_ptr<MatchShard>, kMatchShardCount> shards;
@@ -469,9 +612,11 @@ struct TradingRuntime::Impl {
       bar_aggregators;
   feedhub::GapDetector gap_detector{1};
 
-  std::mutex lifecycle_mutex;
+  mutable std::mutex lifecycle_mutex;
   std::mutex submission_mutex;
   std::mutex task_mutex;
+  mutable std::mutex account_ids_mutex;
+  std::unordered_set<trading::AccountId> account_ids;
   std::condition_variable submissions_empty;
   std::atomic<bool> accepting{false};
   std::size_t outstanding_submissions{0};
@@ -517,7 +662,12 @@ TradingRuntime::~TradingRuntime() { Shutdown(); }
 
 bool TradingRuntime::RegisterAccount(
     trading::AccountId account_id, std::int64_t available_cash) {
-  return impl_->risk_gateway.RegisterAccount(account_id, available_cash);
+  if (!impl_->risk_gateway.RegisterAccount(account_id, available_cash)) {
+    return false;
+  }
+  std::lock_guard lock(impl_->account_ids_mutex);
+  impl_->account_ids.insert(account_id);
+  return true;
 }
 
 bool TradingRuntime::SetAvailablePosition(
@@ -573,6 +723,11 @@ TradingRuntimeStats TradingRuntime::Stats() const noexcept {
 std::optional<feedhub::L2Snapshot> TradingRuntime::GetL2Snapshot(
     trading::SymbolId symbol_id, std::size_t depth) const {
   return impl_->GetL2Snapshot(symbol_id, depth);
+}
+
+std::optional<TradingRuntimeAuditSnapshot>
+TradingRuntime::CaptureAuditSnapshot(std::size_t depth) const {
+  return impl_->CaptureAuditSnapshot(depth);
 }
 
 }  // namespace tradebridge

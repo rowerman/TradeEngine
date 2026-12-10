@@ -32,6 +32,7 @@
 - `Shutdown()`：停止接单、排空链路并回收线程；重复调用安全。
 - `Stats()`：读取各环节累计事件数和行情连续性指标。
 - `GetL2Snapshot()`：读取 FeedHub 当前 Top-N 盘口副本。
+- `CaptureAuditSnapshot()`：Runtime 停机后导出账户、两套 L2 和两路成交量。
 - `TradingRuntimeOptions::feed_transport`：选择行情桥接模式，默认进程内运行。
 
 ## 调用关系

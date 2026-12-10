@@ -119,6 +119,34 @@ target_compile_options(
     -Werror
 )
 
+add_library(
+  tradebridge_audit
+  STATIC
+    src/audit/system_invariant_auditor.cc
+)
+add_library(tradebridge::audit ALIAS tradebridge_audit)
+
+target_compile_features(tradebridge_audit PUBLIC cxx_std_20)
+target_include_directories(
+  tradebridge_audit
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(
+  tradebridge_audit
+  PUBLIC
+    tradebridge::runtime
+)
+target_compile_options(
+  tradebridge_audit
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
 if(TRADEBRIDGE_BUILD_TESTING)
   enable_testing()
   find_package(GTest CONFIG REQUIRED)

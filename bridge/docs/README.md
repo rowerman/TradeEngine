@@ -6,6 +6,8 @@
   进程内、本地回环 TCP 和 UDP 回放。
 - [AShareReplayDriver](replay/ashare_replay_driver.md)：从 DuckDB A 股日线生成
   涨跌停风控配置和混合订单流。
+- [SystemInvariantAuditor](audit/system_invariant_auditor.md)：校验资金、持仓、
+  L2 镜像和三方成交量不变量。
 
 联调执行结果保存在 `results/`，每次结果包含机器可读指标和逐笔指令结果，
 便于后续回归对照。

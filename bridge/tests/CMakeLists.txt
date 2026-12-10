@@ -87,3 +87,36 @@ set_tests_properties(
       "TRADEBRIDGE_F2_1_RESULT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../results/20261210-3.json"
     TIMEOUT 180
 )
+
+add_executable(
+  system_invariant_auditor_test
+  audit/system_invariant_auditor_test.cc
+)
+
+target_link_libraries(
+  system_invariant_auditor_test
+  PRIVATE
+    tradebridge::audit
+    GTest::gtest_main
+)
+
+target_compile_options(
+  system_invariant_auditor_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_test(
+  NAME system_invariant_auditor_test
+  COMMAND system_invariant_auditor_test
+)
+set_tests_properties(
+  system_invariant_auditor_test
+  PROPERTIES
+    ENVIRONMENT
+      "TRADEBRIDGE_F2_2_RESULT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../results/20261210-4.json"
+    TIMEOUT 300
+)

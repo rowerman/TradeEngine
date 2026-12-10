@@ -1,0 +1,11 @@
+{
+  "feature": "F2.2",
+  "orders_submitted": 2000,
+  "feed_trades": 1000,
+  "last_feed_seq_num": 3000,
+  "inv_1_cash": true,
+  "inv_2_position": true,
+  "inv_3_l2": true,
+  "inv_4_volume": true,
+  "result": "PASS"
+}
