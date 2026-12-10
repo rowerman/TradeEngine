@@ -150,3 +150,34 @@ set_tests_properties(
       "TRADEBRIDGE_F2_2_RESULT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../results/20261210-4.json"
     TIMEOUT 300
 )
+
+add_executable(
+  full_cluster_chaos_test
+  chaos/full_cluster_chaos_test.cc
+)
+
+target_link_libraries(
+  full_cluster_chaos_test
+  PRIVATE
+    tradebridge::runtime
+    GTest::gtest_main
+)
+
+target_compile_options(
+  full_cluster_chaos_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_test(
+  NAME full_cluster_chaos_test
+  COMMAND full_cluster_chaos_test
+)
+set_tests_properties(
+  full_cluster_chaos_test
+  PROPERTIES
+    TIMEOUT 120
+)

@@ -193,6 +193,15 @@ F3.2 的一键联调入口通过 `run_full_trading_cluster.sh` 启动 3 节点 R
 使用真实存储健康探针和 RaftPD 号段完成启动，并以确定性内存账本执行 1 万笔
 正常路径交易和 INV-1 至 INV-4 审计；故障注入留给 F3.3。
 
+F3.3 入口 `run_full_cluster_chaos.sh` 使用真实 RaftProxy 事务工厂和持久化
+OMS/MatchCore 状态执行两阶段演练。`TradingRuntime` 可按配置启用撮合 WAL 与
+周期快照，停机时先排空分片再停止异步持久化线程。Stage 1 在交易到 50% 时
+强杀 RaftKV Leader，等待新 Leader 后继续；完成多次快照、确认 WAL、OMS
+回报和撮合成交量均已落账后强杀 TradeBridge。Stage 2 由新进程通过
+`RecoveryOrchestrator` 恢复账户、订单簿、定序号和行情序号，再完成剩余订单。
+终态执行 INV-1 至 INV-4 与 `EodReconciler`。脚本默认连续执行 3 轮，并为
+每轮保存独立结果、日志和故障屏障。
+
 ## 4. 联合检验矩阵与三方不变量审计
 
 ### 4.1 必须 100% 满足的四大跨模块不变量

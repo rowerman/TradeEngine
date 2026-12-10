@@ -1,0 +1,1 @@
+node_id=3 role=leader leader_id=3 term=2 commit=1118 applied=1118 running=true voters=1,2,3

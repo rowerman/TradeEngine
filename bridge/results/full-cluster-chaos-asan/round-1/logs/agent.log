@@ -1,0 +1,8 @@
+[pd_kv_agent] leader=1 voters=1,2,3
+[pd_kv_agent] leader=1 voters=1,2,3
+[pd_kv_agent] leader=1 voters=1,2,3
+[pd_kv_agent] leader=1 voters=1,2,3
+[pd_kv_agent] leader=0 voters=
+[pd_kv_agent] leader=3 voters=1,2,3
+[pd_kv_agent] leader=3 voters=1,2,3
+[pd_kv_agent] leader=3 voters=1,2,3

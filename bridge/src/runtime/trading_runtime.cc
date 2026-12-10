@@ -58,6 +58,18 @@ struct SubmissionState {
   std::promise<oms::OrderPipelineResult> promise;
 };
 
+std::unique_ptr<matchcore::AsyncSnapshotWriter> MakeSnapshotWriter(
+    matchcore::SnapshotBackend* backend, std::size_t interval) {
+  if ((backend == nullptr) != (interval == 0)) {
+    throw std::invalid_argument(
+        "撮合快照后端与间隔必须同时设置");
+  }
+  if (backend == nullptr) {
+    return nullptr;
+  }
+  return std::make_unique<matchcore::AsyncSnapshotWriter>(*backend);
+}
+
 class RuntimeMatchCoreSink final : public oms::MatchCoreCommandSink {
  public:
   explicit RuntimeMatchCoreSink(RiskGateway& risk_gateway)
@@ -151,7 +163,9 @@ struct TradingRuntime::Impl {
          FeedBridge& feed_bridge, RuntimeOmsEventSink& oms_event_sink,
          matchcore::TradeIdRangeAllocator& trade_id_allocator,
          trading::SeqNum first_order_seq_num,
-         trading::SeqNum first_feed_seq_num)
+         trading::SeqNum first_feed_seq_num,
+         matchcore::SnapshotPersistenceSink* persistence,
+         std::size_t snapshot_interval)
         : sequencer(first_order_seq_num),
           risk_gateway(config_store, sequencer.input_queue()),
           matchcore_sink(risk_gateway),
@@ -171,6 +185,13 @@ struct TradingRuntime::Impl {
       egress = std::make_unique<matchcore::EgressRouter>(
           queues, trade_id_allocator, feed_bridge, risk_event_sink,
           oms_event_sink, first_feed_seq_num, kTradeIdBlockSize);
+      if (persistence != nullptr) {
+        for (const std::unique_ptr<MatchShard>& shard : shards) {
+          shard->EnablePersistence(
+              *persistence, snapshot_interval,
+              [this] { return egress->last_feed_seq_num(); });
+        }
+      }
     }
 
     Sequencer sequencer;
@@ -211,11 +232,16 @@ struct TradingRuntime::Impl {
         feed_cursor(std::make_unique<FeedBus::ConsumerCursor>(feed_bus)),
         trade_id_allocator_(trade_id_allocator),
         fee_terms_(fee_terms),
+        match_snapshot_interval(options.match_snapshot_interval),
+        snapshot_writer(MakeSnapshotWriter(
+            options.match_snapshot_backend,
+            options.match_snapshot_interval)),
         core(std::make_unique<Core>(
             config_store, idempotency, pending_risk, fee_terms,
             working_store_bridge, feed_bridge, oms_event_sink,
             trade_id_allocator, options.first_order_seq_num,
-            options.first_feed_seq_num)),
+            options.first_feed_seq_num, snapshot_writer.get(),
+            options.match_snapshot_interval)),
         gap_detector(std::make_unique<feedhub::GapDetector>(
             options.first_feed_seq_num)),
         initial_order_seq_num(options.first_order_seq_num),
@@ -252,6 +278,13 @@ struct TradingRuntime::Impl {
     if (!feed_bridge.Start()) {
       started = false;
       return false;
+    }
+
+    if (snapshot_writer != nullptr) {
+      snapshot_thread = std::jthread(
+          [this](std::stop_token stop_token) {
+            snapshot_writer->Run(stop_token);
+          });
     }
 
     // 先启动下游消费者，最后开放风控和外部接单入口。
@@ -318,6 +351,11 @@ struct TradingRuntime::Impl {
     for (const std::unique_ptr<MatchShard>& shard : core->shards) {
       while (shard->ProcessAvailable(kBatchSize) != 0) {
       }
+    }
+
+    if (snapshot_thread.joinable()) {
+      snapshot_thread.request_stop();
+      snapshot_thread.join();
     }
 
     egress_thread.request_stop();
@@ -641,7 +679,8 @@ struct TradingRuntime::Impl {
           config_store, idempotency, pending_risk, fee_terms_,
           working_store_bridge, feed_bridge, oms_event_sink,
           trade_id_allocator_, next_order_seq_num,
-          next_feed_seq_num);
+          next_feed_seq_num, snapshot_writer.get(),
+          match_snapshot_interval);
     } catch (...) {
       return false;
     }
@@ -730,6 +769,17 @@ struct TradingRuntime::Impl {
         .feed_trades = feed_trades.load(std::memory_order_relaxed),
         .feed_gaps = feed_gaps.load(std::memory_order_relaxed),
         .feed_overruns = feed_overruns.load(std::memory_order_relaxed),
+        .match_journals =
+            snapshot_writer == nullptr
+                ? 0
+                : snapshot_writer->journal_count(),
+        .match_snapshots =
+            snapshot_writer == nullptr
+                ? 0
+                : snapshot_writer->snapshot_count(),
+        .match_persistence_failed =
+            snapshot_writer != nullptr &&
+            snapshot_writer->failed(),
         .last_feed_seq_num =
             last_feed_seq_num.load(std::memory_order_relaxed),
     };
@@ -875,6 +925,8 @@ struct TradingRuntime::Impl {
   std::vector<RecoveredMatch> recovered_matches;
   bool recovery_accounts_loaded{false};
   bool recovery_committed{false};
+  const std::size_t match_snapshot_interval;
+  std::unique_ptr<matchcore::AsyncSnapshotWriter> snapshot_writer;
   std::unique_ptr<Core> core;
   std::unique_ptr<feedhub::GapDetector> gap_detector;
   const trading::SeqNum initial_order_seq_num;
@@ -907,6 +959,7 @@ struct TradingRuntime::Impl {
   std::jthread egress_thread;
   std::jthread sequencer_thread;
   std::jthread decision_thread;
+  std::jthread snapshot_thread;
 
   std::atomic<std::uint64_t> risk_decisions{0};
   std::atomic<std::uint64_t> risk_completions{0};

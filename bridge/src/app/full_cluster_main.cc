@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -26,6 +27,7 @@
 
 #include "matchcore/persist/kv_snapshot_store.h"
 #include "omsledger/clearing/ledger_records.h"
+#include "omsledger/clearing/eod_reconciler.h"
 #include "omsledger/clearing/settlement_engine.h"
 #include "pd.pb.h"
 #include "raftkv/common/status.h"
@@ -48,7 +50,7 @@ constexpr trading::SymbolId kDefaultSymbolId = 7;
 constexpr std::int64_t kBuyerInitialCash = 1'000'000'000'000'000;
 constexpr std::size_t kDefaultOrderCount = 10'000;
 constexpr std::size_t kBatchPairs = 250;
-constexpr std::uint32_t kLedgerAttempts = 80;
+constexpr std::uint32_t kLedgerAttempts = 4'000;
 
 struct Options {
   std::string pd_endpoints{"127.0.0.1:19001"};
@@ -68,6 +70,15 @@ struct Options {
   std::filesystem::path result_file{
       "results/20261210-6.json"};
   bool probe_pd{false};
+  bool chaos_mode{false};
+  bool chaos_stage2{false};
+  std::size_t order_start{0};
+  std::size_t stage1_end{0};
+  std::size_t leader_fault_order{0};
+  std::size_t snapshot_interval{1024};
+  std::filesystem::path leader_fault_ready;
+  std::filesystem::path leader_fault_done;
+  std::filesystem::path process_crash_ready;
 };
 
 struct Summary {
@@ -75,6 +86,13 @@ struct Summary {
   std::size_t orders_submitted{0};
   std::size_t orders_accepted{0};
   std::size_t trade_count{0};
+  std::size_t resumed_order_count{0};
+  trading::Qty recovered_trade_qty{0};
+  std::uint64_t match_journal_count{0};
+  std::uint64_t match_snapshot_count{0};
+  bool match_persistence_failed{false};
+  bool eod_ok{false};
+  std::uint64_t eod_trade_count{0};
   std::int64_t last_feed_seq_num{0};
   tradebridge::TradingRuntimeStats stats;
   tradebridge::SystemAuditReport audit;
@@ -162,6 +180,46 @@ std::string ParseHost(std::string_view endpoint) {
   return std::string(endpoint.substr(0, separator));
 }
 
+bool WriteMarker(const std::filesystem::path& path,
+                 std::string_view content) {
+  if (path.empty()) {
+    return false;
+  }
+  std::error_code error;
+  if (!path.parent_path().empty()) {
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error) {
+      return false;
+    }
+  }
+  std::ofstream output(path, std::ios::trunc);
+  output << content;
+  output.flush();
+  return static_cast<bool>(output);
+}
+
+bool WaitForMarker(const std::filesystem::path& path,
+                   std::chrono::seconds timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (std::filesystem::exists(path)) {
+      return true;
+    }
+    std::this_thread::sleep_for(20ms);
+  }
+  return false;
+}
+
+std::string DateText(std::chrono::year_month_day date) {
+  char buffer[16]{};
+  std::snprintf(
+      buffer, sizeof(buffer), "%04d%02u%02u",
+      static_cast<int>(date.year()),
+      static_cast<unsigned>(date.month()),
+      static_cast<unsigned>(date.day()));
+  return buffer;
+}
+
 void PrintUsage(const char* program) {
   std::cerr
       << "usage: " << program << " [options]\n"
@@ -176,6 +234,15 @@ void PrintUsage(const char* program) {
       << "  --stock-code=CODE\n"
       << "  --symbol-id=ID\n"
       << "  --orders=N\n"
+      << "  --chaos-stage1\n"
+      << "  --chaos-stage2\n"
+      << "  --order-start=N\n"
+      << "  --stage1-end=N\n"
+      << "  --leader-fault-order=N\n"
+      << "  --snapshot-interval=N\n"
+      << "  --leader-fault-ready=PATH\n"
+      << "  --leader-fault-done=PATH\n"
+      << "  --process-crash-ready=PATH\n"
       << "  --result-file=PATH\n";
 }
 
@@ -191,6 +258,16 @@ bool ParseOptions(int argc, char** argv, Options* options) {
     }
     if (argument == "--probe-pd") {
       options->probe_pd = true;
+      continue;
+    }
+    if (argument == "--chaos-stage1") {
+      options->chaos_mode = true;
+      options->chaos_stage2 = false;
+      continue;
+    }
+    if (argument == "--chaos-stage2") {
+      options->chaos_mode = true;
+      options->chaos_stage2 = true;
       continue;
     }
     const std::size_t separator = argument.find('=');
@@ -245,6 +322,36 @@ bool ParseOptions(int argc, char** argv, Options* options) {
         std::cerr << "订单数必须是大于等于 2 的偶数\n";
         return false;
       }
+    } else if (name == "--order-start") {
+      if (!ParseNumber(value, &options->order_start) ||
+          options->order_start % 2 != 0) {
+        std::cerr << "订单起点必须是非负偶数\n";
+        return false;
+      }
+    } else if (name == "--stage1-end") {
+      if (!ParseNumber(value, &options->stage1_end) ||
+          options->stage1_end % 2 != 0) {
+        std::cerr << "Stage 1 终点必须是偶数\n";
+        return false;
+      }
+    } else if (name == "--leader-fault-order") {
+      if (!ParseNumber(value, &options->leader_fault_order) ||
+          options->leader_fault_order % 2 != 0) {
+        std::cerr << "Leader 故障点必须是偶数\n";
+        return false;
+      }
+    } else if (name == "--snapshot-interval") {
+      if (!ParseNumber(value, &options->snapshot_interval) ||
+          options->snapshot_interval == 0) {
+        std::cerr << "快照间隔必须大于 0\n";
+        return false;
+      }
+    } else if (name == "--leader-fault-ready") {
+      options->leader_fault_ready = std::string(value);
+    } else if (name == "--leader-fault-done") {
+      options->leader_fault_done = std::string(value);
+    } else if (name == "--process-crash-ready") {
+      options->process_crash_ready = std::string(value);
     } else if (name == "--result-file") {
       options->result_file = std::string(value);
     } else {
@@ -260,6 +367,26 @@ bool ParseOptions(int argc, char** argv, Options* options) {
       options->result_file.empty()) {
     std::cerr << "数据库、股票代码和结果路径不能为空\n";
     return false;
+  }
+  if (options->chaos_mode) {
+    const bool stage1_invalid =
+        !options->chaos_stage2 &&
+        (options->order_start != 0 ||
+         options->stage1_end <= options->order_start ||
+         options->stage1_end > options->order_count ||
+         options->leader_fault_order <= options->order_start ||
+         options->leader_fault_order >= options->stage1_end ||
+         options->leader_fault_ready.empty() ||
+         options->leader_fault_done.empty() ||
+         options->process_crash_ready.empty());
+    const bool stage2_invalid =
+        options->chaos_stage2 &&
+        (options->order_start == 0 ||
+         options->order_start >= options->order_count);
+    if (stage1_invalid || stage2_invalid) {
+      std::cerr << "混沌阶段参数非法\n";
+      return false;
+    }
   }
   return true;
 }
@@ -539,6 +666,131 @@ class SerializedLedgerFactory final
   std::unique_ptr<oms::LedgerTransactionFactory> downstream_;
 };
 
+class LedgerSnapshotKvClient final
+    : public matchcore::SnapshotKvClient {
+ public:
+  explicit LedgerSnapshotKvClient(
+      oms::LedgerTransactionFactory& factory)
+      : factory_(factory) {}
+
+  matchcore::SnapshotKvGetStatus Get(
+      std::string_view key, std::string* value) override {
+    if (value == nullptr) {
+      return matchcore::SnapshotKvGetStatus::kError;
+    }
+    for (std::uint32_t attempt = 0; attempt < kLedgerAttempts;
+         ++attempt) {
+      oms::LedgerOpenResult opened = factory_.Begin();
+      if (opened.status != oms::LedgerOpenStatus::kOpened ||
+          opened.transaction == nullptr) {
+        std::this_thread::sleep_for(10ms);
+        continue;
+      }
+      oms::LedgerReadResult read = opened.transaction->Get(key);
+      if (read.status == oms::LedgerReadStatus::kFound) {
+        if (read.value.empty()) {
+          return matchcore::SnapshotKvGetStatus::kNotFound;
+        }
+        *value = std::move(read.value);
+        return matchcore::SnapshotKvGetStatus::kOk;
+      }
+      if (read.status == oms::LedgerReadStatus::kNotFound) {
+        return matchcore::SnapshotKvGetStatus::kNotFound;
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    return matchcore::SnapshotKvGetStatus::kError;
+  }
+
+  bool Apply(std::span<const matchcore::SnapshotKvMutation>
+                 mutations) override {
+    for (std::uint32_t attempt = 0; attempt < kLedgerAttempts;
+         ++attempt) {
+      oms::LedgerOpenResult opened = factory_.Begin();
+      if (opened.status != oms::LedgerOpenStatus::kOpened ||
+          opened.transaction == nullptr) {
+        std::this_thread::sleep_for(10ms);
+        continue;
+      }
+      bool buffered = true;
+      for (const matchcore::SnapshotKvMutation& mutation : mutations) {
+        const std::string value =
+            mutation.type == matchcore::SnapshotKvMutationType::kDelete
+                ? std::string{}
+                : mutation.value;
+        if (mutation.key.empty() ||
+            !opened.transaction->Put(mutation.key, value)) {
+          buffered = false;
+          break;
+        }
+      }
+      if (!buffered) {
+        continue;
+      }
+      switch (opened.transaction->Commit()) {
+        case oms::LedgerTransaction::CommitStatus::kCommitted:
+          return true;
+        case oms::LedgerTransaction::CommitStatus::kRetryable:
+        case oms::LedgerTransaction::CommitStatus::kStorageError:
+          std::this_thread::sleep_for(10ms);
+          break;
+      }
+    }
+    return false;
+  }
+
+  bool Scan(
+      std::string_view start_key, std::string_view end_key,
+      std::vector<matchcore::SnapshotKvEntry>* entries) override {
+    if (entries == nullptr || start_key.empty()) {
+      return false;
+    }
+    std::string prefix(start_key);
+    if (!end_key.empty()) {
+      while (!prefix.empty() && !end_key.starts_with(prefix)) {
+        prefix.pop_back();
+      }
+    }
+    if (prefix.empty()) {
+      return false;
+    }
+
+    for (std::uint32_t attempt = 0; attempt < kLedgerAttempts;
+         ++attempt) {
+      oms::LedgerOpenResult opened = factory_.Begin();
+      if (opened.status != oms::LedgerOpenStatus::kOpened ||
+          opened.transaction == nullptr) {
+        std::this_thread::sleep_for(10ms);
+        continue;
+      }
+      oms::LedgerScanResult scanned =
+          opened.transaction->ScanPrefix(prefix);
+      if (scanned.status != oms::LedgerScanStatus::kOk) {
+        std::this_thread::sleep_for(10ms);
+        continue;
+      }
+      std::vector<matchcore::SnapshotKvEntry> loaded;
+      for (oms::LedgerStoredEntry& entry : scanned.entries) {
+        if (entry.key < start_key ||
+            (!end_key.empty() && entry.key >= end_key) ||
+            entry.value.empty()) {
+          continue;
+        }
+        loaded.push_back({
+            .key = std::move(entry.key),
+            .value = std::move(entry.value),
+        });
+      }
+      *entries = std::move(loaded);
+      return true;
+    }
+    return false;
+  }
+
+ private:
+  oms::LedgerTransactionFactory& factory_;
+};
+
 class PersistentIdempotencyStore final : public oms::IdempotencyStore {
  public:
   explicit PersistentIdempotencyStore(
@@ -547,11 +799,13 @@ class PersistentIdempotencyStore final : public oms::IdempotencyStore {
 
   oms::IdempotencyReadStatus Get(
       std::string_view key, std::string* value) override {
+    std::string last_error;
     for (std::uint32_t attempt = 0; attempt < kLedgerAttempts;
          ++attempt) {
       oms::LedgerOpenResult opened = factory_.Begin();
       if (opened.status != oms::LedgerOpenStatus::kOpened ||
           opened.transaction == nullptr) {
+        last_error = opened.message;
         if (opened.status == oms::LedgerOpenStatus::kRetryable) {
           std::this_thread::sleep_for(10ms);
           continue;
@@ -568,6 +822,7 @@ class PersistentIdempotencyStore final : public oms::IdempotencyStore {
         return oms::IdempotencyReadStatus::kFound;
       }
       if (read.status == oms::LedgerReadStatus::kRetryable) {
+        last_error = read.message;
         std::this_thread::sleep_for(10ms);
         continue;
       }
@@ -581,7 +836,7 @@ class PersistentIdempotencyStore final : public oms::IdempotencyStore {
       SetError("幂等记录读取状态非法");
       return oms::IdempotencyReadStatus::kError;
     }
-    SetError("幂等读取重试耗尽");
+    SetError("幂等读取重试耗尽: " + last_error);
     return oms::IdempotencyReadStatus::kError;
   }
 
@@ -1159,11 +1414,13 @@ bool SeedLedger(oms::LedgerTransactionFactory& factory,
                 trading::Price price,
                 trading::Qty seller_qty,
                 std::string* error) {
+  std::string last_error;
   for (std::uint32_t attempt = 0; attempt < kLedgerAttempts;
        ++attempt) {
     oms::LedgerOpenResult opened = factory.Begin();
     if (opened.status != oms::LedgerOpenStatus::kOpened ||
         opened.transaction == nullptr) {
+      last_error = opened.message;
       std::this_thread::sleep_for(10ms);
       continue;
     }
@@ -1180,6 +1437,7 @@ bool SeedLedger(oms::LedgerTransactionFactory& factory,
       if (read.status == oms::LedgerReadStatus::kFound) {
         ++found;
       } else if (read.status != oms::LedgerReadStatus::kNotFound) {
+        last_error = read.message;
         std::this_thread::sleep_for(10ms);
         found = 0;
         break;
@@ -1223,6 +1481,7 @@ bool SeedLedger(oms::LedgerTransactionFactory& factory,
       case oms::LedgerTransaction::CommitStatus::kCommitted:
         return true;
       case oms::LedgerTransaction::CommitStatus::kRetryable:
+        last_error = "初始化事务提交可重试";
         std::this_thread::sleep_for(10ms);
         break;
       case oms::LedgerTransaction::CommitStatus::kStorageError:
@@ -1230,7 +1489,7 @@ bool SeedLedger(oms::LedgerTransactionFactory& factory,
         return false;
     }
   }
-  *error = "初始化 OMS 账本重试耗尽";
+  *error = "初始化 OMS 账本重试耗尽: " + last_error;
   return false;
 }
 
@@ -1305,12 +1564,17 @@ bool WriteResult(const Options& options,
     return false;
   }
   output << "{\n"
-         << "  \"feature\": \"F3.2\",\n"
+         << "  \"feature\": \""
+         << (options.chaos_mode ? "F3.3" : "F3.2") << "\",\n"
          << "  \"orders_submitted\": " << summary.orders_submitted
          << ",\n"
          << "  \"orders_accepted\": " << summary.orders_accepted
          << ",\n"
+         << "  \"resumed_order_count\": "
+         << summary.resumed_order_count << ",\n"
          << "  \"trade_count\": " << summary.trade_count << ",\n"
+         << "  \"recovered_trade_qty\": "
+         << summary.recovered_trade_qty << ",\n"
          << "  \"accounts_loaded\": " << recovery.accounts_loaded
          << ",\n"
          << "  \"symbols_recovered\": " << recovery.symbols_recovered
@@ -1324,6 +1588,13 @@ bool WriteResult(const Options& options,
          << "  \"feed_trades\": " << summary.stats.feed_trades << ",\n"
          << "  \"feed_gaps\": " << summary.stats.feed_gaps << ",\n"
          << "  \"feed_overruns\": " << summary.stats.feed_overruns
+         << ",\n"
+         << "  \"match_journals\": " << summary.match_journal_count
+         << ",\n"
+         << "  \"match_snapshots\": "
+         << summary.match_snapshot_count << ",\n"
+         << "  \"match_persistence_failed\": "
+         << (summary.match_persistence_failed ? "true" : "false")
          << ",\n"
          << "  \"last_feed_seq_num\": "
          << summary.stats.last_feed_seq_num << ",\n"
@@ -1340,8 +1611,16 @@ bool WriteResult(const Options& options,
          << "  \"inv_4_volume\": "
          << (summary.audit.trade_volume.passed ? "true" : "false")
          << ",\n"
+         << "  \"eod_ok\": "
+         << (summary.eod_ok ? "true" : "false") << ",\n"
+         << "  \"eod_trade_count\": " << summary.eod_trade_count
+         << ",\n"
          << "  \"result\": \""
-         << (summary.audit.ok() ? "PASS" : "FAIL") << "\"\n"
+         << (summary.audit.ok() &&
+                     (!options.chaos_mode || summary.eod_ok)
+                 ? "PASS"
+                 : "FAIL")
+         << "\"\n"
          << "}\n";
   return static_cast<bool>(output);
 }
@@ -1381,13 +1660,37 @@ bool Run(const Options& options, Summary* summary,
   const trading::Qty seller_qty =
       static_cast<trading::Qty>(options.order_count / 2);
 
-  SerializedLedgerFactory ledger(
-      std::make_unique<MemoryLedgerFactory>());
-  if (!SeedLedger(ledger, options.symbol_id, trade_price,
+  PdRangeReserver reserver(options.pd_endpoints);
+  if (options.chaos_mode) {
+    std::uint64_t first_id = 0;
+    const raftkv::Status status =
+        reserver.Reserve(1, &first_id);
+    if (!status.ok() || first_id == 0) {
+      *error = "RaftPD Leader 探活失败: " + status.ToString();
+      return false;
+    }
+  }
+  std::unique_ptr<oms::LedgerTransactionFactory> ledger_factory;
+  if (options.chaos_mode) {
+    oms::RaftProxyTransactionOptions transaction_options;
+    transaction_options.pd_endpoint = reserver.LeaderEndpoint();
+    transaction_options.rpc_timeout_ms = 2'000;
+    transaction_options.max_attempts = 100;
+    transaction_options.initial_backoff_ms = 10;
+    transaction_options.max_backoff_ms = 500;
+    transaction_options.lock_ttl_ms = 3'000;
+    ledger_factory =
+        oms::CreateRaftProxyTransactionFactory(
+            std::move(transaction_options));
+  } else {
+    ledger_factory = std::make_unique<MemoryLedgerFactory>();
+  }
+  SerializedLedgerFactory ledger(std::move(ledger_factory));
+  if (!options.chaos_stage2 &&
+      !SeedLedger(ledger, options.symbol_id, trade_price,
                   seller_qty, error)) {
     return false;
   }
-  PdRangeReserver reserver(options.pd_endpoints);
   raftpd::IdAllocator order_ids(
       [&reserver](std::uint32_t count, std::uint64_t* first_id) {
         return reserver.Reserve(count, first_id);
@@ -1404,12 +1707,30 @@ bool Run(const Options& options, Summary* summary,
   ZeroFeeProvider fees;
   PersistentWorkingStore working_store(ledger);
   PersistentReportSink report_sink(ledger);
+  std::unique_ptr<LedgerSnapshotKvClient> snapshot_client;
+  std::unique_ptr<matchcore::KvSnapshotStore> snapshot_store;
+  std::unique_ptr<matchcore::SnapshotBackend> snapshot_backend;
+  if (options.chaos_mode) {
+    snapshot_client =
+        std::make_unique<LedgerSnapshotKvClient>(ledger);
+    snapshot_store =
+        std::make_unique<matchcore::KvSnapshotStore>(
+            *snapshot_client);
+    snapshot_backend = std::move(snapshot_store);
+  } else {
+    snapshot_backend = std::make_unique<EmptySnapshotBackend>();
+  }
+  tradebridge::TradingRuntimeOptions runtime_options;
+  runtime_options.match_snapshot_backend =
+      options.chaos_mode ? snapshot_backend.get() : nullptr;
+  runtime_options.match_snapshot_interval =
+      options.chaos_mode ? options.snapshot_interval : 0;
   tradebridge::TradingRuntime runtime(
       config_client, risk_config, idempotency_store, order_ids,
-      fees, working_store, report_sink, trade_ids);
-  EmptySnapshotBackend snapshot_backend;
+      fees, working_store, report_sink, trade_ids,
+      std::move(runtime_options));
   tradebridge::RecoveryOrchestrator recovery(
-      runtime, order_ids, trade_ids, ledger, snapshot_backend,
+      runtime, order_ids, trade_ids, ledger, *snapshot_backend,
       {
           .raft_pd =
               [&reserver] {
@@ -1433,13 +1754,58 @@ bool Run(const Options& options, Summary* summary,
     *error = "启动恢复失败: " + recovery_result.message;
     return false;
   }
+  std::string recovered_ledger_error;
+  const std::optional<tradebridge::OmsLedgerAuditSnapshot>
+      recovered_ledger =
+          tradebridge::SystemInvariantAuditor::CaptureLedger(
+              ledger, &recovered_ledger_error);
+  if (!recovered_ledger.has_value()) {
+    *error = "无法读取恢复前账本: " + recovered_ledger_error;
+    runtime.Shutdown();
+    return false;
+  }
+  for (const auto& [symbol_id, qty] :
+       recovered_ledger->trade_qty) {
+    if (symbol_id == options.symbol_id) {
+      summary->recovered_trade_qty += qty;
+    }
+  }
   const std::uint64_t timestamp_base =
       static_cast<std::uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(
-              std::chrono::system_clock::now().time_since_epoch())
+              std::chrono::sys_days{
+                  replay.bars().front().trade_date}
+                  .time_since_epoch())
               .count());
-  std::uint64_t req_id = 1;
-  for (std::size_t pair = 0; pair < options.order_count / 2; ++pair) {
+  const std::size_t begin_order =
+      options.chaos_mode ? options.order_start : 0;
+  const std::size_t end_order =
+      options.chaos_mode && !options.chaos_stage2
+          ? options.stage1_end
+          : options.order_count;
+  std::uint64_t req_id = begin_order + 1;
+  bool leader_fault_marked = false;
+  std::size_t accepted_orders = begin_order;
+  for (std::size_t pair = begin_order / 2;
+       pair < end_order / 2; ++pair) {
+    const std::size_t submitted_orders = pair * 2;
+    if (options.chaos_mode && !options.chaos_stage2 &&
+        !leader_fault_marked &&
+        submitted_orders >= options.leader_fault_order) {
+      if (!WriteMarker(
+              options.leader_fault_ready,
+              "leader-fault-ready\n")) {
+        *error = "无法写入 Leader 故障屏障";
+        runtime.Shutdown();
+        return false;
+      }
+      leader_fault_marked = true;
+      if (!WaitForMarker(options.leader_fault_done, 120s)) {
+        *error = "等待 RaftKV 新 Leader 超时";
+        runtime.Shutdown();
+        return false;
+      }
+    }
     const std::uint64_t sell_req_id = req_id++;
     oms::OrderPipelineResult sell = runtime.Submit(NewOrder(
         sell_req_id, kSellerAccount, trading::Side::kSell,
@@ -1458,6 +1824,7 @@ bool Run(const Options& options, Summary* summary,
       runtime.Shutdown();
       return false;
     }
+    ++accepted_orders;
     const std::uint64_t buy_req_id = req_id++;
     oms::OrderPipelineResult buy = runtime.Submit(NewOrder(
         buy_req_id, kBuyerAccount, trading::Side::kBuy,
@@ -1476,6 +1843,7 @@ bool Run(const Options& options, Summary* summary,
       runtime.Shutdown();
       return false;
     }
+    ++accepted_orders;
     if ((pair + 1) % kBatchPairs == 0 &&
         !WaitForEmptyAsks(runtime, options.symbol_id)) {
       *error = "撮合队列未在批次边界排空";
@@ -1488,13 +1856,89 @@ bool Run(const Options& options, Summary* summary,
     runtime.Shutdown();
     return false;
   }
+  if (options.chaos_mode && !options.chaos_stage2) {
+    if (!leader_fault_marked) {
+      *error = "Stage 1 未触发 Leader 故障屏障";
+      runtime.Shutdown();
+      return false;
+    }
+    const auto persistence_deadline =
+        std::chrono::steady_clock::now() + 300s;
+    while (std::chrono::steady_clock::now() <
+           persistence_deadline) {
+      const tradebridge::TradingRuntimeStats stats =
+          runtime.Stats();
+      if (stats.match_persistence_failed) {
+        *error = "撮合快照或 WAL 持久化失败";
+        runtime.Shutdown();
+        return false;
+      }
+      const std::uint64_t expected_reports =
+          accepted_orders + accepted_orders / 2;
+      if (stats.match_journals >= accepted_orders &&
+          stats.match_snapshots >= 2 &&
+          stats.oms_reports >= expected_reports &&
+          stats.oms_dispatch_failures == 0) {
+        std::string ledger_error;
+        const std::optional<tradebridge::OmsLedgerAuditSnapshot>
+            crash_ledger =
+                tradebridge::SystemInvariantAuditor::CaptureLedger(
+                    ledger, &ledger_error);
+        if (!crash_ledger.has_value()) {
+          *error = "进程故障前账本不可读: " + ledger_error;
+          runtime.Shutdown();
+          return false;
+        }
+        trading::Qty settled_qty = 0;
+        for (const auto& [symbol_id, qty] :
+             crash_ledger->trade_qty) {
+          if (symbol_id == options.symbol_id) {
+            settled_qty += qty;
+          }
+        }
+        if (settled_qty <
+            static_cast<trading::Qty>(accepted_orders / 2)) {
+          std::this_thread::sleep_for(20ms);
+          continue;
+        }
+        const std::string marker =
+            "process-crash-ready journals=" +
+            std::to_string(stats.match_journals) +
+            " snapshots=" +
+            std::to_string(stats.match_snapshots) +
+            " settled_qty=" + std::to_string(settled_qty) + "\n";
+        if (!WriteMarker(options.process_crash_ready, marker)) {
+          *error = "无法写入进程故障屏障";
+          runtime.Shutdown();
+          return false;
+        }
+        std::cout << "chaos stage 1 ready for SIGKILL"
+                  << " journals=" << stats.match_journals
+                  << " snapshots=" << stats.match_snapshots << '\n';
+        while (true) {
+          std::this_thread::sleep_for(1s);
+        }
+      }
+      std::this_thread::sleep_for(20ms);
+    }
+    *error = "撮合持久化未在期限内排空";
+    runtime.Shutdown();
+    return false;
+  }
   runtime.Shutdown();
 
-  const std::optional<tradebridge::TradingRuntimeAuditSnapshot>
+  std::optional<tradebridge::TradingRuntimeAuditSnapshot>
       runtime_snapshot = runtime.CaptureAuditSnapshot();
   if (!runtime_snapshot.has_value()) {
     *error = "无法采集 Runtime 审计快照";
     return false;
+  }
+  if (options.chaos_stage2) {
+    for (const auto& [symbol_id, qty] :
+         recovered_ledger->trade_qty) {
+      runtime_snapshot->feedhub_trade_qty[symbol_id] += qty;
+      runtime_snapshot->matchcore_trade_qty[symbol_id] += qty;
+    }
   }
   std::string ledger_error;
   const std::optional<tradebridge::OmsLedgerAuditSnapshot>
@@ -1518,9 +1962,20 @@ bool Run(const Options& options, Summary* summary,
   };
   summary->accounts_loaded = recovery_result.accounts_loaded;
   summary->orders_submitted = options.order_count;
-  summary->orders_accepted = options.order_count;
+  summary->orders_accepted = accepted_orders;
+  summary->resumed_order_count = begin_order;
   summary->stats = runtime.Stats();
-  summary->trade_count = summary->stats.feed_trades;
+  summary->match_journal_count = summary->stats.match_journals;
+  summary->match_snapshot_count = summary->stats.match_snapshots;
+  summary->match_persistence_failed =
+      summary->stats.match_persistence_failed;
+  for (const auto& [symbol_id, qty] :
+       ledger_snapshot->trade_qty) {
+    if (symbol_id == options.symbol_id) {
+      summary->trade_count +=
+          static_cast<std::size_t>(qty);
+    }
+  }
   summary->last_feed_seq_num = summary->stats.last_feed_seq_num;
   summary->audit =
       tradebridge::SystemInvariantAuditor::Audit(audit_input);
@@ -1540,6 +1995,26 @@ bool Run(const Options& options, Summary* summary,
     }
     static_cast<void>(WriteResult(options, *recovery_output, *summary));
     return false;
+  }
+  if (options.chaos_stage2) {
+    oms::EodReconciler reconciler(
+        ledger,
+        {
+            .max_attempts = 800,
+            .retry_delay = std::chrono::milliseconds(50),
+            .schedule_interval = std::chrono::hours{24},
+            .date_provider = {},
+        });
+    const oms::EodResult eod = reconciler.Reconcile(
+        DateText(replay.bars().front().trade_date));
+    summary->eod_ok = eod.ok();
+    summary->eod_trade_count = eod.report.trade_count;
+    if (!summary->eod_ok) {
+      *error = "日终对账失败: " + eod.message;
+      static_cast<void>(
+          WriteResult(options, *recovery_output, *summary));
+      return false;
+    }
   }
   return true;
 }
@@ -1575,13 +2050,17 @@ int main(int argc, char** argv) {
     tradebridge::RecoveryResult recovery;
     std::string error;
     if (!Run(options, &summary, &recovery, &error)) {
-      std::cerr << "TradeBridge F3.2 失败: " << error << '\n';
+      std::cerr << "TradeBridge "
+                << (options.chaos_mode ? "F3.3" : "F3.2")
+                << " 失败: " << error << '\n';
       return 1;
     }
     if (!WriteResult(options, recovery, summary)) {
       return 1;
     }
-    std::cout << "TradeBridge F3.2 PASS"
+    std::cout << "TradeBridge "
+              << (options.chaos_mode ? "F3.3" : "F3.2")
+              << " PASS"
               << " orders=" << summary.orders_submitted
               << " trades=" << summary.trade_count
               << " accounts=" << summary.accounts_loaded
@@ -1589,7 +2068,9 @@ int main(int argc, char** argv) {
               << " result=" << options.result_file << '\n';
     return 0;
   } catch (const std::exception& error) {
-    std::cerr << "TradeBridge F3.2 异常: " << error.what() << '\n';
+    std::cerr << "TradeBridge "
+              << (options.chaos_mode ? "F3.3" : "F3.2")
+              << " 异常: " << error.what() << '\n';
     return 1;
   }
 }

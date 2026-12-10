@@ -6,6 +6,8 @@
   撮合恢复和接单放行的顺序完成启动恢复。
 - [FullClusterRunner](runtime/full_cluster_runner.md)：一键启动完整依赖集群并
   执行 1 万笔订单和日终不变量审计。
+- [FullClusterChaos](runtime/full_cluster_chaos.md)：执行 RaftKV Leader
+  `kill -9`、TradeBridge 进程崩溃重启和三轮联合不变量审计。
 - [FeedBridge](runtime/feed_bridge.md)：把 Egress 行情帧送入 FeedHub，支持
   进程内、本地回环 TCP 和 UDP 回放。
 - [AShareReplayDriver](replay/ashare_replay_driver.md)：从 DuckDB A 股日线生成

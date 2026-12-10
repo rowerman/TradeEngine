@@ -30,6 +30,9 @@ struct TradingRuntimeOptions {
   FeedBridgeMode feed_transport{FeedBridgeMode::kInProcess};
   trading::SeqNum first_order_seq_num{1};
   trading::SeqNum first_feed_seq_num{1};
+  // 同时设置后端和间隔后启用撮合 WAL 与周期快照。
+  matchcore::SnapshotBackend* match_snapshot_backend{nullptr};
+  std::size_t match_snapshot_interval{0};
 };
 
 struct TradingRuntimeStats {
@@ -42,6 +45,9 @@ struct TradingRuntimeStats {
   std::uint64_t feed_trades{0};
   std::uint64_t feed_gaps{0};
   std::uint64_t feed_overruns{0};
+  std::uint64_t match_journals{0};
+  std::uint64_t match_snapshots{0};
+  bool match_persistence_failed{false};
   trading::SeqNum last_feed_seq_num{0};
 };
 

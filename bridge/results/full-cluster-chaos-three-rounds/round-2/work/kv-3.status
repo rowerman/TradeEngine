@@ -1,0 +1,1 @@
+node_id=3 role=follower leader_id=2 term=2 commit=126 applied=126 running=true voters=1,2,3

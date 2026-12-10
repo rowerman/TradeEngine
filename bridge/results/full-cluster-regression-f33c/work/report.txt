@@ -1,0 +1,12 @@
+F3.2 full trading cluster report
+result_file=results/20261210-6-regression.json
+run_dir=results/full-cluster-regression-f33c
+orders=20
+  "trade_count": 10,
+  "accounts_loaded": 2,
+  "feed_gaps": 0,
+  "inv_1_cash": true,
+  "inv_2_position": true,
+  "inv_3_l2": true,
+  "inv_4_volume": true,
+  "result": "PASS"

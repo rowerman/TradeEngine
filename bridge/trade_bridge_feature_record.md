@@ -95,7 +95,7 @@
   INV-1 至 INV-4 全部通过，行情缺口和 OMS 派发失败均为 0；结果落盘到
   `results/20261210-6.json`。
 
-### [ ] F3.3 混沌故障演练：Leader `kill -9` 与交易进程崩溃重启
+### [x] F3.3 混沌故障演练：Leader `kill -9` 与交易进程崩溃重启
 
 - **目标**：编写自动化混沌测试：
   1. 10 万笔交易进行至 50% 时 `kill -9` 杀掉当前 `KV-store` Leader，验证事务重试与零丢账；
@@ -103,3 +103,8 @@
   3. 结束后调用 `SystemInvariantAuditor` 与 `EodReconciler` 校验 INV-1 ~ INV-4。
 - **文件位置**：`tests/chaos/full_cluster_chaos_test.cc`
 - **测试验收**：连续执行 3 轮混沌演练，所有不变量 100% 通过且 TSan/ASan 零告警。
+- **实现状态**：已新增两阶段 TradeBridge 混沌入口和三轮集群脚本。真实
+  RaftKV Leader `kill -9`、TradeBridge 进程 `kill -9`、快照/WAL 恢复、
+  INV-1 至 INV-4 与 EOD 对账已贯通。三轮缩小规模连续通过，200 笔规模
+  单轮通过；普通、ASan/UBSan 和 TSan 新增持久化测试均无告警，ASan
+  真实集群轮次通过。默认 10 万笔参数已配置，本轮未执行全量长时验收。

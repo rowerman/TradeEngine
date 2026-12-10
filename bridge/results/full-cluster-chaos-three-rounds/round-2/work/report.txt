@@ -1,0 +1,17 @@
+round=2
+leader_failed=1
+leader_new=2
+stage1_barrier=process-crash-ready journals=14 snapshots=2 settled_qty=7 
+  "orders_submitted": 20,
+  "orders_accepted": 20,
+  "trade_count": 10,
+  "feed_gaps": 0,
+  "match_journals": 6,
+  "match_snapshots": 1,
+  "inv_1_cash": true,
+  "inv_2_position": true,
+  "inv_3_l2": true,
+  "inv_4_volume": true,
+  "eod_ok": true,
+  "eod_trade_count": 10,
+  "result": "PASS"

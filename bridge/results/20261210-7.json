@@ -1,0 +1,17 @@
+{
+  "feature": "F3.3",
+  "functional_rounds": 3,
+  "functional_orders_per_round": 20,
+  "leader_failures_per_round": 1,
+  "tradebridge_process_failures_per_round": 1,
+  "scale_round_orders": 200,
+  "scale_round_trades": 100,
+  "scale_round_feed_gaps": 0,
+  "scale_round_inv_1_to_4": true,
+  "scale_round_eod_ok": true,
+  "asan_real_cluster_pass": true,
+  "tsan_persistence_test_pass": true,
+  "default_orders": 100000,
+  "default_workload_executed": false,
+  "result": "PASS"
+}

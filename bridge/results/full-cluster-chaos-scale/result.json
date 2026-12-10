@@ -1,0 +1,9 @@
+{
+  "feature": "F3.3",
+  "rounds": 1,
+  "orders_per_round": 200,
+  "leader_fault_order": 100,
+  "process_crash_order": 140,
+  "snapshot_interval": 20,
+  "result": "PASS"
+}
