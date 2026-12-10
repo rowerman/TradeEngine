@@ -5,12 +5,15 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <span>
 
 #include "feedhub/book/l2_order_book.h"
 #include "matchcore/engine/egress_router.h"
+#include "matchcore/persist/kv_snapshot_store.h"
 #include "omsledger/coro/order_pipeline.h"
 #include "omsledger/coro/report_dispatcher.h"
 #include "omsledger/state/idempotency.h"
+#include "riskgate/account/account_context.h"
 #include "riskgate/common/risk_config.h"
 #include "riskgate/gateway/config_kv_store.h"
 #include "tradebridge/audit/system_invariant_auditor.h"
@@ -25,6 +28,8 @@ namespace tradebridge {
 struct TradingRuntimeOptions {
   std::size_t report_queue_capacity{8192};
   FeedBridgeMode feed_transport{FeedBridgeMode::kInProcess};
+  trading::SeqNum first_order_seq_num{1};
+  trading::SeqNum first_feed_seq_num{1};
 };
 
 struct TradingRuntimeStats {
@@ -38,6 +43,11 @@ struct TradingRuntimeStats {
   std::uint64_t feed_gaps{0};
   std::uint64_t feed_overruns{0};
   trading::SeqNum last_feed_seq_num{0};
+};
+
+struct TradingRuntimeRecoveryCursor {
+  trading::SeqNum next_order_seq_num{1};
+  trading::SeqNum next_feed_seq_num{1};
 };
 
 // 进程内全链路运行时，负责模块接线、线程启停和队列排空。
@@ -66,6 +76,20 @@ class TradingRuntime {
   bool SetAvailablePosition(trading::AccountId account_id,
                             trading::SymbolId symbol_id,
                             trading::Qty available_qty);
+
+  // 启动前批量安装 OMS 导出的权威账户、持仓和冻结状态。
+  bool LoadRecoveredAccounts(
+      std::span<const riskgate::AccountInitialState> accounts);
+
+  // 启动前从最新快照和 WAL 加载单标的订单簿。
+  bool RecoverMatchState(trading::SymbolId symbol_id,
+                         matchcore::SnapshotBackend& backend);
+
+  // 安装全部恢复结果，并续接订单定序和行情序号。
+  bool CommitRecovery();
+
+  // 返回恢复提交后的下一订单定序号和下一行情序号。
+  [[nodiscard]] TradingRuntimeRecoveryCursor RecoveryCursor() const;
 
   // 运行时只允许启动一次；启动成功后开始接收订单。
   bool Start();

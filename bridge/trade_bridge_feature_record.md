@@ -73,11 +73,16 @@
 
 ## Phase 3：对接现有 Raft 三件套与混沌故障演练
 
-### [ ] F3.1 四阶段启动恢复屏障（`RecoveryOrchestrator`）
+### [x] F3.1 四阶段启动恢复屏障（`RecoveryOrchestrator`）
 
 - **目标**：基于 `std::latch` 实现严格按序的 4 阶段启动恢复：1. 探活 `RaftPD/KV-store/RaftProxy` 并从 `RaftPD::IdAllocator` 预分配新号段续接 `order_id`/`trade_id` → 2. `OmsLedger` 恢复权威账本并灌入 `RiskGate` → 3. `MatchCore` 加载最新 `snap_id` 快照+重放 WAL、续接 `feed_seq_num` 并推送初始 L2 快照给 `FeedHub` → 4. 放开外部接单闸门。
 - **文件位置**：`include/tradebridge/runtime/recovery_orchestrator.h`、`src/runtime/recovery_orchestrator.cc`
 - **测试验收**：模拟冷启动与中途强杀重启，验证所有模块完成对齐前外部请求被阻塞或拒绝，恢复后状态 100% 一致。
+- **实现状态**：已新增 `RecoveryOrchestrator`，使用 `std::latch` 同步三路存储
+  探活，并在账本恢复前验证订单号、成交号段。OMS `StateExporter` 导出的账户、
+  持仓和活跃冻结状态一次性灌入 RiskGate；MatchCore 最新快照和 WAL 逐标的恢复，
+  订单定序号、行情序号及 FeedHub 初始 L2 均在接单前对齐。冷启动、快照/WAL
+  重启及四类恢复失败路径通过，结果落盘到 `results/20261210-5-*`。
 
 ### [ ] F3.2 7 组件一键联调脚本（`run_full_trading_cluster.sh`）
 

@@ -17,6 +17,7 @@
 运行时负责：
 
 - 在启动前注册账户资金与持仓；
+- 在启动前安装 OMS 恢复账户、MatchCore 快照/WAL 和连续序号；
 - 启动 OMS 回报、风控决策、定序、撮合、Egress 和 FeedHub 消费线程；
 - 通过可配置的 `FeedBridge` 选择进程内、本地回环 TCP 或 UDP 行情传输；
 - 通过 `std::future` 返回每笔 OMS 协程的最终处理结果；
@@ -26,6 +27,10 @@
 ## 对外接口
 
 - `RegisterAccount()`、`SetAvailablePosition()`：启动前初始化 RiskGate 内存状态。
+- `LoadRecoveredAccounts()`：启动前批量安装 OMS 导出的权威账户状态。
+- `RecoverMatchState()`：启动前加载单标的订单簿、快照世代和 WAL 位点。
+- `CommitRecovery()`：安装全部恢复结果，续接订单定序号与行情序号。
+- `RecoveryCursor()`：读取恢复后的下一订单定序号和下一行情序号。
 - `Start()`：一次性启动全部线程；失败或重复启动返回 `false`。
 - `UpdateRiskConfig()`：原子更新 RiskGate 内存配置并写入配置 KV。
 - `Submit()`：提交新单或撤单，返回 `std::future<OrderPipelineResult>`。
@@ -46,6 +51,10 @@
 ## 启停约束
 
 - 账户和持仓必须在 `Start()` 前注册。
+- 恢复接口同样只能在 `Start()` 前调用；恢复提交时重建核心流水线并使用恢复
+  位点作为起点。
+- 初始 L2 快照在启动前直接安装到 FeedHub 镜像；首个实时行情帧从最后一个
+  快照帧之后继续。
 - 所有已提交请求必须等待 future 完成后才能调用 `Shutdown()`；运行时据此确认
   风控协程已结束。
 - 停机顺序为：停止接单和风控请求，排空 Sequencer、MatchingShard、Egress，
@@ -53,6 +62,7 @@
 - MatchingShard 线程退出后必须补处理输入队列残留命令，避免 future 完成后
   最后一笔命令尚未撮合就被停机截断。
 - `TradingRuntime` 只能启动一次，未实现原地重启。
+- 恢复失败时接单闸门保持关闭；不得用失败实例继续接单。
 
 ## 联调结果
 

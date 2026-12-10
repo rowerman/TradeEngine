@@ -2,6 +2,8 @@
 
 - [TradingRuntime](runtime/trading_runtime.md)：四业务模块的进程内接线、线程启停和
   回报闭环。
+- [RecoveryOrchestrator](runtime/recovery_orchestrator.md)：按存储探活、OMS 恢复、
+  撮合恢复和接单放行的顺序完成启动恢复。
 - [FeedBridge](runtime/feed_bridge.md)：把 Egress 行情帧送入 FeedHub，支持
   进程内、本地回环 TCP 和 UDP 回放。
 - [AShareReplayDriver](replay/ashare_replay_driver.md)：从 DuckDB A 股日线生成

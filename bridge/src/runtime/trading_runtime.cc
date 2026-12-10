@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <exception>
 #include <future>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -141,6 +142,52 @@ class RuntimeWorkingStore final : public oms::OrderWorkingStore {
 }  // namespace
 
 struct TradingRuntime::Impl {
+  struct Core {
+    Core(riskgate::ConfigKvStore& config_store,
+         oms::IdempotencyGuard& idempotency,
+         oms::PendingRiskTable& pending_risk,
+         oms::OrderFeeTermsProvider& fee_terms,
+         oms::OrderWorkingStore& working_store,
+         FeedBridge& feed_bridge, RuntimeOmsEventSink& oms_event_sink,
+         matchcore::TradeIdRangeAllocator& trade_id_allocator,
+         trading::SeqNum first_order_seq_num,
+         trading::SeqNum first_feed_seq_num)
+        : sequencer(first_order_seq_num),
+          risk_gateway(config_store, sequencer.input_queue()),
+          matchcore_sink(risk_gateway),
+          order_pipeline(
+              idempotency, pending_risk,
+              [this](const trading::RiskOrderRequest& request) {
+                return risk_gateway.Submit(request);
+              },
+              fee_terms, working_store, matchcore_sink),
+          risk_event_sink(risk_gateway) {
+      queues.fill(nullptr);
+      for (std::size_t index = 0; index < kMatchShardCount; ++index) {
+        shards[index] =
+            std::make_unique<MatchShard>(sequencer.ShardQueue(index));
+        queues[index] = &shards[index]->output_queue();
+      }
+      egress = std::make_unique<matchcore::EgressRouter>(
+          queues, trade_id_allocator, feed_bridge, risk_event_sink,
+          oms_event_sink, first_feed_seq_num, kTradeIdBlockSize);
+    }
+
+    Sequencer sequencer;
+    RiskGateway risk_gateway;
+    RuntimeMatchCoreSink matchcore_sink;
+    oms::OrderCoroPipeline order_pipeline;
+    riskgate::MatchCoreEventAdapter risk_event_sink;
+    std::array<std::unique_ptr<MatchShard>, kMatchShardCount> shards;
+    std::array<matchcore::EgressQueue*, kMatchShardCount> queues;
+    std::unique_ptr<matchcore::EgressRouter> egress;
+  };
+
+  struct RecoveredMatch {
+    trading::SymbolId symbol_id{0};
+    matchcore::RecoveryResult<kOrderCapacityPerShard> result;
+  };
+
   Impl(riskgate::RiskConfigKvClient& config_client,
        const riskgate::RiskConfig& initial_config,
        oms::IdempotencyStore& idempotency_store,
@@ -151,35 +198,32 @@ struct TradingRuntime::Impl {
        matchcore::TradeIdRangeAllocator& trade_id_allocator,
        TradingRuntimeOptions options)
       : config_store(config_client, initial_config),
-        risk_gateway(config_store, sequencer.input_queue()),
         report_dispatcher(report_transaction,
                           options.report_queue_capacity),
         working_store_bridge(working_store, report_dispatcher,
                              report_mutex),
-        matchcore_sink(risk_gateway),
         idempotency(idempotency_store, order_id_allocator),
-        order_pipeline(
-            idempotency, pending_risk,
-            [this](const trading::RiskOrderRequest& request) {
-              return risk_gateway.Submit(request);
-            },
-            fee_terms, working_store_bridge, matchcore_sink),
+        pending_risk(),
         feed_bridge(feed_bus,
                     {.mode = options.feed_transport}),
-        risk_event_sink(risk_gateway),
         oms_event_sink(report_dispatcher, trade_volume_mutex,
                        matchcore_trade_qty),
-        feed_cursor(std::make_unique<FeedBus::ConsumerCursor>(feed_bus)) {
-    queues.fill(nullptr);
-    for (std::size_t index = 0; index < kMatchShardCount; ++index) {
-      shards[index] = std::make_unique<MatchShard>(
-          sequencer.ShardQueue(index));
-      queues[index] = &shards[index]->output_queue();
-    }
-    egress = std::make_unique<matchcore::EgressRouter>(
-        queues, trade_id_allocator, feed_bridge, risk_event_sink,
-        oms_event_sink, 1, kTradeIdBlockSize);
-  }
+        feed_cursor(std::make_unique<FeedBus::ConsumerCursor>(feed_bus)),
+        trade_id_allocator_(trade_id_allocator),
+        fee_terms_(fee_terms),
+        core(std::make_unique<Core>(
+            config_store, idempotency, pending_risk, fee_terms,
+            working_store_bridge, feed_bridge, oms_event_sink,
+            trade_id_allocator, options.first_order_seq_num,
+            options.first_feed_seq_num)),
+        gap_detector(std::make_unique<feedhub::GapDetector>(
+            options.first_feed_seq_num)),
+        initial_order_seq_num(options.first_order_seq_num),
+        initial_feed_seq_num(options.first_feed_seq_num),
+        cursor{
+            .next_order_seq_num = options.first_order_seq_num,
+            .next_feed_seq_num = options.first_feed_seq_num,
+        } {}
 
   bool BeginSubmission() {
     std::lock_guard lock(submission_mutex);
@@ -218,23 +262,23 @@ struct TradingRuntime::Impl {
     for (std::size_t index = 0; index < kMatchShardCount; ++index) {
       shard_threads[index] = std::jthread(
           [this, index](std::stop_token stop_token) {
-            shards[index]->Run(stop_token);
+            core->shards[index]->Run(stop_token);
           });
     }
     egress_thread = std::jthread(
         [this](std::stop_token stop_token) {
-          egress->Run(stop_token);
+          core->egress->Run(stop_token);
         });
     sequencer_thread = std::jthread(
         [this](std::stop_token stop_token) {
-          sequencer.Run(stop_token);
+          core->sequencer.Run(stop_token);
         });
     decision_thread = std::jthread(
         [this](std::stop_token stop_token) {
           RunRiskDecisions(stop_token);
         });
 
-    if (!risk_gateway.Start()) {
+    if (!core->risk_gateway.Start()) {
       throw std::runtime_error("RiskGate 启动失败");
     }
 
@@ -261,7 +305,7 @@ struct TradingRuntime::Impl {
 
     sequencer_thread.request_stop();
     sequencer_thread.join();
-    while (sequencer.DispatchBatch(kBatchSize) != 0) {
+    while (core->sequencer.DispatchBatch(kBatchSize) != 0) {
     }
 
     for (std::jthread& worker : shard_threads) {
@@ -271,7 +315,7 @@ struct TradingRuntime::Impl {
       worker.join();
     }
     // 定序器已把命令放入 shard 通道，线程停止后仍需补处理残留命令。
-    for (const std::unique_ptr<MatchShard>& shard : shards) {
+    for (const std::unique_ptr<MatchShard>& shard : core->shards) {
       while (shard->ProcessAvailable(kBatchSize) != 0) {
       }
     }
@@ -282,7 +326,7 @@ struct TradingRuntime::Impl {
     // Egress 已停止生产，关闭桥接并排空网络接收线程。
     feed_bridge.Close();
 
-    risk_gateway.Stop();
+    core->risk_gateway.Stop();
 
     report_thread.request_stop();
     report_thread.join();
@@ -302,7 +346,7 @@ struct TradingRuntime::Impl {
     std::vector<trading::RiskDecision> decisions;
     const auto process = [this, &decisions] {
       const std::size_t count =
-          risk_gateway.PopDecisions(decisions, kBatchSize);
+          core->risk_gateway.PopDecisions(decisions, kBatchSize);
       for (const trading::RiskDecision& decision : decisions) {
         risk_decisions.fetch_add(1, std::memory_order_relaxed);
         // 风控结果在回调线程直接恢复对应 OMS 协程。
@@ -334,7 +378,7 @@ struct TradingRuntime::Impl {
       std::shared_ptr<SubmissionState> state) {
     try {
       state->promise.set_value(
-          co_await order_pipeline.Submit(std::move(request)));
+          co_await core->order_pipeline.Submit(std::move(request)));
     } catch (...) {
       state->promise.set_exception(std::current_exception());
     }
@@ -388,7 +432,7 @@ struct TradingRuntime::Impl {
     feed_frames.fetch_add(1, std::memory_order_relaxed);
     last_feed_seq_num.store(frame.feed_seq_num,
                             std::memory_order_relaxed);
-    if (gap_detector.OnSequence(frame.feed_seq_num) ==
+    if (gap_detector->OnSequence(frame.feed_seq_num) ==
         feedhub::GapStatus::kGapDetected) {
       feed_gaps.fetch_add(1, std::memory_order_relaxed);
     }
@@ -438,6 +482,237 @@ struct TradingRuntime::Impl {
           .qty = frame.qty,
       }));
     }
+  }
+
+  bool LoadRecoveredAccounts(
+      std::span<const riskgate::AccountInitialState> accounts) {
+    std::lock_guard lock(lifecycle_mutex);
+    if (started || stopped || recovery_committed ||
+        recovery_accounts_loaded) {
+      return false;
+    }
+    if (!core->risk_gateway.LoadInitialState(accounts)) {
+      return false;
+    }
+
+    recovered_accounts.assign(accounts.begin(), accounts.end());
+    {
+      std::lock_guard account_lock(account_ids_mutex);
+      for (const riskgate::AccountInitialState& account : accounts) {
+        account_ids.insert(account.account_id);
+      }
+    }
+    recovery_accounts_loaded = true;
+    return true;
+  }
+
+  bool RecoverMatchState(trading::SymbolId symbol_id,
+                         matchcore::SnapshotBackend& backend) {
+    std::lock_guard lock(lifecycle_mutex);
+    if (started || stopped || recovery_committed || symbol_id == 0) {
+      return false;
+    }
+    if (std::any_of(
+            recovered_matches.begin(), recovered_matches.end(),
+            [symbol_id](const RecoveredMatch& recovered) {
+              return recovered.symbol_id == symbol_id;
+            })) {
+      return false;
+    }
+
+    matchcore::RecoveryResult<kOrderCapacityPerShard> result;
+    if (!matchcore::RecoveryLoader<kOrderCapacityPerShard>(backend)
+             .Load(symbol_id, &result)) {
+      return false;
+    }
+    recovered_matches.push_back({
+        .symbol_id = symbol_id,
+        .result = std::move(result),
+    });
+    return true;
+  }
+
+  bool CommitRecovery() {
+    std::lock_guard lock(lifecycle_mutex);
+    if (started || stopped || recovery_committed) {
+      return false;
+    }
+
+    trading::SeqNum next_order_seq_num = initial_order_seq_num;
+    trading::SeqNum snapshot_feed_seq_num = initial_feed_seq_num;
+    // 各标的快照位点可能不同，取全局最大值续接下一段序号。
+    for (const RecoveredMatch& recovered : recovered_matches) {
+      const matchcore::SnapshotMetadata& metadata =
+          recovered.result.metadata;
+      if (metadata.last_seq_num ==
+              std::numeric_limits<trading::SeqNum>::max() ||
+          metadata.last_feed_seq_num ==
+              std::numeric_limits<trading::SeqNum>::max()) {
+        return false;
+      }
+      next_order_seq_num =
+          std::max(next_order_seq_num, metadata.last_seq_num + 1);
+      snapshot_feed_seq_num =
+          std::max(snapshot_feed_seq_num,
+                   metadata.last_feed_seq_num + 1);
+    }
+
+    std::vector<trading::MarketFeedFrame> recovery_frames;
+    trading::SeqNum next_feed_seq_num = snapshot_feed_seq_num;
+    // 恢复帧先统一编号，Egress 从最后一个快照帧之后启动。
+    for (RecoveredMatch& recovered : recovered_matches) {
+      MatchShard::Book& book = *recovered.result.book;
+      const matchcore::SnapshotMetadata& metadata =
+          recovered.result.metadata;
+      if (next_feed_seq_num ==
+          std::numeric_limits<trading::SeqNum>::max()) {
+        return false;
+      }
+      recovery_frames.push_back({
+          .feed_seq_num = next_feed_seq_num++,
+          .timestamp_ns = 0,
+          .price = 0,
+          .qty = 0,
+          .snapshot_id = metadata.latest_snap_id,
+          .symbol_id = recovered.symbol_id,
+          .frame_type =
+              trading::MarketFeedFrameType::kSnapshotBegin,
+          .side = trading::Side::kBuy,
+          .flags = trading::kMarketFeedFlagSnapshot,
+          .reserved = 0,
+      });
+      const auto append_levels =
+          [&](trading::Side side,
+              const std::vector<trading::L2LevelDelta>& levels) {
+            for (const trading::L2LevelDelta& level : levels) {
+              recovery_frames.push_back({
+                  .feed_seq_num = next_feed_seq_num,
+                  .timestamp_ns = 0,
+                  .price = level.price,
+                  .qty = level.new_total_qty,
+                  .snapshot_id = metadata.latest_snap_id,
+                  .symbol_id = recovered.symbol_id,
+                  .frame_type =
+                      trading::MarketFeedFrameType::kL2LevelUpdate,
+                  .side = side,
+                  .flags = trading::kMarketFeedFlagSnapshot,
+                  .reserved = 0,
+              });
+              if (next_feed_seq_num ==
+                  std::numeric_limits<trading::SeqNum>::max()) {
+                return false;
+              }
+              ++next_feed_seq_num;
+            }
+            return true;
+          };
+      if (!append_levels(
+              trading::Side::kBuy,
+              book.ExportL2Snapshot(trading::Side::kBuy,
+                                    feedhub::kMaxL2Depth)) ||
+          !append_levels(
+              trading::Side::kSell,
+              book.ExportL2Snapshot(trading::Side::kSell,
+                                    feedhub::kMaxL2Depth))) {
+        return false;
+      }
+      if (next_feed_seq_num ==
+          std::numeric_limits<trading::SeqNum>::max()) {
+        return false;
+      }
+      recovery_frames.push_back({
+          .feed_seq_num = next_feed_seq_num++,
+          .timestamp_ns = 0,
+          .price = 0,
+          .qty = 0,
+          .snapshot_id = metadata.latest_snap_id,
+          .symbol_id = recovered.symbol_id,
+          .frame_type = trading::MarketFeedFrameType::kSnapshotEnd,
+          .side = trading::Side::kSell,
+          .flags = trading::kMarketFeedFlagSnapshot,
+          .reserved = 0,
+      });
+    }
+
+    // 所有恢复数据校验成功后再替换核心，失败时接单闸门保持关闭。
+    std::unique_ptr<Core> rebuilt;
+    try {
+      rebuilt = std::make_unique<Core>(
+          config_store, idempotency, pending_risk, fee_terms_,
+          working_store_bridge, feed_bridge, oms_event_sink,
+          trade_id_allocator_, next_order_seq_num,
+          next_feed_seq_num);
+    } catch (...) {
+      return false;
+    }
+    if (recovery_accounts_loaded &&
+        !rebuilt->risk_gateway.LoadInitialState(recovered_accounts)) {
+      return false;
+    }
+    for (RecoveredMatch& recovered : recovered_matches) {
+      const std::size_t shard_index =
+          recovered.symbol_id % kMatchShardCount;
+      rebuilt->shards[shard_index]->RestoreBook(
+          recovered.symbol_id, std::move(recovered.result.book),
+          recovered.result.metadata.latest_snap_id,
+          recovered.result.last_seq_num);
+    }
+
+    auto rebuilt_gap_detector =
+        std::make_unique<feedhub::GapDetector>(snapshot_feed_seq_num);
+    std::unordered_map<trading::SymbolId,
+                       std::unique_ptr<feedhub::L2OrderBook>>
+        rebuilt_l2_books;
+    for (const trading::MarketFeedFrame& frame : recovery_frames) {
+      if (rebuilt_gap_detector->OnSequence(frame.feed_seq_num) ==
+          feedhub::GapStatus::kGapDetected) {
+        return false;
+      }
+      if (frame.frame_type !=
+          trading::MarketFeedFrameType::kL2LevelUpdate) {
+        continue;
+      }
+      std::unique_ptr<feedhub::L2OrderBook>& feed_book =
+          rebuilt_l2_books[frame.symbol_id];
+      if (feed_book == nullptr) {
+        feed_book =
+            std::make_unique<feedhub::L2OrderBook>(frame.symbol_id);
+      }
+      if (!feed_book->ApplyDelta(
+              {
+                  .symbol_id = frame.symbol_id,
+                  .side = frame.side,
+                  .price = frame.price,
+                  .new_total_qty = frame.qty,
+                  .new_order_count = 1,
+              },
+              frame.feed_seq_num, frame.timestamp_ns)) {
+        return false;
+      }
+    }
+
+    core = std::move(rebuilt);
+    gap_detector = std::move(rebuilt_gap_detector);
+    {
+      std::lock_guard feed_lock(feed_mutex);
+      l2_books = std::move(rebuilt_l2_books);
+    }
+    if (!recovery_frames.empty()) {
+      feed_frames.fetch_add(recovery_frames.size(),
+                            std::memory_order_relaxed);
+      last_feed_seq_num.store(recovery_frames.back().feed_seq_num,
+                              std::memory_order_relaxed);
+    }
+    cursor.next_order_seq_num = next_order_seq_num;
+    cursor.next_feed_seq_num = next_feed_seq_num;
+    recovery_committed = true;
+    recovered_matches.clear();
+    return true;
+  }
+
+  TradingRuntimeRecoveryCursor RecoveryCursor() const {
+    std::lock_guard lock(lifecycle_mutex);
+    return cursor;
   }
 
   TradingRuntimeStats Stats() const {
@@ -496,7 +771,7 @@ struct TradingRuntime::Impl {
     snapshot.risk_accounts.reserve(accounts.size());
     for (const trading::AccountId account_id : accounts) {
       const riskgate::AccountContext* account =
-          risk_gateway.FindAccount(account_id);
+          core->risk_gateway.FindAccount(account_id);
       if (account == nullptr) {
         return std::nullopt;
       }
@@ -534,7 +809,7 @@ struct TradingRuntime::Impl {
     // 停机后订单簿由单线程读取，转换为与 FeedHub 相同的 Top-N 结构。
     for (const trading::SymbolId symbol_id : symbols) {
       const MatchShard::Book* book = nullptr;
-      for (const std::unique_ptr<MatchShard>& shard : shards) {
+      for (const std::unique_ptr<MatchShard>& shard : core->shards) {
         book = shard->FindBook(symbol_id);
         if (book != nullptr) {
           break;
@@ -545,7 +820,7 @@ struct TradingRuntime::Impl {
       }
       feedhub::L2Snapshot match_snapshot{
           .symbol_id = symbol_id,
-          .last_feed_seq_num = egress->last_feed_seq_num(),
+          .last_feed_seq_num = core->egress->last_feed_seq_num(),
       };
       const std::vector<trading::L2LevelDelta> bids =
           book->ExportL2Snapshot(trading::Side::kBuy, depth);
@@ -580,28 +855,31 @@ struct TradingRuntime::Impl {
   }
 
   riskgate::ConfigKvStore config_store;
-  Sequencer sequencer;
-  RiskGateway risk_gateway;
   std::mutex report_mutex;
   oms::ReportDispatcher report_dispatcher;
   RuntimeWorkingStore working_store_bridge;
-  RuntimeMatchCoreSink matchcore_sink;
   oms::IdempotencyGuard idempotency;
   oms::PendingRiskTable pending_risk;
-  oms::OrderCoroPipeline order_pipeline;
 
   FeedBus feed_bus;
   FeedBridge feed_bridge;
-  riskgate::MatchCoreEventAdapter risk_event_sink;
   mutable std::mutex trade_volume_mutex;
   std::map<trading::SymbolId, trading::Qty> feedhub_trade_qty;
   std::map<trading::SymbolId, trading::Qty> matchcore_trade_qty;
   RuntimeOmsEventSink oms_event_sink;
   std::unique_ptr<FeedBus::ConsumerCursor> feed_cursor;
 
-  std::array<std::unique_ptr<MatchShard>, kMatchShardCount> shards;
-  std::array<matchcore::EgressQueue*, kMatchShardCount> queues;
-  std::unique_ptr<matchcore::EgressRouter> egress;
+  matchcore::TradeIdRangeAllocator& trade_id_allocator_;
+  oms::OrderFeeTermsProvider& fee_terms_;
+  std::vector<riskgate::AccountInitialState> recovered_accounts;
+  std::vector<RecoveredMatch> recovered_matches;
+  bool recovery_accounts_loaded{false};
+  bool recovery_committed{false};
+  std::unique_ptr<Core> core;
+  std::unique_ptr<feedhub::GapDetector> gap_detector;
+  const trading::SeqNum initial_order_seq_num;
+  const trading::SeqNum initial_feed_seq_num;
+  TradingRuntimeRecoveryCursor cursor;
 
   mutable std::mutex feed_mutex;
   std::unordered_map<trading::SymbolId,
@@ -610,7 +888,6 @@ struct TradingRuntime::Impl {
   std::unordered_map<trading::SymbolId,
                      std::unique_ptr<feedhub::BarAggregator>>
       bar_aggregators;
-  feedhub::GapDetector gap_detector{1};
 
   mutable std::mutex lifecycle_mutex;
   std::mutex submission_mutex;
@@ -662,7 +939,8 @@ TradingRuntime::~TradingRuntime() { Shutdown(); }
 
 bool TradingRuntime::RegisterAccount(
     trading::AccountId account_id, std::int64_t available_cash) {
-  if (!impl_->risk_gateway.RegisterAccount(account_id, available_cash)) {
+  if (!impl_->core->risk_gateway.RegisterAccount(
+          account_id, available_cash)) {
     return false;
   }
   std::lock_guard lock(impl_->account_ids_mutex);
@@ -673,8 +951,27 @@ bool TradingRuntime::RegisterAccount(
 bool TradingRuntime::SetAvailablePosition(
     trading::AccountId account_id, trading::SymbolId symbol_id,
     trading::Qty available_qty) {
-  return impl_->risk_gateway.SetAvailablePosition(
+  return impl_->core->risk_gateway.SetAvailablePosition(
       account_id, symbol_id, available_qty);
+}
+
+bool TradingRuntime::LoadRecoveredAccounts(
+    std::span<const riskgate::AccountInitialState> accounts) {
+  return impl_->LoadRecoveredAccounts(accounts);
+}
+
+bool TradingRuntime::RecoverMatchState(
+    trading::SymbolId symbol_id,
+    matchcore::SnapshotBackend& backend) {
+  return impl_->RecoverMatchState(symbol_id, backend);
+}
+
+bool TradingRuntime::CommitRecovery() {
+  return impl_->CommitRecovery();
+}
+
+TradingRuntimeRecoveryCursor TradingRuntime::RecoveryCursor() const {
+  return impl_->RecoveryCursor();
 }
 
 bool TradingRuntime::Start() { return impl_->Start(); }

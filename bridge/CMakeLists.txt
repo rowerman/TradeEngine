@@ -60,6 +60,7 @@ add_library(
   tradebridge_runtime
   STATIC
     src/runtime/feed_bridge.cc
+    src/runtime/recovery_orchestrator.cc
     src/runtime/trading_runtime.cc
 )
 add_library(tradebridge::runtime ALIAS tradebridge_runtime)

@@ -59,6 +59,36 @@ set_tests_properties(
 )
 
 add_executable(
+  recovery_orchestrator_test
+  runtime/recovery_orchestrator_test.cc
+)
+
+target_link_libraries(
+  recovery_orchestrator_test
+  PRIVATE
+    tradebridge::runtime
+    GTest::gtest_main
+)
+
+target_compile_options(
+  recovery_orchestrator_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_test(NAME recovery_orchestrator_test COMMAND recovery_orchestrator_test)
+set_tests_properties(
+  recovery_orchestrator_test
+  PROPERTIES
+    ENVIRONMENT
+      "TRADEBRIDGE_F3_1_RESULT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../results/20261210-5.json"
+    TIMEOUT 120
+)
+
+add_executable(
   ashare_replay_driver_test
   replay/ashare_replay_driver_test.cc
 )

@@ -182,6 +182,12 @@ FeedHub 广播总线，不增加网络编码和中间队列。联调或网络验
 
    * 所有前置阶段 `latch` 归零后，打开 `OmsLedger` 外部接单入口，启动 `AShareReplayDriver` 或客户端接入。
 
+当前实现使用可注入的三路存储健康探针并行完成 Stage 1，并在通过后分别验证
+订单号和成交号段。OMS 状态由 `StateExporter` 一次性灌入 RiskGate；MatchCore
+恢复结果通过 `TradingRuntime::CommitRecovery()` 安装。初始 L2 快照帧连续写入
+FeedHub 镜像，Egress 从最后一个快照帧之后继续编号。任一阶段失败时
+`RecoveryOrchestrator` 返回失败阶段，且 `TradingRuntime` 保持未运行状态。
+
 ## 4. 联合检验矩阵与三方不变量审计
 
 ### 4.1 必须 100% 满足的四大跨模块不变量
