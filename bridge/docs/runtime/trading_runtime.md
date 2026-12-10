@@ -1,0 +1,62 @@
+# TradingRuntime
+
+## 负责功能
+
+`TradingRuntime` 将四个业务模块组装为一条进程内交易链路：
+
+```text
+外部请求
+  -> OMS OrderCoroPipeline
+  -> RiskGate 4 个账户分片
+  -> MatchCore MPSC / Sequencer
+  -> 4 个 MatchingShard
+  -> EgressRouter
+  -> RiskGate 回报分片 / OMS ReportDispatcher / FeedHub 广播总线
+```
+
+运行时负责：
+
+- 在启动前注册账户资金与持仓；
+- 启动 OMS 回报、风控决策、定序、撮合、Egress 和 FeedHub 消费线程；
+- 通过 `std::future` 返回每笔 OMS 协程的最终处理结果；
+- 停机时先停止接单并等待在途协程，再按上游到下游顺序排空队列；
+- 维护风控、OMS 回报、行情帧、缺口和最终 L2 盘口统计。
+
+## 对外接口
+
+- `RegisterAccount()`、`SetAvailablePosition()`：启动前初始化 RiskGate 内存状态。
+- `Start()`：一次性启动全部线程；失败或重复启动返回 `false`。
+- `Submit()`：提交新单或撤单，返回 `std::future<OrderPipelineResult>`。
+- `Shutdown()`：停止接单、排空链路并回收线程；重复调用安全。
+- `Stats()`：读取各环节累计事件数和行情连续性指标。
+- `GetL2Snapshot()`：读取 FeedHub 当前 Top-N 盘口副本。
+
+## 调用关系
+
+- 被哪些模块调用：后续回放驱动、命令行入口或联调测试。
+- 调用了哪些模块：`trading_common`、OmsLedger、RiskGate、MatchCore 和
+  FeedHub。
+- 持久化边界：Working 状态通过 `OrderWorkingStore` 落盘，成交与回报通过
+  `ReportTransactionSink` 提交；生产环境应注入 RaftProxy 适配器。
+
+## 启停约束
+
+- 账户和持仓必须在 `Start()` 前注册。
+- 所有已提交请求必须等待 future 完成后才能调用 `Shutdown()`；运行时据此确认
+  风控协程已结束。
+- 停机顺序为：停止接单和风控请求，排空 Sequencer、MatchingShard、Egress，
+  最后停止 RiskGate 回报处理、OMS 回报和 FeedHub 消费。
+- `TradingRuntime` 只能启动一次，未实现原地重启。
+
+## 联调结果
+
+F1.1 端到端测试执行 100 笔限价、市价、IOC、FOK 和撤单指令，并把逐笔结果与
+汇总指标写入 `AiRecord/results/20261210-1.json`。普通构建、ASan 和 TSan
+执行结论记录在 `AiRecord/results/20261210-1-verification.md`。
+
+## 修改注意事项
+
+- 修改队列容量时同步检查背压、Egress 队列类型和停机排空逻辑。
+- `ReportDispatcher` 的订单注册与派发由同一把运行时锁串行化，不能绕过。
+- FeedHub 消费线程依赖 Egress 的全局连续 `feed_seq_num`，不能重新编号。
+- 新增外部线程时必须纳入 `Shutdown()`，并保证先停止生产者再停止消费者。

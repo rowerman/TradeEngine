@@ -1,0 +1,95 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(
+  tradebridge
+  VERSION 0.1.0
+  DESCRIPTION "Trading module orchestration and system verification"
+  LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+find_package(Threads REQUIRED)
+include(CTest)
+
+set(TRADEBRIDGE_BUILD_TESTING "${BUILD_TESTING}")
+set(BUILD_TESTING OFF)
+
+add_subdirectory(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../trading_common"
+  "${CMAKE_BINARY_DIR}/_deps/trading_common"
+)
+
+set(MATCHCORE_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(MATCHCORE_BUILD_RAFTPD_ADAPTER OFF CACHE BOOL "" FORCE)
+set(MATCHCORE_BUILD_RAFTKV_SNAPSHOT OFF CACHE BOOL "" FORCE)
+add_subdirectory(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../MatchEngine"
+  "${CMAKE_BINARY_DIR}/_deps/matchcore"
+)
+
+set(RISKGATE_ENABLE_ASAN OFF CACHE BOOL "" FORCE)
+set(RISKGATE_ENABLE_TSAN OFF CACHE BOOL "" FORCE)
+add_subdirectory(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../PretradeRisk"
+  "${CMAKE_BINARY_DIR}/_deps/riskgate"
+)
+
+set(FEEDHUB_WITH_DUCKDB OFF CACHE BOOL "" FORCE)
+set(FEEDHUB_WITH_KV_STORE OFF CACHE BOOL "" FORCE)
+set(FEEDHUB_WITH_RAFT_PROXY OFF CACHE BOOL "" FORCE)
+add_subdirectory(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../FeedHub"
+  "${CMAKE_BINARY_DIR}/_deps/feedhub"
+)
+
+set(OMSLEDGER_ENABLE_ASAN OFF CACHE BOOL "" FORCE)
+set(OMSLEDGER_ENABLE_TSAN OFF CACHE BOOL "" FORCE)
+set(OMSLEDGER_ENABLE_FULL_CLUSTER_TEST OFF CACHE BOOL "" FORCE)
+add_subdirectory(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../OmsLedger"
+  "${CMAKE_BINARY_DIR}/_deps/omsledger"
+)
+
+set(BUILD_TESTING "${TRADEBRIDGE_BUILD_TESTING}")
+
+add_library(
+  tradebridge_runtime
+  STATIC
+    src/runtime/trading_runtime.cc
+)
+add_library(tradebridge::runtime ALIAS tradebridge_runtime)
+
+target_compile_features(tradebridge_runtime PUBLIC cxx_std_20)
+target_include_directories(
+  tradebridge_runtime
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(
+  tradebridge_runtime
+  PUBLIC
+    matchcore::matchcore
+    riskgate::riskgate
+    feedhub::feedhub
+    omsledger::omsledger
+    Threads::Threads
+)
+target_compile_options(
+  tradebridge_runtime
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+if(TRADEBRIDGE_BUILD_TESTING)
+  enable_testing()
+  find_package(GTest CONFIG REQUIRED)
+  add_subdirectory(tests)
+endif()

@@ -22,12 +22,15 @@
 
 ## Phase 1：全链路内存总线组装（`TradingRuntime`）
 
-### [ ] F1.1 四模块队列拓扑接线与线程编排
+### [x] F1.1 四模块队列拓扑接线与线程编排
 
 - **目标**：按对齐后的队列模型将四大模块拼装在同一运行期：`OmsLedger -> RiskGate(M分片) -> MPSC -> MatchCore(Sequencer -> N分片 -> Egress) -> FeedHub(SPMC)`，并接通 `Egress -> RiskGate / OmsLedger` 的回报闭环。
 - **文件位置**：`include/tradebridge/runtime/trading_runtime.h`、`src/runtime/trading_runtime.cc`
 - **必写函数**：`Start()`、`Shutdown()`（通过 `std::stop_source` 按上游到下游顺序排空队列后优雅停机）。
 - **测试验收**：使用内存版 KV Mock，端到端提交 100 笔限价/市价/撤单指令，验证全链路流转顺畅，ASan/TSan 零告警。
+- **实现状态**：已完成 OMS 协程入口、RiskGate 4 分片、MatchCore 4 撮合分片、
+  Egress 三路回报和 FeedHub 广播消费接线；100 笔混合指令全部接收，OMS 回报
+  120 条、行情 100 帧且无缺口，普通/ASan/TSan 测试通过。
 
 ### [ ] F1.2 进程内零拷贝行情桥接与网络回放适配
 
