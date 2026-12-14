@@ -8,7 +8,9 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "pd.pb.h"
 #include "raftkv/net/event_loop.h"
@@ -85,7 +87,7 @@ class PdRpcChannel {
         retry_interval_ms_(retry_interval_ms),
         max_attempts_(max_attempts) {}
 
-  raftkv::Status SwitchEndpoint(std::string_view endpoint) {
+  raftkv::Status AddEndpoint(std::string_view endpoint) {
     const std::optional<Endpoint> parsed = ParseEndpoint(endpoint);
     if (!parsed.has_value()) {
       return raftkv::Status::InvalidArgument(
@@ -99,15 +101,63 @@ class PdRpcChannel {
           loop_, "raftproxy-pd-" + key, parsed->host, parsed->port);
       client->Connect();
       iterator = clients_.emplace(key, std::move(client)).first;
+      endpoints_.push_back(key);
+      if (current_ == nullptr) {
+        current_index_ = endpoints_.size() - 1;
+        current_ = iterator->second.get();
+      }
     }
-    current_ = iterator->second.get();
     return raftkv::Status::OK();
+  }
+
+  raftkv::Status SwitchEndpoint(std::string_view endpoint) {
+    const raftkv::Status status = AddEndpoint(endpoint);
+    if (!status.ok()) {
+      return status;
+    }
+    const std::string key(endpoint);
+    for (std::size_t index = 0; index < endpoints_.size(); ++index) {
+      if (endpoints_[index] == key) {
+        current_index_ = index;
+        current_ = clients_.at(key).get();
+        return raftkv::Status::OK();
+      }
+    }
+    return raftkv::Status::Corruption(
+        "PD endpoint 索引丢失");
+  }
+
+  bool SelectConnected() {
+    if (endpoints_.empty()) {
+      return false;
+    }
+    for (std::size_t offset = 0; offset < endpoints_.size(); ++offset) {
+      const std::size_t index =
+          (current_index_ + offset) % endpoints_.size();
+      raftkv::RpcClient* candidate =
+          clients_.at(endpoints_[index]).get();
+      if (candidate->Connected()) {
+        current_index_ = index;
+        current_ = candidate;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void RotateEndpoint() {
+    if (endpoints_.size() <= 1) {
+      return;
+    }
+    current_index_ = (current_index_ + 1) % endpoints_.size();
+    current_ = clients_.at(endpoints_[current_index_]).get();
   }
 
   bool Connected() const {
     return current_ != nullptr && current_->Connected();
   }
 
+  std::size_t EndpointCount() const { return endpoints_.size(); }
   raftkv::RpcClient* client() const { return current_; }
   raftkv::EventLoop* loop() const { return loop_; }
   uint64_t timeout_ms() const { return timeout_ms_; }
@@ -122,6 +172,8 @@ class PdRpcChannel {
   std::unordered_map<std::string,
                      std::unique_ptr<raftkv::RpcClient>>
       clients_;
+  std::vector<std::string> endpoints_;
+  std::size_t current_index_ = 0;
   raftkv::RpcClient* current_ = nullptr;
 };
 
@@ -130,7 +182,11 @@ void ValidateOptions(const raftkv::EventLoop* loop,
   if (loop == nullptr) {
     throw std::invalid_argument("PD EventLoop 不能为空");
   }
-  if (options.endpoint.empty()) {
+  if (!options.endpoint.empty() && !options.endpoints.empty()) {
+    throw std::invalid_argument(
+        "PD endpoint 与 endpoints 不能同时设置");
+  }
+  if (options.endpoint.empty() && options.endpoints.empty()) {
     throw std::invalid_argument("PD endpoint 不能为空");
   }
   if (options.rpc_timeout_ms == 0 ||
@@ -138,6 +194,34 @@ void ValidateOptions(const raftkv::EventLoop* loop,
       options.max_attempts == 0) {
     throw std::invalid_argument("PD 重试配置必须为正数");
   }
+}
+
+std::vector<std::string> CandidateEndpoints(
+    const PdClientOptions& options) {
+  std::vector<std::string> candidates = options.endpoints;
+  if (!options.endpoint.empty()) {
+    candidates.push_back(options.endpoint);
+  }
+  std::unordered_set<std::string> unique;
+  for (const std::string& endpoint : candidates) {
+    if (!ParseEndpoint(endpoint).has_value()) {
+      throw std::invalid_argument(
+          "PD endpoint 格式无效: " + endpoint);
+    }
+    if (!unique.insert(endpoint).second) {
+      throw std::invalid_argument(
+          "PD endpoint 重复: " + endpoint);
+    }
+  }
+  if (candidates.empty()) {
+    throw std::invalid_argument("PD endpoint 不能为空");
+  }
+  return candidates;
+}
+
+bool IsRetryableTransport(const raftkv::Status& status) {
+  return status.code() == raftkv::Code::kTimeout ||
+         status.code() == raftkv::Code::kIOError;
 }
 
 }  // namespace
@@ -150,10 +234,13 @@ class PdClient::Impl {
                  options.max_attempts),
         max_redirects_(options.max_redirects) {
     ValidateOptions(loop, options);
-    const raftkv::Status status =
-        channel_.SwitchEndpoint(options.endpoint);
-    if (!status.ok()) {
-      throw std::invalid_argument(status.ToString());
+    for (const std::string& endpoint :
+         CandidateEndpoints(options)) {
+      const raftkv::Status status =
+          channel_.AddEndpoint(endpoint);
+      if (!status.ok()) {
+        throw std::invalid_argument(status.ToString());
+      }
     }
   }
 
@@ -162,7 +249,8 @@ class PdClient::Impl {
     uint32_t redirects = 0;
     for (uint32_t attempt = 0; attempt < channel_.max_attempts();
          ++attempt) {
-      if (!channel_.Connected()) {
+      if (!channel_.SelectConnected()) {
+        channel_.RotateEndpoint();
         co_await AsyncSleep(channel_.loop(),
                             channel_.retry_interval_ms());
         continue;
@@ -175,6 +263,11 @@ class PdClient::Impl {
               channel_.client(), raftpd::kPdGetRegionRpcMethod,
               request, channel_.timeout_ms());
       if (!result.ok()) {
+        if (IsRetryableTransport(result.status()) &&
+            channel_.EndpointCount() > 1) {
+          channel_.RotateEndpoint();
+          continue;
+        }
         co_return result.status();
       }
 
@@ -183,18 +276,24 @@ class PdClient::Impl {
       response.CopyFrom(result.value());
       if (!response.error().empty()) {
         const raftkv::Status error = ParsePdError(response.error());
-        if (error.code() != raftkv::Code::kNotLeader ||
-            response.leader_hint().empty() ||
-            redirects >= max_redirects_) {
+        if (error.code() != raftkv::Code::kNotLeader) {
           co_return error;
         }
-        const raftkv::Status switch_status =
-            channel_.SwitchEndpoint(response.leader_hint());
-        if (!switch_status.ok()) {
-          co_return switch_status;
+        if (!response.leader_hint().empty() &&
+            redirects < max_redirects_) {
+          const raftkv::Status switch_status =
+              channel_.SwitchEndpoint(response.leader_hint());
+          if (!switch_status.ok()) {
+            co_return switch_status;
+          }
+          ++redirects;
+          continue;
         }
-        ++redirects;
-        continue;
+        if (channel_.EndpointCount() > 1) {
+          channel_.RotateEndpoint();
+          continue;
+        }
+        co_return error;
       }
 
       if (!response.has_region() ||
@@ -237,10 +336,13 @@ class TsoClient::Impl {
                  options.max_attempts),
         max_redirects_(options.max_redirects) {
     ValidateOptions(loop, options);
-    const raftkv::Status status =
-        channel_.SwitchEndpoint(options.endpoint);
-    if (!status.ok()) {
-      throw std::invalid_argument(status.ToString());
+    for (const std::string& endpoint :
+         CandidateEndpoints(options)) {
+      const raftkv::Status status =
+          channel_.AddEndpoint(endpoint);
+      if (!status.ok()) {
+        throw std::invalid_argument(status.ToString());
+      }
     }
   }
 
@@ -248,7 +350,8 @@ class TsoClient::Impl {
     uint32_t redirects = 0;
     for (uint32_t attempt = 0; attempt < channel_.max_attempts();
          ++attempt) {
-      if (!channel_.Connected()) {
+      if (!channel_.SelectConnected()) {
+        channel_.RotateEndpoint();
         co_await AsyncSleep(channel_.loop(),
                             channel_.retry_interval_ms());
         continue;
@@ -261,24 +364,35 @@ class TsoClient::Impl {
               channel_.client(), raftpd::kPdGetTsoRpcMethod,
               request, channel_.timeout_ms());
       if (!result.ok()) {
+        if (IsRetryableTransport(result.status()) &&
+            channel_.EndpointCount() > 1) {
+          channel_.RotateEndpoint();
+          continue;
+        }
         co_return result.status();
       }
 
       const raftpd::proto::TsoResponse& response = result.value();
       if (!response.error().empty()) {
         const raftkv::Status error = ParsePdError(response.error());
-        if (error.code() != raftkv::Code::kNotLeader ||
-            response.leader_hint().empty() ||
-            redirects >= max_redirects_) {
+        if (error.code() != raftkv::Code::kNotLeader) {
           co_return error;
         }
-        const raftkv::Status switch_status =
-            channel_.SwitchEndpoint(response.leader_hint());
-        if (!switch_status.ok()) {
-          co_return switch_status;
+        if (!response.leader_hint().empty() &&
+            redirects < max_redirects_) {
+          const raftkv::Status switch_status =
+              channel_.SwitchEndpoint(response.leader_hint());
+          if (!switch_status.ok()) {
+            co_return switch_status;
+          }
+          ++redirects;
+          continue;
         }
-        ++redirects;
-        continue;
+        if (channel_.EndpointCount() > 1) {
+          channel_.RotateEndpoint();
+          continue;
+        }
+        co_return error;
       }
 
       if (response.count() != 1 ||

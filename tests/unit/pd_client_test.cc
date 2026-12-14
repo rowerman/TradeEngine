@@ -401,5 +401,58 @@ TEST(PdClientTest, RejectsInvalidOptions) {
   EXPECT_THROW(TsoClient(&loop, options), std::invalid_argument);
 }
 
+TEST(PdClientTest, RotatesAcrossConfiguredPdEndpoints) {
+  raftkv::EventLoop loop;
+  raftkv::RpcServer follower(&loop, "pd-list-follower", 0);
+  raftkv::RpcServer leader(&loop, "pd-list-leader", 0);
+  ASSERT_TRUE(follower.RegisterMethod(
+      raftpd::kPdGetRegionRpcMethod,
+      [](const raftkv::RpcFrame&, raftkv::RpcReplyCallback done) {
+        raftpd::proto::GetRegionResponse response;
+        response.set_error("NotLeader: no hint");
+        done(raftkv::Status::OK(), &response);
+      }).ok());
+  auto response =
+      std::make_shared<raftpd::proto::GetRegionResponse>();
+  response->mutable_region()->set_id(71);
+  response->mutable_leader()->set_id(1);
+  response->mutable_leader()->set_store_id(1);
+  response->mutable_leader_store()->set_id(1);
+  response->mutable_leader_store()->set_address("127.0.0.1:9001");
+  ASSERT_TRUE(leader.RegisterMethod(
+      raftpd::kPdGetRegionRpcMethod,
+      [response](const raftkv::RpcFrame&,
+                 raftkv::RpcReplyCallback done) {
+        done(raftkv::Status::OK(), response.get());
+      }).ok());
+  ASSERT_TRUE(follower.Start().ok());
+  ASSERT_TRUE(leader.Start().ok());
+
+  PdClientOptions options = MakeOptions({});
+  options.endpoint.clear();
+  options.endpoints = {
+      Endpoint(follower.Port()), Endpoint(leader.Port())};
+  PdClient client(&loop, std::move(options));
+  std::optional<StatusOr<RegionRoute>> result;
+  bool completed = false;
+  Task<void> driver =
+      RunRegionCall(&loop, &client, &result, &completed);
+  bool timed_out = false;
+  loop.QueueInLoop([&] { driver.Resume(); });
+  loop.RunAfter(3000, [&] {
+    timed_out = true;
+    loop.Quit();
+  });
+  loop.Loop();
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_TRUE(completed);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_TRUE(result->ok());
+  EXPECT_EQ(result->value().region_id, 71U);
+  follower.Stop();
+  leader.Stop();
+}
+
 }  // namespace
 }  // namespace raftproxy

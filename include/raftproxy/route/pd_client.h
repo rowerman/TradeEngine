@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "raftproxy/common/status_or.h"
 #include "raftproxy/coro/task.h"
@@ -29,7 +30,9 @@ struct RegionRoute {
 
 // PD RPC 客户端的连接与重试配置。
 struct PdClientOptions {
+  // 单地址兼容入口；与 endpoints 同时设置会被拒绝。
   std::string endpoint;
+  std::vector<std::string> endpoints;
   uint64_t rpc_timeout_ms = 2000;
   uint64_t retry_interval_ms = 10;
   uint32_t max_attempts = 200;

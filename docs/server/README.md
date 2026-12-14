@@ -48,3 +48,13 @@
 `raftproxy` 的后端客户端允许 50 次短退避尝试，覆盖一次 RaftKV 选主窗口；
 连接失败后会刷新 PD 路由再重试。
 
+## 配置与 PD 列表
+
+`raftproxy` 支持 `--config=PATH`，配置键为 `pd_endpoint` 或
+`pd_endpoints`、`listen_ip`、`port`、`rate_capacity`、`rate_refill` 和
+`lock_ttl_ms`。加载顺序为默认值、配置文件、命令行；`pd_endpoint` 与
+`pd_endpoints` 不能同时设置。
+
+多节点 PD 地址使用逗号分隔。连接失败或收到无提示的 `NotLeader` 响应时，
+客户端会在配置列表中轮换；有 Leader Hint 时优先切换到指定节点。
+

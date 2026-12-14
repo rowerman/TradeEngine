@@ -6,7 +6,8 @@ Phase 1 至 Phase 6 / F6.2。业务模块按 `proxy_feature_record.md` 的 Featu
 
 ## 构建
 
-依赖同级的 `../KV-store` 与 `../RaftPD`，路径可通过 `RAFTKV_SOURCE_DIR`、`RAFTPD_SOURCE_DIR` 覆盖。
+依赖同级的 `RaftKV` 与 `RaftPD`，路径可通过 `RAFTKV_SOURCE_DIR`、`RAFTPD_SOURCE_DIR`
+覆盖；RaftKV 仍兼容旧目录名 `KV-store`。
 
 ```bash
 cmake -S . -B build -G Ninja

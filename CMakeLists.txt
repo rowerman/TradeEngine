@@ -68,7 +68,12 @@ find_package(Protobuf REQUIRED)
 find_package(GTest REQUIRED)
 find_package(Threads REQUIRED)
 
-set(RAFTKV_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../KV-store" CACHE PATH
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV/CMakeLists.txt")
+  set(RAFTKV_DEFAULT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV")
+else()
+  set(RAFTKV_DEFAULT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../KV-store")
+endif()
+set(RAFTKV_SOURCE_DIR "${RAFTKV_DEFAULT_SOURCE_DIR}" CACHE PATH
   "RaftKV 源码目录"
 )
 set(RAFTPD_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../RaftPD" CACHE PATH
@@ -586,6 +591,7 @@ add_library(raftproxy_server STATIC
   src/server/scatter_gather.cc
   src/server/rate_limiter.cc
   src/server/client_session.cc
+  src/server/proxy_config.cc
   src/server/proxy_server.cc
 )
 target_include_directories(raftproxy_server PUBLIC
@@ -696,6 +702,16 @@ endif()
 
 add_test(NAME proxy_server_test COMMAND proxy_server_test)
 set_tests_properties(proxy_server_test PROPERTIES TIMEOUT 30)
+
+add_executable(proxy_config_test
+  tests/unit/proxy_config_test.cc
+)
+target_link_libraries(proxy_config_test PRIVATE
+  raftproxy_server
+  GTest::gtest_main
+)
+add_test(NAME proxy_config_test COMMAND proxy_config_test)
+set_tests_properties(proxy_config_test PROPERTIES TIMEOUT 30)
 
 add_executable(raftproxy
   src/server/main.cc
