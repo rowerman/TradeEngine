@@ -3,14 +3,18 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <limits>
@@ -21,7 +25,10 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <csignal>
+#include <pthread.h>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -30,15 +37,19 @@
 #include "omsledger/clearing/eod_reconciler.h"
 #include "omsledger/clearing/settlement_engine.h"
 #include "pd.pb.h"
+#include "trade_core.pb.h"
 #include "raftkv/common/status.h"
+#include "raftkv/common/config_file.h"
 #include "raftkv/net/event_loop.h"
 #include "raftkv/rpc/rpc_client.h"
+#include "raftkv/rpc/rpc_server.h"
 #include "raftpd/common/pd_methods.h"
 #include "raftpd/metadata/id_allocator.h"
 #include "tradebridge/audit/system_invariant_auditor.h"
 #include "tradebridge/replay/ashare_replay_driver.h"
 #include "tradebridge/runtime/recovery_orchestrator.h"
 #include "tradebridge/runtime/trading_runtime.h"
+#include "tradebridge/server/trade_core_methods.h"
 
 namespace {
 
@@ -58,6 +69,13 @@ struct Options {
   std::uint16_t proxy_port{16379};
   std::string kv_host{"127.0.0.1"};
   std::uint16_t kv_port{24001};
+  std::string kv_endpoints;
+  std::string proxy_endpoint;
+  std::filesystem::path storage_interface;
+  std::string cluster_id;
+  std::uint64_t interface_revision{0};
+  std::string service_listen_ip{"127.0.0.1"};
+  std::uint16_t service_port{36380};
   std::filesystem::path database_path{
       "/home/hanwen/quant/data/databases/quant.duckdb"};
   std::chrono::year_month_day start_date{
@@ -66,10 +84,13 @@ struct Options {
       std::chrono::year{2026} / 9 / 30};
   std::string stock_code{"SH600000"};
   trading::SymbolId symbol_id{kDefaultSymbolId};
+  std::int64_t initial_buyer_cash{kBuyerInitialCash};
+  trading::Qty initial_seller_qty{5000};
   std::size_t order_count{kDefaultOrderCount};
   std::filesystem::path result_file{
       "results/20261210-6.json"};
   bool probe_pd{false};
+  bool service_mode{false};
   bool chaos_mode{false};
   bool chaos_stage2{false};
   std::size_t order_start{0};
@@ -180,6 +201,187 @@ std::string ParseHost(std::string_view endpoint) {
   return std::string(endpoint.substr(0, separator));
 }
 
+std::vector<std::string> ParseEndpointList(
+    std::string_view text) {
+  if (text.empty()) {
+    throw std::invalid_argument("服务地址列表为空");
+  }
+  std::vector<std::string> endpoints;
+  std::unordered_set<std::string> unique;
+  std::size_t begin = 0;
+  while (begin <= text.size()) {
+    const std::size_t end = text.find(',', begin);
+    const std::string_view item = text.substr(
+        begin, end == std::string_view::npos
+                   ? std::string_view::npos
+                   : end - begin);
+    if (item.empty()) {
+      throw std::invalid_argument("服务地址列表包含空项");
+    }
+    std::uint16_t port = 0;
+    const std::size_t separator = item.rfind(':');
+    if (separator == std::string_view::npos ||
+        !ParseNumber(item.substr(separator + 1), &port) ||
+        port == 0) {
+      throw std::invalid_argument(
+          "服务地址无效: " + std::string(item));
+    }
+    const std::string endpoint(item);
+    if (!unique.insert(endpoint).second) {
+      throw std::invalid_argument(
+          "服务地址重复: " + endpoint);
+    }
+    endpoints.push_back(endpoint);
+    if (end == std::string_view::npos) {
+      break;
+    }
+    begin = end + 1;
+    if (begin == text.size()) {
+      throw std::invalid_argument("服务地址列表末尾为空");
+    }
+  }
+  return endpoints;
+}
+
+void LoadStorageInterface(
+    const std::filesystem::path& path, Options* options) {
+  raftkv::ConfigValues values;
+  const raftkv::Status status =
+      raftkv::ReadConfigFile(path.string(), &values);
+  if (!status.ok()) {
+    throw std::runtime_error(status.ToString());
+  }
+  const std::array<std::string_view, 6> required = {
+      "schema_version", "cluster_id", "interface_revision",
+      "pd_endpoints", "kv_endpoints", "proxy_endpoint"};
+  if (values.size() != required.size()) {
+    throw std::runtime_error(
+        "存储接口配置包含未知或缺失字段");
+  }
+  for (const std::string_view key : required) {
+    if (values.count(std::string(key)) == 0) {
+      throw std::runtime_error(
+          "存储接口配置缺少字段: " + std::string(key));
+    }
+  }
+  std::uint32_t schema_version = 0;
+  if (!ParseNumber(values.at("schema_version"), &schema_version) ||
+      schema_version != 1) {
+    throw std::runtime_error("不支持的存储接口配置版本");
+  }
+  std::uint64_t revision = 0;
+  if (!ParseNumber(values.at("interface_revision"), &revision) ||
+      revision == 0) {
+    throw std::runtime_error("存储接口配置版本号无效");
+  }
+  const std::string& cluster_id = values.at("cluster_id");
+  const std::string& pd_endpoints = values.at("pd_endpoints");
+  const std::string& kv_endpoints = values.at("kv_endpoints");
+  const std::string& proxy_endpoint = values.at("proxy_endpoint");
+  if (cluster_id.empty()) {
+    throw std::runtime_error("存储接口集群标识为空");
+  }
+  static_cast<void>(ParseEndpointList(pd_endpoints));
+  const std::vector<std::string> parsed_kv =
+      ParseEndpointList(kv_endpoints);
+  const std::uint16_t proxy_port = ParsePort(proxy_endpoint);
+  const std::string proxy_host = ParseHost(proxy_endpoint);
+  if (proxy_port == 0 || proxy_host.empty()) {
+    throw std::runtime_error("Proxy 地址无效");
+  }
+  options->storage_interface = path;
+  options->cluster_id = cluster_id;
+  options->interface_revision = revision;
+  options->pd_endpoints = pd_endpoints;
+  options->kv_endpoints = kv_endpoints;
+  options->proxy_endpoint = proxy_endpoint;
+  options->proxy_host = proxy_host;
+  options->proxy_port = proxy_port;
+  const std::string& first_kv = parsed_kv.front();
+  options->kv_host = ParseHost(first_kv);
+  options->kv_port = ParsePort(first_kv);
+}
+
+void ApplyServiceConfigValue(
+    std::string_view key, std::string_view value,
+    Options* options) {
+  if (options == nullptr || value.empty()) {
+    throw std::runtime_error("交易服务配置项为空");
+  }
+  if (key == "storage_interface") {
+    options->storage_interface = std::string(value);
+  } else if (key == "listen_ip") {
+    options->service_listen_ip = std::string(value);
+  } else if (key == "listen_port") {
+    if (!ParseNumber(value, &options->service_port) ||
+        options->service_port == 0) {
+      throw std::runtime_error("交易服务监听端口无效");
+    }
+  } else if (key == "database") {
+    options->database_path = std::string(value);
+  } else if (key == "start_date") {
+    if (!ParseDate(value, &options->start_date)) {
+      throw std::runtime_error("交易服务开始日期无效");
+    }
+  } else if (key == "end_date") {
+    if (!ParseDate(value, &options->end_date)) {
+      throw std::runtime_error("交易服务结束日期无效");
+    }
+  } else if (key == "stock_code") {
+    options->stock_code = std::string(value);
+  } else if (key == "symbol_id") {
+    if (!ParseNumber(value, &options->symbol_id) ||
+        options->symbol_id == 0) {
+      throw std::runtime_error("交易服务 symbol_id 无效");
+    }
+  } else if (key == "buyer_cash") {
+    if (!ParseNumber(value, &options->initial_buyer_cash) ||
+        options->initial_buyer_cash < 0) {
+      throw std::runtime_error("交易服务初始资金无效");
+    }
+  } else if (key == "seller_qty") {
+    if (!ParseNumber(value, &options->initial_seller_qty) ||
+        options->initial_seller_qty <= 0) {
+      throw std::runtime_error("交易服务初始持仓无效");
+    }
+  } else if (key == "snapshot_interval") {
+    if (!ParseNumber(value, &options->snapshot_interval) ||
+        options->snapshot_interval == 0) {
+      throw std::runtime_error("交易服务快照间隔无效");
+    }
+  } else {
+    throw std::runtime_error(
+        "交易服务配置项未知: " + std::string(key));
+  }
+}
+
+void LoadServiceConfig(
+    const std::filesystem::path& path, Options* options) {
+  raftkv::ConfigValues values;
+  const raftkv::Status status =
+      raftkv::ReadConfigFile(path.string(), &values);
+  if (!status.ok()) {
+    throw std::runtime_error(status.ToString());
+  }
+  for (const auto& [key, value] : values) {
+    ApplyServiceConfigValue(key, value, options);
+  }
+  const std::filesystem::path config_dir = path.parent_path();
+  if (options->storage_interface.is_relative()) {
+    options->storage_interface =
+        (config_dir / options->storage_interface).lexically_normal();
+  }
+  if (options->database_path.is_relative()) {
+    options->database_path =
+        (config_dir / options->database_path).lexically_normal();
+  }
+  if (options->storage_interface.empty()) {
+    throw std::runtime_error(
+        "交易服务配置缺少 storage_interface");
+  }
+  LoadStorageInterface(options->storage_interface, options);
+}
+
 bool WriteMarker(const std::filesystem::path& path,
                  std::string_view content) {
   if (path.empty()) {
@@ -224,6 +426,8 @@ void PrintUsage(const char* program) {
   std::cerr
       << "usage: " << program << " [options]\n"
       << "  --pd-endpoints=HOST:PORT,...\n"
+      << "  --kv-endpoints=HOST:PORT,...\n"
+      << "  --proxy-endpoint=HOST:PORT\n"
       << "  --proxy-host=HOST\n"
       << "  --proxy-port=PORT\n"
       << "  --kv-host=HOST\n"
@@ -243,13 +447,41 @@ void PrintUsage(const char* program) {
       << "  --leader-fault-ready=PATH\n"
       << "  --leader-fault-done=PATH\n"
       << "  --process-crash-ready=PATH\n"
+      << "  --service\n"
+      << "  --service-config=PATH\n"
+      << "  --storage-interface=PATH\n"
+      << "  --service-listen-ip=IP\n"
+      << "  --service-port=PORT\n"
       << "  --result-file=PATH\n";
 }
 
 bool ParseOptions(int argc, char** argv, Options* options) {
-  if (options == nullptr) {
+  if (argc < 0 || argv == nullptr || options == nullptr) {
     return false;
   }
+  std::filesystem::path service_config;
+  for (int index = 1; index < argc; ++index) {
+    if (argv[index] == nullptr) {
+      return false;
+    }
+    const std::string_view argument(argv[index]);
+    if (argument.rfind("--service-config=", 0) == 0) {
+      if (!service_config.empty()) {
+        std::cerr << "service-config 重复\n";
+        return false;
+      }
+      service_config = std::string(argument.substr(17));
+    }
+  }
+  if (!service_config.empty()) {
+    try {
+      LoadServiceConfig(service_config, options);
+    } catch (const std::exception& error) {
+      std::cerr << "交易服务配置无效: " << error.what() << '\n';
+      return false;
+    }
+  }
+
   for (int index = 1; index < argc; ++index) {
     const std::string_view argument(argv[index]);
     if (argument == "--help") {
@@ -258,6 +490,13 @@ bool ParseOptions(int argc, char** argv, Options* options) {
     }
     if (argument == "--probe-pd") {
       options->probe_pd = true;
+      continue;
+    }
+    if (argument == "--service") {
+      options->service_mode = true;
+      continue;
+    }
+    if (argument.rfind("--service-config=", 0) == 0) {
       continue;
     }
     if (argument == "--chaos-stage1") {
@@ -279,6 +518,27 @@ bool ParseOptions(int argc, char** argv, Options* options) {
     const std::string_view value = argument.substr(separator + 1);
     if (name == "--pd-endpoints") {
       options->pd_endpoints = std::string(value);
+    } else if (name == "--kv-endpoints") {
+      options->kv_endpoints = std::string(value);
+    } else if (name == "--proxy-endpoint") {
+      options->proxy_endpoint = std::string(value);
+      try {
+        options->proxy_host = ParseHost(value);
+        options->proxy_port = ParsePort(value);
+      } catch (const std::exception&) {
+        std::cerr << "无效 proxy 地址\n";
+        return false;
+      }
+    } else if (name == "--storage-interface") {
+      options->storage_interface = std::string(value);
+    } else if (name == "--service-listen-ip") {
+      options->service_listen_ip = std::string(value);
+    } else if (name == "--service-port") {
+      if (!ParseNumber(value, &options->service_port) ||
+          options->service_port == 0) {
+        std::cerr << "无效交易服务端口\n";
+        return false;
+      }
     } else if (name == "--proxy-host") {
       options->proxy_host = std::string(value);
     } else if (name == "--proxy-port") {
@@ -364,8 +624,25 @@ bool ParseOptions(int argc, char** argv, Options* options) {
     return false;
   }
   if (options->stock_code.empty() || options->database_path.empty() ||
-      options->result_file.empty()) {
+      (!options->service_mode && options->result_file.empty())) {
     std::cerr << "数据库、股票代码和结果路径不能为空\n";
+    return false;
+  }
+  if (options->service_mode &&
+      !options->storage_interface.empty()) {
+    try {
+      LoadStorageInterface(options->storage_interface, options);
+    } catch (const std::exception& error) {
+      std::cerr << "存储接口配置无效: " << error.what() << '\n';
+      return false;
+    }
+  }
+  if (options->service_mode &&
+      (options->storage_interface.empty() ||
+       options->pd_endpoints.empty() ||
+       options->kv_endpoints.empty() ||
+       options->proxy_endpoint.empty())) {
+    std::cerr << "交易服务缺少存储接口配置\n";
     return false;
   }
   if (options->chaos_mode) {
@@ -407,6 +684,20 @@ bool TcpReady(std::string_view host, std::uint16_t port) {
   }
   ::close(fd);
   return ready;
+}
+
+bool AnyEndpointReady(std::string_view endpoints) {
+  try {
+    const std::vector<std::string> parsed =
+        ParseEndpointList(endpoints);
+    for (const std::string& endpoint : parsed) {
+      if (TcpReady(ParseHost(endpoint), ParsePort(endpoint))) {
+        return true;
+      }
+    }
+  } catch (const std::exception&) {
+  }
+  return false;
 }
 
 class PdRpcPeer {
@@ -1413,6 +1704,7 @@ bool SeedLedger(oms::LedgerTransactionFactory& factory,
                 trading::SymbolId symbol_id,
                 trading::Price price,
                 trading::Qty seller_qty,
+                std::int64_t buyer_cash,
                 std::string* error) {
   std::string last_error;
   for (std::uint32_t attempt = 0; attempt < kLedgerAttempts;
@@ -1452,7 +1744,7 @@ bool SeedLedger(oms::LedgerTransactionFactory& factory,
     }
     if (!transaction.Put(
             keys[0], oms::EncodeAccountBalance({
-                         .available_cash = kBuyerInitialCash,
+                         .available_cash = buyer_cash,
                          .frozen_cash = 0,
                          .version = 0,
                      })) ||
@@ -1673,7 +1965,8 @@ bool Run(const Options& options, Summary* summary,
   std::unique_ptr<oms::LedgerTransactionFactory> ledger_factory;
   if (options.chaos_mode) {
     oms::RaftProxyTransactionOptions transaction_options;
-    transaction_options.pd_endpoint = reserver.LeaderEndpoint();
+    transaction_options.pd_endpoints =
+        ParseEndpointList(options.pd_endpoints);
     transaction_options.rpc_timeout_ms = 2'000;
     transaction_options.max_attempts = 100;
     transaction_options.initial_backoff_ms = 10;
@@ -1688,7 +1981,7 @@ bool Run(const Options& options, Summary* summary,
   SerializedLedgerFactory ledger(std::move(ledger_factory));
   if (!options.chaos_stage2 &&
       !SeedLedger(ledger, options.symbol_id, trade_price,
-                  seller_qty, error)) {
+                  seller_qty, kBuyerInitialCash, error)) {
     return false;
   }
   raftpd::IdAllocator order_ids(
@@ -2019,15 +2312,572 @@ bool Run(const Options& options, Summary* summary,
   return true;
 }
 
+class DispatchExecutor {
+ public:
+  explicit DispatchExecutor(std::size_t workers) {
+    workers_.reserve(workers);
+    for (std::size_t index = 0; index < workers; ++index) {
+      workers_.emplace_back([this] { WorkerLoop(); });
+    }
+  }
+
+  ~DispatchExecutor() { CloseAndDrain(); }
+
+  DispatchExecutor(const DispatchExecutor&) = delete;
+  DispatchExecutor& operator=(const DispatchExecutor&) = delete;
+
+  bool Enqueue(std::function<void()> task) {
+    if (!task) {
+      return false;
+    }
+    {
+      std::lock_guard lock(mutex_);
+      if (closed_) {
+        return false;
+      }
+      tasks_.push_back(std::move(task));
+    }
+    condition_.notify_one();
+    return true;
+  }
+
+  void CloseAndDrain() {
+    {
+      std::lock_guard lock(mutex_);
+      if (closed_) {
+        return;
+      }
+      closed_ = true;
+    }
+    condition_.notify_all();
+    for (std::thread& worker : workers_) {
+      if (worker.joinable()) {
+        worker.join();
+      }
+    }
+    workers_.clear();
+  }
+
+ private:
+  void WorkerLoop() {
+    while (true) {
+      std::function<void()> task;
+      {
+        std::unique_lock lock(mutex_);
+        condition_.wait(lock, [this] {
+          return closed_ || !tasks_.empty();
+        });
+        if (tasks_.empty()) {
+          if (closed_) {
+            return;
+          }
+          continue;
+        }
+        task = std::move(tasks_.front());
+        tasks_.pop_front();
+      }
+      task();
+    }
+  }
+
+  std::mutex mutex_;
+  std::condition_variable condition_;
+  std::deque<std::function<void()>> tasks_;
+  std::vector<std::thread> workers_;
+  bool closed_{false};
+};
+
+struct TradeCoreState {
+  std::atomic<bool> accepting_orders{false};
+  std::mutex mutex;
+  std::string state{"STARTING"};
+  std::string last_error;
+  bool storage_ready{false};
+  bool config_written{false};
+  std::uint32_t config_version{0};
+  std::string config_key;
+  std::string cluster_id;
+  std::uint64_t interface_revision{0};
+
+  void SetState(std::string next) {
+    std::lock_guard lock(mutex);
+    state = std::move(next);
+  }
+
+  void SetError(std::string error) {
+    std::lock_guard lock(mutex);
+    last_error = std::move(error);
+  }
+
+  void Degrade(std::string error) {
+    accepting_orders.store(false, std::memory_order_release);
+    std::lock_guard lock(mutex);
+    state = "DEGRADED";
+    storage_ready = false;
+    last_error = std::move(error);
+  }
+};
+
+std::optional<trading::CmdType> ParseCommandType(
+    tradebridge::proto::CommandType value) {
+  if (value == tradebridge::proto::COMMAND_TYPE_NEW) {
+    return trading::CmdType::kNewOrder;
+  }
+  if (value == tradebridge::proto::COMMAND_TYPE_CANCEL) {
+    return trading::CmdType::kCancelOrder;
+  }
+  return std::nullopt;
+}
+
+std::optional<trading::Side> ParseSide(
+    tradebridge::proto::Side value) {
+  if (value == tradebridge::proto::SIDE_BUY) {
+    return trading::Side::kBuy;
+  }
+  if (value == tradebridge::proto::SIDE_SELL) {
+    return trading::Side::kSell;
+  }
+  return std::nullopt;
+}
+
+std::optional<trading::OrderType> ParseOrderType(
+    tradebridge::proto::OrderType value) {
+  switch (value) {
+    case tradebridge::proto::ORDER_TYPE_LIMIT:
+      return trading::OrderType::kLimit;
+    case tradebridge::proto::ORDER_TYPE_MARKET:
+      return trading::OrderType::kMarket;
+    case tradebridge::proto::ORDER_TYPE_IOC:
+      return trading::OrderType::kIOC;
+    case tradebridge::proto::ORDER_TYPE_FOK:
+      return trading::OrderType::kFOK;
+    default:
+      return std::nullopt;
+  }
+}
+
+bool ParseOrderRequest(
+    const tradebridge::proto::SubmitOrderRequest& request,
+    oms::OrderSubmitRequest* output) {
+  if (output == nullptr) {
+    return false;
+  }
+  const auto command_type =
+      ParseCommandType(request.command_type());
+  const auto side = ParseSide(request.side());
+  const auto order_type =
+      ParseOrderType(request.order_type());
+  if (!command_type.has_value() || !side.has_value() ||
+      !order_type.has_value()) {
+    return false;
+  }
+  output->client_order_id = request.client_order_id();
+  output->command = {
+      .req_id = request.req_id(),
+      .cmd_type = *command_type,
+      .side = *side,
+      .order_type = *order_type,
+      .symbol_id = request.symbol_id(),
+      .order_id = request.order_id(),
+      .account_id = request.account_id(),
+      .price = request.price(),
+      .qty = request.qty(),
+      .timestamp_ns = request.timestamp_ns(),
+  };
+  return true;
+}
+
+void FillOrderResponse(
+    const oms::OrderPipelineResult& result,
+    tradebridge::proto::SubmitOrderResponse* response) {
+  response->set_accepted(result.ok());
+  response->set_status(std::string(StatusName(result.status)));
+  response->set_order_id(result.order_id);
+  response->set_idempotency_reused(result.idempotency_reused);
+  response->set_risk_approved(result.risk_decision.approved);
+  response->set_reject_reason(
+      static_cast<std::uint32_t>(
+          result.risk_decision.reject_reason));
+  if (!result.ok()) {
+    response->set_error(std::string(StatusName(result.status)));
+  }
+}
+
+bool ServiceStorageReady(const Options& options) {
+  return AnyEndpointReady(options.pd_endpoints) &&
+         AnyEndpointReady(options.kv_endpoints) &&
+         TcpReady(options.proxy_host, options.proxy_port);
+}
+
+int RunResidentService(const Options& options) {
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGINT);
+  sigaddset(&signals, SIGTERM);
+  if (pthread_sigmask(SIG_BLOCK, &signals, nullptr) != 0) {
+    std::cerr << "failed to block termination signals\n";
+    return 1;
+  }
+  const auto restore_signals = [&signals] {
+    pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
+  };
+
+  try {
+    tradebridge::AShareReplayOptions replay_options{
+        .database_path = options.database_path,
+        .start_date = options.start_date,
+        .end_date = options.end_date,
+        .instruments =
+            {{
+                .stock_code = options.stock_code,
+                .symbol_id = options.symbol_id,
+                .limit_rate = std::nullopt,
+            }},
+    };
+    tradebridge::AShareReplayDriver replay(replay_options);
+    if (!replay.Load() || replay.bars().empty()) {
+      throw std::runtime_error(
+          "加载 DuckDB 日线失败: " + replay.error());
+    }
+    riskgate::RiskConfig risk_config = replay.BuildRiskConfig();
+    risk_config.max_order_qty = 1'000'000;
+    risk_config.max_order_notional =
+        std::numeric_limits<std::int64_t>::max();
+    risk_config.max_orders_per_sec = 1'000'000;
+    risk_config.max_cancels_per_sec = 1'000'000;
+    if (!risk_config.IsValid() ||
+        risk_config.symbol_limits.empty()) {
+      throw std::runtime_error("A 股风控业务配置无效");
+    }
+
+    PdRangeReserver reserver(options.pd_endpoints);
+    std::uint64_t first_id = 0;
+    const raftkv::Status pd_status =
+        reserver.Reserve(1, &first_id);
+    if (!pd_status.ok() || first_id == 0) {
+      throw std::runtime_error(
+          "RaftPD 不可用: " + pd_status.ToString());
+    }
+
+    oms::RaftProxyTransactionOptions transaction_options;
+    transaction_options.pd_endpoints =
+        ParseEndpointList(options.pd_endpoints);
+    transaction_options.rpc_timeout_ms = 2'000;
+    transaction_options.max_attempts = 100;
+    transaction_options.initial_backoff_ms = 10;
+    transaction_options.max_backoff_ms = 500;
+    transaction_options.lock_ttl_ms = 3'000;
+    SerializedLedgerFactory ledger(
+        oms::CreateRaftProxyTransactionFactory(
+            std::move(transaction_options)));
+    const trading::Price trade_price =
+        replay.bars().front().close;
+    std::string ledger_error;
+    if (!SeedLedger(
+            ledger, options.symbol_id, trade_price,
+            options.initial_seller_qty,
+            options.initial_buyer_cash, &ledger_error)) {
+      throw std::runtime_error(
+          "初始化 OMS 账本失败: " + ledger_error);
+    }
+
+    PersistentConfigClient config_client(ledger);
+    riskgate::ConfigKvStore published_config(
+        config_client, risk_config);
+    const riskgate::ConfigLoadStatus load_status =
+        published_config.Load();
+    if (load_status != riskgate::ConfigLoadStatus::kOk &&
+        load_status != riskgate::ConfigLoadStatus::kNotFound) {
+      throw std::runtime_error(
+          "现有风控业务配置读取失败");
+    }
+    if (!published_config.Update(risk_config)) {
+      throw std::runtime_error(
+          "风控业务配置写入 KV 失败");
+    }
+    std::string persisted_payload;
+    if (config_client.Get(
+            riskgate::kRiskConfigKvKey,
+            &persisted_payload) !=
+        riskgate::ConfigKvGetStatus::kOk) {
+      throw std::runtime_error(
+          "风控业务配置读回失败");
+    }
+    riskgate::RiskConfig persisted_config;
+    if (!riskgate::ConfigKvStore::Deserialize(
+            persisted_payload, &persisted_config) ||
+        !persisted_config.IsValid()) {
+      throw std::runtime_error(
+          "风控业务配置读回内容无效");
+    }
+
+    raftpd::IdAllocator order_ids(
+        [&reserver](std::uint32_t count,
+                    std::uint64_t* output) {
+          return reserver.Reserve(count, output);
+        },
+        256);
+    raftpd::IdAllocator trade_ids_source(
+        [&reserver](std::uint32_t count,
+                    std::uint64_t* output) {
+          return reserver.Reserve(count, output);
+        },
+        256);
+    RaftTradeIdAllocator trade_ids(trade_ids_source);
+    PersistentIdempotencyStore idempotency_store(ledger);
+    ZeroFeeProvider fees;
+    PersistentWorkingStore working_store(ledger);
+    PersistentReportSink report_sink(ledger);
+    LedgerSnapshotKvClient snapshot_client(ledger);
+    matchcore::KvSnapshotStore snapshot_store(snapshot_client);
+    tradebridge::TradingRuntimeOptions runtime_options;
+    runtime_options.match_snapshot_backend = &snapshot_store;
+    runtime_options.match_snapshot_interval =
+        options.snapshot_interval;
+    tradebridge::TradingRuntime runtime(
+        config_client, persisted_config, idempotency_store,
+        order_ids, fees, working_store, report_sink, trade_ids,
+        std::move(runtime_options));
+    tradebridge::RecoveryOrchestrator recovery(
+        runtime, order_ids, trade_ids, ledger, snapshot_store,
+        {
+            .raft_pd =
+                [&reserver] {
+                  std::uint64_t allocated = 0;
+                  return reserver.Reserve(1, &allocated).ok();
+                },
+            .kv_store =
+                [&options] {
+                  return AnyEndpointReady(options.kv_endpoints);
+                },
+            .raft_proxy =
+                [&options] {
+                  return TcpReady(options.proxy_host,
+                                  options.proxy_port);
+                },
+        });
+    const std::vector<trading::SymbolId> symbols = {
+        options.symbol_id};
+    const tradebridge::RecoveryResult recovered =
+        recovery.Recover(symbols);
+    if (!recovered.ok()) {
+      runtime.Shutdown();
+      throw std::runtime_error(
+          "交易核心恢复失败: " + recovered.message);
+    }
+
+    TradeCoreState state;
+    state.cluster_id = options.cluster_id;
+    state.interface_revision = options.interface_revision;
+    state.config_key = std::string(
+        riskgate::kRiskConfigKvKey);
+    state.config_version = persisted_config.version;
+    state.config_written = true;
+    state.storage_ready = true;
+
+    raftkv::EventLoop loop;
+    raftkv::RpcServer server(
+        &loop, "tradecore-server", options.service_port,
+        2, options.service_listen_ip);
+    DispatchExecutor dispatcher(4);
+
+    const raftkv::Status submit_registration =
+        server.RegisterMethod(
+            tradebridge::kTradeCoreSubmitOrderRpcMethod,
+            [&state, &runtime, &dispatcher](
+                const raftkv::RpcFrame& frame,
+                raftkv::RpcReplyCallback done) {
+              auto response = std::make_shared<
+                  tradebridge::proto::SubmitOrderResponse>();
+              if (!state.accepting_orders.load(
+                      std::memory_order_acquire)) {
+                response->set_accepted(false);
+                response->set_status("unavailable");
+                response->set_error(
+                    "交易核心当前不可接单");
+                done(raftkv::Status::OK(), response.get());
+                return;
+              }
+              tradebridge::proto::SubmitOrderRequest request;
+              if (!request.ParseFromString(frame.payload)) {
+                response->set_accepted(false);
+                response->set_status("invalid_request");
+                response->set_error(
+                    "派单请求 Protobuf 无法解析");
+                done(raftkv::Status::InvalidArgument(
+                         "派单请求无法解析"),
+                     response.get());
+                return;
+              }
+              oms::OrderSubmitRequest submit;
+              if (!ParseOrderRequest(request, &submit)) {
+                response->set_accepted(false);
+                response->set_status("invalid_request");
+                response->set_error("派单枚举字段无效");
+                done(raftkv::Status::OK(), response.get());
+                return;
+              }
+              auto future = std::make_shared<
+                  std::future<oms::OrderPipelineResult>>(
+                  runtime.Submit(std::move(submit)));
+              const bool queued = dispatcher.Enqueue(
+                  [future, response,
+                   done = std::move(done)]() mutable {
+                    try {
+                      const oms::OrderPipelineResult result =
+                          future->get();
+                      FillOrderResponse(result, response.get());
+                      done(raftkv::Status::OK(),
+                           response.get());
+                    } catch (const std::exception& error) {
+                      response->set_accepted(false);
+                      response->set_status("service_error");
+                      response->set_error(error.what());
+                      done(raftkv::Status::OK(),
+                           response.get());
+                    }
+                  });
+              if (!queued) {
+                response->set_accepted(false);
+                response->set_status("unavailable");
+                response->set_error("交易核心正在停止");
+                done(raftkv::Status::OK(), response.get());
+              }
+            });
+    if (!submit_registration.ok()) {
+      runtime.Shutdown();
+      throw std::runtime_error(
+          "注册派单接口失败: " +
+          submit_registration.ToString());
+    }
+
+    const raftkv::Status status_registration =
+        server.RegisterMethod(
+            tradebridge::kTradeCoreStatusRpcMethod,
+            [&state, &runtime, &options](
+                const raftkv::RpcFrame&,
+                raftkv::RpcReplyCallback done) {
+              const bool healthy =
+                  ServiceStorageReady(options);
+              if (!healthy && state.accepting_orders.load(
+                                  std::memory_order_acquire)) {
+                state.Degrade("存储依赖不可用");
+              }
+              const tradebridge::TradingRuntimeStats stats =
+                  runtime.Stats();
+              std::string service_state;
+              std::string last_error;
+              bool storage_ready = false;
+              bool config_written = false;
+              std::uint32_t config_version = 0;
+              std::string config_key;
+              std::string cluster_id;
+              std::uint64_t interface_revision = 0;
+              {
+                std::lock_guard lock(state.mutex);
+                service_state = state.state;
+                last_error = state.last_error;
+                storage_ready =
+                    state.storage_ready && healthy;
+                config_written = state.config_written;
+                config_version = state.config_version;
+                config_key = state.config_key;
+                cluster_id = state.cluster_id;
+                interface_revision =
+                    state.interface_revision;
+              }
+              tradebridge::proto::TradeCoreStatusResponse response;
+              response.set_state(service_state);
+              response.set_accepting_orders(
+                  state.accepting_orders.load(
+                      std::memory_order_acquire));
+              response.set_storage_ready(storage_ready);
+              response.set_config_written(config_written);
+              response.set_config_key(config_key);
+              response.set_config_version(config_version);
+              response.set_cluster_id(cluster_id);
+              response.set_interface_revision(
+                  interface_revision);
+              response.set_risk_decisions(
+                  stats.risk_decisions);
+              response.set_oms_reports(stats.oms_reports);
+              response.set_feed_frames(stats.feed_frames);
+              response.set_feed_gaps(stats.feed_gaps);
+              response.set_match_journals(
+                  stats.match_journals);
+              response.set_match_snapshots(
+                  stats.match_snapshots);
+              response.set_match_persistence_failed(
+                  stats.match_persistence_failed);
+              response.set_last_error(last_error);
+              done(raftkv::Status::OK(), &response);
+            });
+    if (!status_registration.ok()) {
+      runtime.Shutdown();
+      throw std::runtime_error(
+          "注册状态接口失败: " +
+          status_registration.ToString());
+    }
+
+    const raftkv::Status start_status = server.Start();
+    if (!start_status.ok()) {
+      runtime.Shutdown();
+      throw std::runtime_error(
+          "交易核心 RPC 启动失败: " +
+          start_status.ToString());
+    }
+    state.SetState("RUNNING");
+    state.accepting_orders.store(
+        true, std::memory_order_release);
+    state.storage_ready = true;
+
+    std::thread signal_thread([&loop, &signals] {
+      int signal = 0;
+      static_cast<void>(sigwait(&signals, &signal));
+      loop.Quit();
+    });
+    std::cout << "tradecore_server listening on "
+              << options.service_listen_ip << ":"
+              << server.Port()
+              << " config_key=" << state.config_key
+              << " config_version="
+              << state.config_version << '\n';
+    loop.Loop();
+
+    state.accepting_orders.store(
+        false, std::memory_order_release);
+    state.SetState("STOPPING");
+    server.Stop();
+    dispatcher.CloseAndDrain();
+    runtime.Shutdown();
+    signal_thread.join();
+    restore_signals();
+    return 0;
+  } catch (const std::exception& error) {
+    std::cerr << "tradecore_server 启动失败: "
+              << error.what() << '\n';
+    restore_signals();
+    return 1;
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   Options options;
+  if (argc > 0 && argv[0] != nullptr) {
+    options.service_mode =
+        std::filesystem::path(argv[0]).filename() ==
+        "tradecore_server";
+  }
   if (!ParseOptions(argc, argv, &options)) {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
       return 0;
     }
     return 2;
+  }
+  if (options.service_mode) {
+    return RunResidentService(options);
   }
   if (options.probe_pd) {
     try {

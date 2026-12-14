@@ -129,6 +129,7 @@ class RaftProxyTransactionFactoryImpl {
       const RaftProxyTransactionOptions& options) {
     raftproxy::PdClientOptions result;
     result.endpoint = options.pd_endpoint;
+    result.endpoints = options.pd_endpoints;
     result.rpc_timeout_ms = options.rpc_timeout_ms;
     result.max_attempts = options.max_attempts;
     return result;
@@ -488,7 +489,9 @@ class RaftProxyTransactionFactory final
 std::unique_ptr<LedgerTransactionFactory>
 CreateRaftProxyTransactionFactory(
     RaftProxyTransactionOptions options) {
-  if (options.pd_endpoint.empty() || options.rpc_timeout_ms == 0 ||
+  if ((options.pd_endpoint.empty() && options.pd_endpoints.empty()) ||
+      (!options.pd_endpoint.empty() && !options.pd_endpoints.empty()) ||
+      options.rpc_timeout_ms == 0 ||
       options.max_attempts == 0 ||
       options.max_backoff_ms < options.initial_backoff_ms ||
       options.lock_ttl_ms == 0) {

@@ -148,6 +148,28 @@ target_compile_options(
     -Werror
 )
 
+find_package(Protobuf REQUIRED)
+protobuf_generate_cpp(TRADECORE_PROTO_SRCS TRADECORE_PROTO_HEADERS
+  proto/trade_core.proto
+)
+
+add_library(tradecore_proto STATIC ${TRADECORE_PROTO_SRCS})
+target_include_directories(
+  tradecore_proto
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
+)
+target_compile_definitions(
+  tradecore_proto
+  PUBLIC
+    PROTOBUF_MESSAGE_GLOBALS_TEMPORARY_OPTOUT
+)
+target_link_libraries(
+  tradecore_proto
+  PUBLIC
+    protobuf::libprotobuf
+)
+
 add_executable(
   tradebridge_cluster
   src/app/full_cluster_main.cc
@@ -161,9 +183,58 @@ target_link_libraries(
     tradebridge::audit
     raftproxy_pd_proto
     raftkv_rpc
+    tradecore_proto
 )
 target_compile_options(
   tradebridge_cluster
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_executable(
+  tradecore_server
+  src/app/full_cluster_main.cc
+)
+target_compile_features(tradecore_server PRIVATE cxx_std_20)
+target_link_libraries(
+  tradecore_server
+  PRIVATE
+    tradebridge::replay
+    tradebridge::audit
+    raftproxy_pd_proto
+    raftkv_rpc
+    tradecore_proto
+)
+target_compile_options(
+  tradecore_server
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_executable(
+  trade_core_cli
+  src/app/trade_core_cli.cc
+)
+target_compile_features(trade_core_cli PRIVATE cxx_std_20)
+target_link_libraries(
+  trade_core_cli
+  PRIVATE
+    raftkv_rpc
+    tradecore_proto
+)
+target_include_directories(
+  trade_core_cli
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_options(
+  trade_core_cli
   PRIVATE
     -Wall
     -Wextra

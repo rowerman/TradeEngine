@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "omsledger/coro/report_dispatcher.h"
 #include "omsledger/storage/raftproxy_txn_store.h"
@@ -112,6 +113,7 @@ class SettlementEngine {
 
 struct RaftProxyTransactionOptions {
   std::string pd_endpoint;
+  std::vector<std::string> pd_endpoints;
   std::uint64_t rpc_timeout_ms{2000};
   std::uint32_t max_attempts{50};
   std::uint64_t initial_backoff_ms{10};

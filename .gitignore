@@ -2,6 +2,7 @@
 **/AiRecord/
 **/build/
 **/build-*/
+/bridge/var/
 **/compile_commands.json
 **/CMakeUserPresets.json
 **/HandOperation/

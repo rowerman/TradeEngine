@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package tradebridge.proto;
+
+enum CommandType {
+  COMMAND_TYPE_UNSPECIFIED = 0;
+  COMMAND_TYPE_NEW = 1;
+  COMMAND_TYPE_CANCEL = 2;
+}
+
+enum Side {
+  SIDE_UNSPECIFIED = 0;
+  SIDE_BUY = 1;
+  SIDE_SELL = 2;
+}
+
+enum OrderType {
+  ORDER_TYPE_UNSPECIFIED = 0;
+  ORDER_TYPE_LIMIT = 1;
+  ORDER_TYPE_MARKET = 2;
+  ORDER_TYPE_IOC = 3;
+  ORDER_TYPE_FOK = 4;
+}
+
+message SubmitOrderRequest {
+  string client_order_id = 1;
+  uint64 req_id = 2;
+  CommandType command_type = 3;
+  Side side = 4;
+  OrderType order_type = 5;
+  uint32 symbol_id = 6;
+  uint64 order_id = 7;
+  uint64 account_id = 8;
+  int64 price = 9;
+  int64 qty = 10;
+  uint64 timestamp_ns = 11;
+}
+
+message SubmitOrderResponse {
+  bool accepted = 1;
+  string status = 2;
+  uint64 order_id = 3;
+  bool idempotency_reused = 4;
+  bool risk_approved = 5;
+  uint32 reject_reason = 6;
+  string error = 7;
+}
+
+message TradeCoreStatusRequest {}
+
+message TradeCoreStatusResponse {
+  string state = 1;
+  bool accepting_orders = 2;
+  bool storage_ready = 3;
+  bool config_written = 4;
+  string config_key = 5;
+  uint32 config_version = 6;
+  string cluster_id = 7;
+  uint64 interface_revision = 8;
+  uint64 risk_decisions = 9;
+  uint64 oms_reports = 10;
+  uint64 feed_frames = 11;
+  uint64 feed_gaps = 12;
+  uint64 match_journals = 13;
+  uint64 match_snapshots = 14;
+  bool match_persistence_failed = 15;
+  string last_error = 16;
+}
