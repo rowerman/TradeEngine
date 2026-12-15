@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <span>
@@ -32,6 +33,15 @@ struct SnapshotRequest {
   std::span<const OrderSnapshot> orders;
 };
 
+// 撮合线程已不再需要的快照订单；持久化端口可直接接管容器。
+struct OwnedSnapshotRequest {
+  trading::SymbolId symbol_id{0};
+  std::uint64_t snap_id{0};
+  trading::SeqNum last_seq_num{0};
+  trading::SeqNum last_feed_seq_num{0};
+  std::vector<std::vector<OrderSnapshot>> order_chunks;
+};
+
 // 撮合热路径使用的持久化端口；实现负责反压，不得丢弃 WAL 或快照。
 class SnapshotPersistenceSink {
  public:
@@ -42,6 +52,28 @@ class SnapshotPersistenceSink {
       const trading::OrderCommand& command) = 0;
   [[nodiscard]] virtual bool PublishSnapshot(
       const SnapshotRequest& request) = 0;
+
+  // 默认兼容仍按只读视图接收快照的旧实现。
+  [[nodiscard]] virtual bool PublishSnapshotOwned(
+      OwnedSnapshotRequest request) {
+    std::size_t order_count = 0;
+    for (const auto& chunk : request.order_chunks) {
+      order_count += chunk.size();
+    }
+    std::vector<OrderSnapshot> orders;
+    orders.reserve(order_count);
+    for (auto& chunk : request.order_chunks) {
+      orders.insert(orders.end(), std::make_move_iterator(chunk.begin()),
+                    std::make_move_iterator(chunk.end()));
+    }
+    return PublishSnapshot({
+        .symbol_id = request.symbol_id,
+        .snap_id = request.snap_id,
+        .last_seq_num = request.last_seq_num,
+        .last_feed_seq_num = request.last_feed_seq_num,
+        .orders = orders,
+    });
+  }
 };
 
 // 单线程消费多个 shard 的 WAL 和快照请求，按投递顺序写入后端。
@@ -62,6 +94,8 @@ class AsyncSnapshotWriter final : public SnapshotPersistenceSink {
       const trading::OrderCommand& command) override;
   [[nodiscard]] bool PublishSnapshot(
       const SnapshotRequest& request) override;
+  [[nodiscard]] bool PublishSnapshotOwned(
+      OwnedSnapshotRequest request) override;
 
   // 最多处理 max_work 项；可在后台线程中持续调用。
   std::size_t ProcessAvailable(std::size_t max_work = 256);
@@ -88,7 +122,7 @@ class AsyncSnapshotWriter final : public SnapshotPersistenceSink {
     std::uint64_t snap_id{0};
     trading::SeqNum last_seq_num{0};
     trading::SeqNum last_feed_seq_num{0};
-    std::vector<OrderSnapshot> orders;
+    std::vector<std::vector<OrderSnapshot>> order_chunks;
   };
 
   enum class WorkType {
@@ -145,7 +179,29 @@ inline bool AsyncSnapshotWriter::PublishSnapshot(
   snapshot->snap_id = request.snap_id;
   snapshot->last_seq_num = request.last_seq_num;
   snapshot->last_feed_seq_num = request.last_feed_seq_num;
-  snapshot->orders.assign(request.orders.begin(), request.orders.end());
+  snapshot->order_chunks.emplace_back(request.orders.begin(),
+                                      request.orders.end());
+  return Enqueue({
+      .type = WorkType::kSnapshot,
+      .symbol_id = request.symbol_id,
+      .seq_num = request.last_seq_num,
+      .command = {},
+      .snapshot = std::move(snapshot),
+  });
+}
+
+inline bool AsyncSnapshotWriter::PublishSnapshotOwned(
+    OwnedSnapshotRequest request) {
+  if (request.snap_id == 0) {
+    return false;
+  }
+
+  auto snapshot = std::make_shared<SnapshotBatch>();
+  snapshot->symbol_id = request.symbol_id;
+  snapshot->snap_id = request.snap_id;
+  snapshot->last_seq_num = request.last_seq_num;
+  snapshot->last_feed_seq_num = request.last_feed_seq_num;
+  snapshot->order_chunks = std::move(request.order_chunks);
   return Enqueue({
       .type = WorkType::kSnapshot,
       .symbol_id = request.symbol_id,
@@ -216,9 +272,32 @@ inline bool AsyncSnapshotWriter::ProcessJournal(const Work& work) {
 
 inline bool AsyncSnapshotWriter::ProcessSnapshot(
     const SnapshotBatch& snapshot) {
+  if (snapshot.order_chunks.size() == 1) {
+    if (!backend_.SaveSnapshot(
+            snapshot.symbol_id, snapshot.snap_id, snapshot.last_seq_num,
+            snapshot.last_feed_seq_num, snapshot.order_chunks.front())) {
+      return false;
+    }
+    if (!backend_.CleanupOldSnapshot(snapshot.symbol_id,
+                                     snapshot.snap_id - 1)) {
+      return false;
+    }
+    snapshot_count_.fetch_add(1, std::memory_order_relaxed);
+    return true;
+  }
+
+  std::size_t order_count = 0;
+  for (const auto& chunk : snapshot.order_chunks) {
+    order_count += chunk.size();
+  }
+  std::vector<OrderSnapshot> orders;
+  orders.reserve(order_count);
+  for (const auto& chunk : snapshot.order_chunks) {
+    orders.insert(orders.end(), chunk.begin(), chunk.end());
+  }
   if (!backend_.SaveSnapshot(
           snapshot.symbol_id, snapshot.snap_id, snapshot.last_seq_num,
-          snapshot.last_feed_seq_num, snapshot.orders)) {
+          snapshot.last_feed_seq_num, orders)) {
     return false;
   }
   if (!backend_.CleanupOldSnapshot(snapshot.symbol_id,

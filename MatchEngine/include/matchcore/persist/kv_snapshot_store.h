@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "matchcore/book/order_snapshot.h"
 #include "trading_common/types.h"
 
 namespace matchcore {
@@ -22,16 +23,6 @@ struct SnapshotMetadata {
   trading::SeqNum last_feed_seq_num{0};
   std::optional<trading::Price> best_bid;
   std::optional<trading::Price> best_ask;
-};
-
-// 快照中的一条活跃挂单。
-struct OrderSnapshot {
-  trading::SeqNum seq_num{0};
-  trading::OrderId order_id{0};
-  trading::AccountId account_id{0};
-  trading::Price price{0};
-  trading::Qty leaves_qty{0};
-  trading::Side side{trading::Side::kBuy};
 };
 
 // 快照位点之后的一条增量命令。

@@ -120,7 +120,7 @@
 
 * **测试验收**：全部解码、L2 盘口、K 线聚合与恢复追平单测 100% 回归通过；微基准验证解码与 `ApplyDelta`（非 Top-10 档位更新）耗时显著下降，TSan 零竞态。
 
-### \[ \] F2.6 `MatchCore` `OrderBook` 热区缓存局部性优化、快照毛刺缓解与全链路优化对比验收
+### \[x\] F2.6 `MatchCore` `OrderBook` 热区缓存局部性优化、快照毛刺缓解与全链路优化对比验收
 
 * **目标**：针对 A 股涨跌停价格集中特性，为 `OrderBook` 提供扁平有序/热区直寻址档位选项与扁平哈希 `OrderIndex` 以降低红黑树指针跳跃 Cache Miss；优化 `MatchingShard::CaptureSnapshots()` 避免单次快照长时间阻塞主撮合循环；运行 Phase 1 压测脚本生成全链路 Before/After 优化对比报告。
 

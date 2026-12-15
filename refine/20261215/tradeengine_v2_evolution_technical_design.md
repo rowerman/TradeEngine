@@ -198,8 +198,9 @@ concept EventOutputChannel = requires(Ch& ch, const T& item) {
    - `L2OrderBook` 引入 `DoubleBuffer<L2Snapshot>`（或 SeqLock）替换 `std::shared_mutex`，读端无锁获取 BBO/Top-N；`ApplyDelta` 增加 Top-N 价格边界判断，仅当变动价位进入 Top-10 时才刷新快照，避免深度档位抖动触发全量拷贝。
    - `BarAggregator` 改用栈上定长 `std::array<OhlcvBar, kMaxPeriods>` 替代 `std::vector`，并用 `DoubleBuffer` 管理观察者列表以移除单线程 `OnTrade` 热路径的 `std::mutex`。
 5. **`MatchCore` 订单簿热区局部性与快照毛刺缓解**：
-   - 针对 A 股涨跌停区间集中的特征，在 `OrderBook` 中提供可插拔的**扁平有序档位表 / 热区直寻址数组**选项（替换红黑树 `std::pmr::map` 的指针跳跃），并用开放寻址扁平哈希表优化 `OrderIndex`。
-   - 为 `MatchingShard::CaptureSnapshots()` 增加增量/分批导出机制，并在批次 6 预留“由 Standby 承担全量快照”的开关，压平 Active 撮合线程的 P99.99 延迟尖刺。
+   - `OrderBook` 默认使用连续稳定槽位和紧凑价格索引组成的扁平有序档位表，并保留 `PriceLevelLayout::kSparseOrdered` 对照实现；活动订单改用固定容量开放寻址哈希表，删除时回移探测链，热路径不分配堆内存。
+   - 周期快照先为所有订单簿记录统一命令位点，再按每步 256 条订单、最多 8 个订单簿分批导出；快照期间的订单修改或删除会冻结触发位点版本，完成后的分块容器直接移交给异步持久化写入器。
+   - 批次 6 仍可增加“由 Standby 承担全量快照”的开关，本阶段未越过该功能边界。
 
 ### 4.3 批次 3：交易时段状态机、集合竞价与风控增强（Session FSM & Call Auction）
 

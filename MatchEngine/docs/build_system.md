@@ -5,7 +5,8 @@
 - 提供 `matchcore::matchcore` CMake 目标，作为后续实现模块的统一入口。
 - 从同级 `trading_common` 源码目录引入 `trading_common::trading_common`。
 - 为工程定义 Debug、ASan、UBSan 和 TSan 的配置、构建及测试预设。
-- 提供 Release 类型的 `bench` 预设，按需构建百万级撮合性能基准。
+- 提供 Release 类型的 `bench` 预设，按需构建百万级撮合性能基准和 Phase 2
+  档位布局、快照分批微基准。
 - 提供 `spin_wait_bench`，对比分级退避与绑核纯忙等的尾延迟和上下文切换。
 - 提供可选的 RaftPD 成交号段适配器目标及 `raftpd` 预设。
 - 编译 Phase 4 的 KV 世代快照存储及对应单元测试。
@@ -49,6 +50,7 @@ cmake --preset bench
 cmake --build --preset bench
 ./build/bench/match_bench
 ./build/bench/spin_wait_bench
+./build/bench/phase2_order_book_bench
 ```
 
 构建并测试 RaftPD 成交号段适配器：

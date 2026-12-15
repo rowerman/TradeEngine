@@ -356,6 +356,24 @@ if(MATCHCORE_BUILD_BENCHMARKS)
   )
 
   add_executable(
+    phase2_order_book_bench
+    tests/bench/phase2_order_book_bench.cc
+  )
+  target_link_libraries(
+    phase2_order_book_bench
+    PRIVATE
+      matchcore::matchcore
+  )
+  target_compile_options(
+    phase2_order_book_bench
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+
+  add_executable(
     spin_wait_bench
     tests/bench/spin_wait_bench.cc
   )

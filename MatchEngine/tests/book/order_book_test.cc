@@ -692,6 +692,88 @@ TEST(OrderBookTest, ExportsTopNAndFullL2Snapshots) {
   EXPECT_EQ(full_bids[2].price, 100);
 }
 
+TEST(OrderBookTest, IncrementalSnapshotKeepsTriggerPointAcrossLaterCommands) {
+  matchcore::OrderBook<64> book{1};
+  DeltaCollector sink;
+  ASSERT_TRUE(book.Process(
+      MakeNewOrder(1, trading::Side::kBuy, trading::OrderType::kLimit, 90, 10),
+      1, sink));
+  ASSERT_TRUE(book.Process(
+      MakeNewOrder(2, trading::Side::kSell, trading::OrderType::kLimit, 100,
+                   10),
+      2, sink));
+  ASSERT_TRUE(book.Process(
+      MakeNewOrder(3, trading::Side::kBuy, trading::OrderType::kLimit, 80, 10),
+      3, sink));
+  ASSERT_TRUE(book.Process(
+      MakeNewOrder(4, trading::Side::kSell, trading::OrderType::kLimit, 101,
+                   10),
+      4, sink));
+
+  book.BeginOrderSnapshot();
+  ASSERT_TRUE(book.Process(
+      MakeNewOrder(5, trading::Side::kBuy, trading::OrderType::kLimit, 100, 4),
+      5, sink));
+  ASSERT_TRUE(book.Process(MakeCancel(3), 6, sink));
+  ASSERT_TRUE(book.Process(
+      MakeNewOrder(6, trading::Side::kBuy, trading::OrderType::kLimit, 70, 10),
+      7, sink));
+
+  std::vector<matchcore::OrderSnapshot> snapshot;
+  bool completed = false;
+  while (!completed) {
+    completed = book.AdvanceOrderSnapshot(1, snapshot);
+  }
+  ASSERT_EQ(snapshot.size(), 4U);
+  std::map<trading::OrderId, matchcore::OrderSnapshot> by_id;
+  for (const auto& order : snapshot) {
+    by_id.emplace(order.order_id, order);
+  }
+  EXPECT_EQ(by_id.size(), 4U);
+  EXPECT_EQ(by_id.at(2).leaves_qty, 10);
+  EXPECT_TRUE(by_id.contains(3));
+  EXPECT_FALSE(by_id.contains(5));
+  EXPECT_FALSE(by_id.contains(6));
+}
+
+TEST(OrderBookTest, FlatAndSparseLevelLayoutsProduceIdenticalBooks) {
+  using SparseBook = matchcore::OrderBook<
+      64, matchcore::OrderPool<matchcore::OrderNode, 64>,
+      matchcore::PriceLevelLayout::kSparseOrdered>;
+  matchcore::OrderBook<64> flat_book{1};
+  SparseBook sparse_book{1};
+  DeltaCollector flat_sink;
+  DeltaCollector sparse_sink;
+
+  const std::vector<trading::OrderCommand> commands{
+      MakeNewOrder(1, trading::Side::kBuy, trading::OrderType::kLimit, 101, 9),
+      MakeNewOrder(2, trading::Side::kBuy, trading::OrderType::kLimit, 103, 7),
+      MakeNewOrder(3, trading::Side::kSell, trading::OrderType::kLimit, 105, 8),
+      MakeNewOrder(4, trading::Side::kSell, trading::OrderType::kLimit, 104, 6),
+      MakeNewOrder(5, trading::Side::kBuy, trading::OrderType::kLimit, 104, 4),
+      MakeCancel(3),
+  };
+  for (const auto& command : commands) {
+    EXPECT_EQ(flat_book.Process(command, flat_sink),
+              sparse_book.Process(command, sparse_sink));
+  }
+
+  EXPECT_EQ(flat_book.BestBid(), sparse_book.BestBid());
+  EXPECT_EQ(flat_book.BestAsk(), sparse_book.BestAsk());
+  const auto flat_bids =
+      flat_book.ExportL2Snapshot(trading::Side::kBuy);
+  const auto sparse_bids =
+      sparse_book.ExportL2Snapshot(trading::Side::kBuy);
+  ASSERT_EQ(flat_bids.size(), sparse_bids.size());
+  for (std::size_t index = 0; index < flat_bids.size(); ++index) {
+    EXPECT_EQ(flat_bids[index].price, sparse_bids[index].price);
+    EXPECT_EQ(flat_bids[index].new_total_qty,
+              sparse_bids[index].new_total_qty);
+    EXPECT_EQ(flat_bids[index].new_order_count,
+              sparse_bids[index].new_order_count);
+  }
+}
+
 TEST(OrderBookTest, ReplaysDeltasForOneHundredThousandCommands) {
   constexpr std::uint64_t kCommandCount = 100'000;
   constexpr trading::SymbolId kSymbolId = 1;

@@ -42,6 +42,8 @@ class MatchingShard {
   using Book = OrderBook<OrderCapacity>;
   using FeedSequenceProvider = std::function<trading::SeqNum()>;
   using size_type = std::size_t;
+  static constexpr size_type kSnapshotOrdersPerStep = 256;
+  static constexpr size_type kSnapshotBooksPerStep = 8;
 
   explicit MatchingShard(
       InputQueue& input,
@@ -102,6 +104,10 @@ class MatchingShard {
   bool ProcessOne() {
     SequencedCommand sequenced;
     if (!input_.TryPop(sequenced)) {
+      if (!snapshot_captures_.empty()) {
+        AdvanceSnapshots(kSnapshotOrdersPerStep,
+                         kSnapshotBooksPerStep);
+      }
       return false;
     }
 
@@ -118,10 +124,14 @@ class MatchingShard {
     last_seq_num_.store(sequenced.seq_num, std::memory_order_relaxed);
     processed_count_.fetch_add(1, std::memory_order_relaxed);
     ++commands_since_snapshot_;
-    if (persistence_sink_ != nullptr &&
+    if (persistence_sink_ != nullptr && snapshot_captures_.empty() &&
         commands_since_snapshot_ >= snapshot_interval_) {
-      CaptureSnapshots(sequenced.seq_num);
+      BeginSnapshots(sequenced.seq_num);
       commands_since_snapshot_ = 0;
+    }
+    if (!snapshot_captures_.empty()) {
+      AdvanceSnapshots(kSnapshotOrdersPerStep,
+                       kSnapshotBooksPerStep);
     }
     return true;
   }
@@ -138,7 +148,9 @@ class MatchingShard {
   void Run(std::stop_token stop_token, size_type max_commands_per_batch = 256) {
     while (!stop_token.stop_requested()) {
       if (ProcessAvailable(max_commands_per_batch) == 0) {
-        wait_.Wait();
+        if (snapshot_captures_.empty()) {
+          wait_.Wait();
+        }
       } else {
         wait_.Reset();
       }
@@ -218,43 +230,92 @@ class MatchingShard {
                 .first->second;
   }
 
-  void CaptureSnapshots(trading::SeqNum last_seq_num) {
-    const trading::SeqNum last_feed_seq_num =
-        feed_sequence_provider_ ? feed_sequence_provider_() : 0;
-    for (auto& [symbol_id, book] : books_) {
-      std::uint64_t& generation =
-          snapshot_generations_[symbol_id];
+  struct SnapshotCapture {
+    trading::SymbolId symbol_id{0};
+    std::uint64_t snap_id{0};
+    trading::SeqNum last_seq_num{0};
+    trading::SeqNum last_feed_seq_num{0};
+    std::vector<OrderSnapshot> current_chunk;
+    std::vector<std::vector<OrderSnapshot>> order_chunks;
+  };
+
+  // 在当前命令位点建立所有订单簿的一致快照任务，不复制订单内容。
+  void BeginSnapshots(trading::SeqNum last_seq_num) {
+    for (const auto& [symbol_id, book] : books_) {
+      static_cast<void>(book);
+      const auto generation_it = snapshot_generations_.find(symbol_id);
+      const std::uint64_t generation =
+          generation_it == snapshot_generations_.end()
+              ? 0
+              : generation_it->second;
       if (generation >= kMaxSnapshotId) {
         throw std::overflow_error("快照世代号已耗尽");
       }
-      ++generation;
+    }
 
-      // 两块缓冲区交替使用，保留已导出的容量给下一次快照。
-      std::vector<OrderSnapshot>& orders =
-          snapshot_buffers_[snapshot_buffer_index_];
-      snapshot_buffer_index_ = (snapshot_buffer_index_ + 1) %
-                               snapshot_buffers_.size();
-      orders.clear();
-      orders.reserve(book->ActiveOrderCount());
-      book->ForEachActiveOrderBySequence(
-          [&orders](const OrderNode& order) {
-            orders.push_back({
-                .seq_num = order.seq_num,
-                .order_id = order.order_id,
-                .account_id = order.account_id,
-                .price = order.price,
-                .leaves_qty = order.leaves_qty,
-                .side = order.side,
-            });
-          });
-      if (!persistence_sink_->PublishSnapshot({
-              .symbol_id = symbol_id,
-              .snap_id = generation,
-              .last_seq_num = last_seq_num,
-              .last_feed_seq_num = last_feed_seq_num,
-              .orders = orders,
-          })) {
-        throw std::runtime_error("快照持久化队列不可用");
+    const trading::SeqNum last_feed_seq_num =
+        feed_sequence_provider_ ? feed_sequence_provider_() : 0;
+    snapshot_captures_.reserve(books_.size());
+    for (auto& [symbol_id, book] : books_) {
+      std::uint64_t& generation =
+          snapshot_generations_[symbol_id];
+      SnapshotCapture capture{
+          .symbol_id = symbol_id,
+          .snap_id = generation + 1,
+          .last_seq_num = last_seq_num,
+          .last_feed_seq_num = last_feed_seq_num,
+          .current_chunk = {},
+          .order_chunks = {},
+      };
+      capture.current_chunk.reserve(kSnapshotOrdersPerStep);
+      book->BeginOrderSnapshot();
+      snapshot_captures_.push_back(std::move(capture));
+    }
+  }
+
+  // 每步限制处理的订单数和订单簿数，避免全量快照集中阻塞撮合线程。
+  void AdvanceSnapshots(size_type max_orders, size_type max_books) {
+    size_type processed_books = 0;
+    while (!snapshot_captures_.empty() &&
+           snapshot_capture_index_ < snapshot_captures_.size() &&
+           max_orders > 0 && processed_books < max_books) {
+      SnapshotCapture& capture =
+          snapshot_captures_[snapshot_capture_index_];
+      Book& book = BookFor(capture.symbol_id);
+      const size_type before = capture.current_chunk.size();
+      const bool completed = book.AdvanceOrderSnapshot(
+          max_orders, capture.current_chunk);
+      max_orders -= capture.current_chunk.size() - before;
+      ++processed_books;
+
+      if (completed) {
+        if (!capture.current_chunk.empty()) {
+          capture.order_chunks.push_back(
+              std::move(capture.current_chunk));
+        }
+        if (!persistence_sink_->PublishSnapshotOwned({
+                .symbol_id = capture.symbol_id,
+                .snap_id = capture.snap_id,
+                .last_seq_num = capture.last_seq_num,
+                .last_feed_seq_num = capture.last_feed_seq_num,
+                .order_chunks = std::move(capture.order_chunks),
+            })) {
+          throw std::runtime_error("快照持久化队列不可用");
+        }
+        snapshot_generations_[capture.symbol_id] = capture.snap_id;
+        ++snapshot_capture_index_;
+        if (snapshot_capture_index_ == snapshot_captures_.size()) {
+          snapshot_captures_.clear();
+          snapshot_capture_index_ = 0;
+        }
+        continue;
+      }
+
+      if (!capture.current_chunk.empty()) {
+        capture.order_chunks.push_back(
+            std::move(capture.current_chunk));
+        capture.current_chunk = {};
+        capture.current_chunk.reserve(kSnapshotOrdersPerStep);
       }
     }
   }
@@ -265,8 +326,8 @@ class MatchingShard {
   std::unordered_map<trading::SymbolId, std::unique_ptr<Book>> books_;
   std::unordered_map<trading::SymbolId, std::uint64_t>
       snapshot_generations_;
-  std::array<std::vector<OrderSnapshot>, 2> snapshot_buffers_;
-  std::size_t snapshot_buffer_index_{0};
+  std::vector<SnapshotCapture> snapshot_captures_;
+  size_type snapshot_capture_index_{0};
   SnapshotPersistenceSink* persistence_sink_{nullptr};
   size_type snapshot_interval_{0};
   size_type commands_since_snapshot_{0};

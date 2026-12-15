@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -33,6 +34,62 @@ trading::OrderCommand MakeOrder(trading::SymbolId symbol_id,
       .timestamp_ns = order_id,
   };
 }
+
+trading::OrderCommand MakeCancel(trading::SymbolId symbol_id,
+                                 trading::OrderId order_id) {
+  return {
+      .req_id = 1'000'000 + order_id,
+      .cmd_type = trading::CmdType::kCancelOrder,
+      .symbol_id = symbol_id,
+      .order_id = order_id,
+      .account_id = 1000 + order_id,
+      .timestamp_ns = 1'000'000 + order_id,
+  };
+}
+
+class RecordingSnapshotSink final : public matchcore::SnapshotPersistenceSink {
+ public:
+  bool PublishJournal(trading::SymbolId, trading::SeqNum,
+                      const trading::OrderCommand&) override {
+    return true;
+  }
+
+  bool PublishSnapshot(const matchcore::SnapshotRequest&) override {
+    ++view_calls;
+    return true;
+  }
+
+  bool PublishSnapshotOwned(
+      matchcore::OwnedSnapshotRequest request) override {
+    ++owned_calls;
+    std::vector<matchcore::OrderSnapshot> orders;
+    for (auto& chunk : request.order_chunks) {
+      max_chunk_size = std::max(max_chunk_size, chunk.size());
+      orders.insert(orders.end(), chunk.begin(), chunk.end());
+    }
+    snapshots.push_back({
+        .symbol_id = request.symbol_id,
+        .snap_id = request.snap_id,
+        .last_seq_num = request.last_seq_num,
+        .last_feed_seq_num = request.last_feed_seq_num,
+        .orders = std::move(orders),
+    });
+    return true;
+  }
+
+  struct Snapshot {
+    trading::SymbolId symbol_id{0};
+    std::uint64_t snap_id{0};
+    trading::SeqNum last_seq_num{0};
+    trading::SeqNum last_feed_seq_num{0};
+    std::vector<matchcore::OrderSnapshot> orders;
+  };
+
+  std::vector<Snapshot> snapshots;
+  std::size_t view_calls{0};
+  std::size_t owned_calls{0};
+  std::size_t max_chunk_size{0};
+};
 
 trading::SymbolId OutputSymbol(const matchcore::ShardOutput& output) {
   return std::visit(
@@ -189,6 +246,61 @@ TEST(MatchingShardTest, PassesGlobalSequenceNumbersIntoOrderState) {
   ASSERT_NE(book, nullptr);
   EXPECT_EQ(book->OrderSequence(10), 1U);
   EXPECT_EQ(book->OrderSequence(20), 2U);
+}
+
+TEST(MatchingShardTest, ExportsSnapshotsInBoundedConsistentBatches) {
+  constexpr trading::SymbolId kSymbol = 7;
+  constexpr std::size_t kOrderCount = 600;
+  matchcore::Sequencer<1, 64, 1024> sequencer;
+  matchcore::MatchingShard<1024, 1024, 4096> shard(
+      sequencer.ShardQueue(0));
+  shard.RegisterSymbol(kSymbol);
+  RecordingSnapshotSink sink;
+  shard.EnablePersistence(sink, kOrderCount, [] { return 42U; });
+
+  matchcore::ShardOutput output;
+  for (std::size_t index = 1; index <= kOrderCount; ++index) {
+    ASSERT_TRUE(sequencer.Submit(
+        MakeOrder(kSymbol, index, trading::Side::kBuy, 100, 1)));
+    ASSERT_EQ(sequencer.DispatchBatch(1), 1U);
+    ASSERT_TRUE(shard.ProcessOne());
+    while (shard.TryPopOutput(output)) {
+    }
+  }
+  EXPECT_TRUE(sink.snapshots.empty());
+  EXPECT_EQ(shard.latest_snapshot_id(kSymbol), 0U);
+
+  ASSERT_TRUE(sequencer.Submit(
+      MakeOrder(kSymbol, 601, trading::Side::kBuy, 99, 1)));
+  ASSERT_EQ(sequencer.DispatchBatch(1), 1U);
+  ASSERT_TRUE(shard.ProcessOne());
+  while (shard.TryPopOutput(output)) {
+  }
+
+  ASSERT_TRUE(sequencer.Submit(MakeCancel(kSymbol, 1)));
+  ASSERT_EQ(sequencer.DispatchBatch(1), 1U);
+  ASSERT_TRUE(shard.ProcessOne());
+  while (shard.TryPopOutput(output)) {
+  }
+
+  ASSERT_EQ(sink.owned_calls, 1U);
+  EXPECT_EQ(sink.view_calls, 0U);
+  ASSERT_EQ(sink.snapshots.size(), 1U);
+  const auto& snapshot = sink.snapshots.front();
+  EXPECT_EQ(snapshot.last_seq_num, kOrderCount);
+  EXPECT_EQ(snapshot.last_feed_seq_num, 42U);
+  EXPECT_EQ(snapshot.orders.size(), kOrderCount);
+  EXPECT_LE(sink.max_chunk_size,
+            matchcore::MatchingShard<1024>::kSnapshotOrdersPerStep);
+  EXPECT_EQ(shard.latest_snapshot_id(kSymbol), 1U);
+  EXPECT_TRUE(shard.FindBook(kSymbol)->ContainsOrder(601));
+  EXPECT_FALSE(shard.FindBook(kSymbol)->ContainsOrder(1));
+  const bool has_post_snapshot_order =
+      std::any_of(snapshot.orders.begin(), snapshot.orders.end(),
+                  [](const matchcore::OrderSnapshot& order) {
+                    return order.order_id == 601;
+                  });
+  EXPECT_FALSE(has_post_snapshot_order);
 }
 
 TEST(MatchingShardTest, ProcessesOneMillionCommandsWithFourShards) {

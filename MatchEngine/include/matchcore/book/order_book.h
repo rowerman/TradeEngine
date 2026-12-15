@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <functional>
@@ -9,13 +10,14 @@
 #include <memory_resource>
 #include <optional>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "matchcore/book/flat_order_index.h"
 #include "matchcore/book/order_node.h"
 #include "matchcore/book/pmr_pool.h"
 #include "matchcore/book/price_level.h"
+#include "matchcore/book/price_level_table.h"
 #include "trading_common/events.h"
 
 namespace matchcore {
@@ -38,7 +40,114 @@ concept OrderNodeAllocatorPolicy =
       } noexcept -> std::same_as<void>;
     };
 
+enum class PriceLevelLayout {
+  kFlatOrdered,
+  kSparseOrdered,
+};
+
 namespace detail {
+
+template <std::size_t Capacity, PriceLevelLayout Layout>
+class PriceLevelStorage;
+
+template <typename Compare>
+class SparsePriceLevelTable {
+ public:
+  using LevelValue = std::pair<const trading::Price, PriceLevel>;
+  using LevelAllocator = std::pmr::polymorphic_allocator<LevelValue>;
+  using Table =
+      std::map<trading::Price, PriceLevel, Compare, LevelAllocator>;
+
+  explicit SparsePriceLevelTable(std::pmr::memory_resource* resource)
+      : levels_(Compare{}, LevelAllocator{resource}) {}
+
+  [[nodiscard]] bool empty() const noexcept { return levels_.empty(); }
+  [[nodiscard]] std::size_t size() const noexcept { return levels_.size(); }
+
+  [[nodiscard]] PriceLevel* Find(trading::Price price) noexcept {
+    const auto iterator = levels_.find(price);
+    return iterator == levels_.end() ? nullptr : &iterator->second;
+  }
+
+  [[nodiscard]] const PriceLevel* Find(
+      trading::Price price) const noexcept {
+    const auto iterator = levels_.find(price);
+    return iterator == levels_.end() ? nullptr : &iterator->second;
+  }
+
+  [[nodiscard]] PriceLevel* TryInsert(trading::Price price) noexcept {
+    auto [iterator, inserted] = levels_.try_emplace(price);
+    if (inserted) {
+      iterator->second.price = price;
+    }
+    return &iterator->second;
+  }
+
+  bool Erase(trading::Price price) noexcept {
+    return levels_.erase(price) != 0;
+  }
+
+  [[nodiscard]] PriceLevel& Best() noexcept {
+    return levels_.begin()->second;
+  }
+
+  [[nodiscard]] const PriceLevel& Best() const noexcept {
+    return levels_.begin()->second;
+  }
+
+  template <typename Visitor>
+  void ForEachUntil(Visitor&& visitor) const {
+    for (const auto& [price, level] : levels_) {
+      if (!visitor(price, level)) {
+        return;
+      }
+    }
+  }
+
+ private:
+  Table levels_;
+};
+
+template <std::size_t Capacity>
+class PriceLevelStorage<Capacity, PriceLevelLayout::kFlatOrdered> {
+ public:
+  using BidLevels =
+      PriceLevelTable<Capacity, std::greater<trading::Price>>;
+  using AskLevels =
+      PriceLevelTable<Capacity, std::less<trading::Price>>;
+
+  explicit PriceLevelStorage(std::pmr::memory_resource*) noexcept {}
+
+  [[nodiscard]] BidLevels& bids() noexcept { return bids_; }
+  [[nodiscard]] const BidLevels& bids() const noexcept { return bids_; }
+  [[nodiscard]] AskLevels& asks() noexcept { return asks_; }
+  [[nodiscard]] const AskLevels& asks() const noexcept { return asks_; }
+
+ private:
+  BidLevels bids_;
+  AskLevels asks_;
+};
+
+template <std::size_t Capacity>
+class PriceLevelStorage<Capacity, PriceLevelLayout::kSparseOrdered> {
+ public:
+  using BidLevels =
+      SparsePriceLevelTable<std::greater<trading::Price>>;
+  using AskLevels =
+      SparsePriceLevelTable<std::less<trading::Price>>;
+
+  explicit PriceLevelStorage(std::pmr::memory_resource* resource)
+      : bids_(resource), asks_(resource) {}
+
+  [[nodiscard]] BidLevels& bids() noexcept { return bids_; }
+  [[nodiscard]] const BidLevels& bids() const noexcept { return bids_; }
+  [[nodiscard]] AskLevels& asks() noexcept { return asks_; }
+  [[nodiscard]] const AskLevels& asks() const noexcept { return asks_; }
+
+ private:
+  BidLevels bids_;
+  AskLevels asks_;
+};
 
 [[nodiscard]] bool IsValidNewOrderCommand(
     const trading::OrderCommand& command, trading::SymbolId symbol_id) noexcept;
@@ -63,7 +172,8 @@ namespace detail {
 // 单标的、单线程独占的限价订单簿，订单节点分配策略可注入。
 template <
     std::size_t OrderCapacity,
-    typename NodeAllocator = OrderPool<OrderNode, OrderCapacity>>
+    typename NodeAllocator = OrderPool<OrderNode, OrderCapacity>,
+    PriceLevelLayout LevelLayout = PriceLevelLayout::kFlatOrdered>
   requires(OrderCapacity > 0 &&
            OrderNodeAllocatorPolicy<NodeAllocator>)
 class OrderBook {
@@ -75,10 +185,7 @@ class OrderBook {
                      trading::TradeId first_trade_id = 1)
       : symbol_id_(symbol_id),
         next_trade_id_(first_trade_id),
-        bids_(std::greater<trading::Price>{},
-              LevelAllocator{&book_resource_}),
-        asks_(std::less<trading::Price>{}, LevelAllocator{&book_resource_}),
-        orders_(&book_resource_) {}
+        levels_(&book_resource_) {}
 
   OrderBook(const OrderBook&) = delete;
   OrderBook& operator=(const OrderBook&) = delete;
@@ -101,10 +208,10 @@ class OrderBook {
   // 返回活动订单的全局定序号，订单不存在时返回空。
   [[nodiscard]] std::optional<trading::SeqNum> OrderSequence(
       trading::OrderId order_id) const noexcept {
-    const auto order_it = orders_.find(order_id);
-    return order_it == orders_.end()
+    const OrderNode* node = orders_.find(order_id);
+    return node == nullptr
                ? std::nullopt
-               : std::optional<trading::SeqNum>(order_it->second->seq_num);
+               : std::optional<trading::SeqNum>(node->seq_num);
   }
 
   [[nodiscard]] trading::SymbolId symbol_id() const noexcept {
@@ -112,17 +219,17 @@ class OrderBook {
   }
 
   [[nodiscard]] std::optional<trading::Price> BestBid() const noexcept {
-    if (bids_.empty()) {
+    if (levels_.bids().empty()) {
       return std::nullopt;
     }
-    return bids_.begin()->first;
+    return levels_.bids().Best().price;
   }
 
   [[nodiscard]] std::optional<trading::Price> BestAsk() const noexcept {
-    if (asks_.empty()) {
+    if (levels_.asks().empty()) {
       return std::nullopt;
     }
-    return asks_.begin()->first;
+    return levels_.asks().Best().price;
   }
 
   [[nodiscard]] trading::Qty LevelQuantity(trading::Side side,
@@ -144,10 +251,10 @@ class OrderBook {
   void ForEachActiveOrderBySequence(Visitor&& visitor) const {
     std::vector<const OrderNode*> active_orders;
     active_orders.reserve(orders_.size());
-    for (const auto& [order_id, node] : orders_) {
-      static_cast<void>(order_id);
-      active_orders.push_back(node);
-    }
+    orders_.ForEachActive(
+        [&active_orders](const OrderNode& node) {
+          active_orders.push_back(&node);
+        });
     std::sort(active_orders.begin(), active_orders.end(),
               [](const OrderNode* lhs, const OrderNode* rhs) {
                 return lhs->seq_num < rhs->seq_num;
@@ -162,12 +269,28 @@ class OrderBook {
       trading::Side side,
       std::optional<size_type> max_levels = std::nullopt) const {
     if (side == trading::Side::kBuy) {
-      return BuildL2Snapshot(bids_, side, max_levels);
+      return BuildL2Snapshot(levels_.bids(), side, max_levels);
     }
     if (side == trading::Side::kSell) {
-      return BuildL2Snapshot(asks_, side, max_levels);
+      return BuildL2Snapshot(levels_.asks(), side, max_levels);
     }
     return {};
+  }
+
+  // 建立当前订单集合的位点快照；快照期间的后续命令不会改变该位点。
+  void BeginOrderSnapshot() {
+    orders_.BeginSnapshot();
+  }
+
+  // 最多导出 max_orders 条位点订单；返回 true 表示快照已经完成。
+  bool AdvanceOrderSnapshot(
+      size_type max_orders,
+      std::vector<OrderSnapshot>& output) {
+    return orders_.AdvanceSnapshot(max_orders, output);
+  }
+
+  [[nodiscard]] bool HasActiveOrderSnapshot() const noexcept {
+    return orders_.snapshot_active();
   }
 
  private:
@@ -187,16 +310,9 @@ class OrderBook {
     return Reject(command, trading::RejectReason::kInvalidOrder, sink);
   }
 
-  using LevelValue = std::pair<const trading::Price, PriceLevel>;
-  using LevelAllocator = std::pmr::polymorphic_allocator<LevelValue>;
-  using BidLevels =
-      std::map<trading::Price, PriceLevel, std::greater<trading::Price>,
-               LevelAllocator>;
-  using AskLevels =
-      std::map<trading::Price, PriceLevel, std::less<trading::Price>,
-               LevelAllocator>;
-  using OrderIndex =
-      std::pmr::unordered_map<trading::OrderId, OrderNode*>;
+  using Levels =
+      detail::PriceLevelStorage<OrderCapacity, LevelLayout>;
+  using OrderIndex = FlatOrderIndex<OrderCapacity>;
 
   template <MatchOutputSink Sink>
   bool SubmitNewOrder(const trading::OrderCommand& command,
@@ -249,13 +365,11 @@ class OrderBook {
       return Reject(command, trading::RejectReason::kInvalidOrder, sink);
     }
 
-    const auto order_it = orders_.find(command.order_id);
-    if (order_it == orders_.end() ||
-        order_it->second->account_id != command.account_id) {
+    OrderNode* node = orders_.find(command.order_id);
+    if (node == nullptr || node->account_id != command.account_id) {
       return Reject(command, trading::RejectReason::kInvalidOrder, sink);
     }
 
-    OrderNode* node = order_it->second;
     const trading::Side side = node->side;
     const trading::Price price = node->price;
     const trading::OrderId order_id = node->order_id;
@@ -269,13 +383,13 @@ class OrderBook {
     EmitLevelDelta(side, *level, sink);
     if (level->Empty()) {
       if (side == trading::Side::kBuy) {
-        bids_.erase(price);
+        static_cast<void>(levels_.bids().Erase(price));
       } else {
-        asks_.erase(price);
+        static_cast<void>(levels_.asks().Erase(price));
       }
     }
 
-    orders_.erase(order_it);
+    static_cast<void>(orders_.erase(order_id));
     node_allocator_.Release(node);
     sink.OnMatchEvent(canceled_event);
     return true;
@@ -300,21 +414,15 @@ class OrderBook {
     node->price = price;
     PriceLevel* level = nullptr;
     if (node->side == trading::Side::kBuy) {
-      auto [level_it, inserted] = bids_.try_emplace(price);
-      if (inserted) {
-        level_it->second.price = price;
-      }
-      level_it->second.PushBack(node);
-      level = &level_it->second;
+      level = levels_.bids().TryInsert(price);
     } else {
-      auto [level_it, inserted] = asks_.try_emplace(price);
-      if (inserted) {
-        level_it->second.price = price;
-      }
-      level_it->second.PushBack(node);
-      level = &level_it->second;
+      level = levels_.asks().TryInsert(price);
     }
-    orders_.emplace(node->order_id, node);
+    assert(level != nullptr);
+    level->PushBack(node);
+    const bool inserted = orders_.emplace(node->order_id, node);
+    assert(inserted);
+    static_cast<void>(inserted);
     EmitLevelDelta(node->side, *level, sink);
   }
 
@@ -322,9 +430,9 @@ class OrderBook {
   void Match(OrderNode& taker, const trading::OrderCommand& command,
              Sink& sink) {
     if (taker.side == trading::Side::kBuy) {
-      MatchAgainst(asks_, taker, command, sink);
+      MatchAgainst(levels_.asks(), taker, command, sink);
     } else {
-      MatchAgainst(bids_, taker, command, sink);
+      MatchAgainst(levels_.bids(), taker, command, sink);
     }
   }
 
@@ -332,8 +440,7 @@ class OrderBook {
   void MatchAgainst(Levels& levels, OrderNode& taker,
                     const trading::OrderCommand& command, Sink& sink) {
     while (taker.leaves_qty > 0 && !levels.empty()) {
-      auto level_it = levels.begin();
-      PriceLevel& level = level_it->second;
+      PriceLevel& level = levels.Best();
       if (command.order_type != trading::OrderType::kMarket &&
           !IsMarketable(command.side, command.price, level.price)) {
         break;
@@ -342,6 +449,7 @@ class OrderBook {
       OrderNode* maker = level.head;
       const trading::Qty fill_qty =
           std::min(taker.leaves_qty, maker->leaves_qty);
+      orders_.PreserveBeforeMutation(maker);
       taker.leaves_qty -= fill_qty;
       maker->leaves_qty -= fill_qty;
       level.total_qty -= fill_qty;
@@ -363,12 +471,14 @@ class OrderBook {
 
       if (maker->leaves_qty == 0) {
         const trading::Side maker_side = maker->side;
+        const trading::Price level_price = level.price;
+        const trading::OrderId maker_order_id = maker->order_id;
         level.Remove(maker);
         EmitLevelDelta(maker_side, level, sink);
         if (level.Empty()) {
-          levels.erase(level_it);
+          static_cast<void>(levels.Erase(level_price));
         }
-        orders_.erase(maker->order_id);
+        static_cast<void>(orders_.erase(maker_order_id));
         node_allocator_.Release(maker);
       } else {
         EmitLevelDelta(maker->side, level, sink);
@@ -389,37 +499,33 @@ class OrderBook {
                                   trading::Qty qty) const noexcept {
     trading::Qty available = 0;
     if (side == trading::Side::kBuy) {
-      for (const auto& [price, level] : asks_) {
+      levels_.asks().ForEachUntil([&](trading::Price price,
+                                      const PriceLevel& level) {
         if (!IsMarketable(side, limit_price, price)) {
-          break;
+          return false;
         }
         available += level.total_qty;
-        if (available >= qty) {
-          return true;
-        }
-      }
-    } else {
-      for (const auto& [price, level] : bids_) {
-        if (!IsMarketable(side, limit_price, price)) {
-          break;
-        }
-        available += level.total_qty;
-        if (available >= qty) {
-          return true;
-        }
-      }
+        return available < qty;
+      });
+      return available >= qty;
     }
-    return false;
+    levels_.bids().ForEachUntil([&](trading::Price price,
+                                    const PriceLevel& level) {
+      if (!IsMarketable(side, limit_price, price)) {
+        return false;
+      }
+      available += level.total_qty;
+      return available < qty;
+    });
+    return available >= qty;
   }
 
   [[nodiscard]] const PriceLevel* FindLevel(trading::Side side,
                                             trading::Price price) const noexcept {
     if (side == trading::Side::kBuy) {
-      const auto level_it = bids_.find(price);
-      return level_it == bids_.end() ? nullptr : &level_it->second;
+      return levels_.bids().Find(price);
     }
-    const auto level_it = asks_.find(price);
-    return level_it == asks_.end() ? nullptr : &level_it->second;
+    return levels_.asks().Find(price);
   }
 
   template <typename Levels>
@@ -430,9 +536,10 @@ class OrderBook {
         max_levels.value_or(std::numeric_limits<size_type>::max());
     std::vector<trading::L2LevelDelta> snapshot;
     snapshot.reserve(std::min(levels.size(), limit));
-    for (const auto& [price, level] : levels) {
+    levels.ForEachUntil([&](trading::Price price,
+                            const PriceLevel& level) {
       if (snapshot.size() == limit) {
-        break;
+        return false;
       }
       snapshot.push_back({
           .symbol_id = symbol_id_,
@@ -441,7 +548,8 @@ class OrderBook {
           .new_total_qty = level.total_qty,
           .new_order_count = level.order_count,
       });
-    }
+      return snapshot.size() < limit;
+    });
     return snapshot;
   }
 
@@ -469,8 +577,7 @@ class OrderBook {
   trading::SeqNum next_sequence_{1};
   NodeAllocator node_allocator_;
   std::pmr::unsynchronized_pool_resource book_resource_;
-  BidLevels bids_;
-  AskLevels asks_;
+  Levels levels_;
   OrderIndex orders_;
 };
 
