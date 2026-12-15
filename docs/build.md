@@ -37,7 +37,7 @@ ctest --preset asan
 cmake -S . -B build -G Ninja -DBUILD_TELEMETRY=ON
 cmake --build build --target telemetry_unit_tests telemetry_performance_tests
 ctest --test-dir build --output-on-failure \
-  -R '^(ClockTest|LatencyTrackerTest|LatencyTrackerPerformanceTest)'
+  -R '^(ClockTest|HdrHistogramTest|LatencyHistogramSetTest|LatencyTrackerTest|LatencyTrackerPerformanceTest)'
 ```
 
 默认使用 `CLOCK_MONOTONIC_RAW`。平台具备稳定、同步的 x86 TSC 时，可额外传入

@@ -3,6 +3,7 @@ find_package(GTest CONFIG REQUIRED)
 add_executable(
   telemetry_unit_tests
   clock_test.cc
+  hdr_histogram_test.cc
   latency_tracker_test.cc
 )
 

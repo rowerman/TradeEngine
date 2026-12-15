@@ -1,6 +1,7 @@
 # telemetry
 
-`telemetry` 提供订单全链路低开销时间戳采集，不负责指标聚合、导出或线程调优。
+`telemetry` 提供订单全链路低开销时间戳采集、尾延迟直方图和报告导出，
+不负责 HTTP 指标服务或线程调优。
 
 ## 职责
 
@@ -8,6 +9,8 @@
 - `CalibrateTsc()` 在 x86 环境校准 TSC 到纳秒的换算参数。
 - `RecordStage()` 将时间戳写入 `TraceAndOrderMeta` 的入口、风控、撮合或出盘字段。
 - `LatencyTracker` 保存一份校准结果，供同一运行链路复用。
+- `HdrHistogram` 以固定对数桶统计延迟分位数、最大值并导出 Markdown/CSV。
+- `LatencyHistogramSet` 统一统计 `T_risk`、`T_match`、`T_e2e`。
 
 ## 接口
 
@@ -34,6 +37,36 @@ tracker.RecordStage(meta, telemetry::Stage::kMatch);
 | `kMatch` | `ts_match_ns` |
 | `kEgress` | `ts_egress_ns` |
 
+## 延迟统计
+
+`HdrHistogram` 在构造时一次性分配 7424 个桶。0–255ns 使用精确桶；更高值按
+2 倍频区间划分，每区间 128 个线性子桶。`RecordValue()` 仅执行位运算和计数，
+不分配内存；高位值的桶内代表值相对误差低于 1%。
+
+`ValueAtPercentile()` 使用 `[0, 100]` 分位点，返回最近秩样本所在桶的代表值；
+0 和 100 分别返回精确最小值和最大值。`Merge()` 可合并分布在多个线程或进程
+中的结果，不做跨对象同步。
+
+使用阶段元数据记录三组延迟：
+
+```cpp
+telemetry::LatencyHistogramSet histograms;
+histograms.Record(meta);
+histograms.DumpReport(std::cout);  // Markdown
+histograms.DumpCsv(std::cout);     // CSV
+```
+
+三组指标固定为：
+
+| 指标 | 计算方式 |
+| --- | --- |
+| `T_risk` | `ts_risk_ns - ts_ingress_ns` |
+| `T_match` | `ts_match_ns - ts_risk_ns` |
+| `T_e2e` | `ts_egress_ns - ts_ingress_ns` |
+
+缺失或逆序的阶段时间戳不会被写入。报告统一输出 Count、P50、P90、P99、
+P99.9、P99.99 和 Max，多行结果可直接比较。
+
 ## 时钟模式
 
 默认路径使用 `CLOCK_MONOTONIC_RAW`。构建时传入
@@ -48,7 +81,7 @@ TSC 换算是无除法的 128 位定点乘法。该模式要求运行平台的 T
 
 - 依赖 `trading_common::trading_common` 的 `TraceAndOrderMeta` 契约。
 - 不被其他业务模块反向依赖，业务模块按阶段调用其公开接口。
-- 单元测试使用 GTest；运行库不依赖第三方库，也不分配堆内存或加锁。
+- 单元测试使用 GTest；运行库不依赖第三方库，热路径不分配内存或加锁。
 
 ## 修改约束
 
@@ -56,3 +89,6 @@ TSC 换算是无除法的 128 位定点乘法。该模式要求运行平台的 T
 - 热路径不得加入堆分配、锁、日志输出或系统墙钟调用。
 - TSC 参数变化必须同步检查乘除精度、溢出饱和和无效校准回退测试。
 - 新增阶段时需同步公共元数据布局和全部调用方，不能直接复用保留字段。
+- 直方图桶布局变更必须同步更新误差分析、完整 `uint64_t` 边界和合并测试。
+- `HdrHistogram` 和 `LatencyHistogramSet` 不做跨线程写入同步，并发记录应分对象
+  进行，结束后再调用 `Merge()`。

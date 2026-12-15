@@ -29,6 +29,7 @@ add_library(
   telemetry
   STATIC
     src/clock.cc
+    src/hdr_histogram.cc
     src/latency_tracker.cc
 )
 add_library(telemetry::telemetry ALIAS telemetry)
