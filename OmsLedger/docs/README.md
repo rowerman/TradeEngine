@@ -10,6 +10,7 @@ Phase 0 已建立可链接 `trading_common` 与 `RaftProxy` 客户端的工程�
 - [订单状态机](state/state_machine.md)
 - [客户端幂等键](state/idempotency.md)
 - [风控协程唤醒桥](coro/risk_awaiter.md)
+- [F2.3 RiskAwaiter 优化基准](bench/20261215-f23-risk-awaiter.md)
 - [订单协程流水线](coro/order_pipeline.md)
 - [回报分发器](coro/report_dispatcher.md)
 - [MatchCore Egress 回报适配器](integration/matchcore_event_adapter.md)
@@ -25,7 +26,8 @@ Phase 0 已建立可链接 `trading_common` 与 `RaftProxy` 客户端的工程�
 - 使用同级 `PretradeRisk` 的 `AccountInitialState` 作为启动恢复契约。
 - 通过 `raftproxy_txn` 接入 RaftProxy MVCC 客户端能力。
 - 通过 `raftpd_metadata` 接入全局订单号段分配。
-- 风控唤醒桥、订单协程流水线、回报分发器、MatchCore 回报适配器、
+- 风控唤醒桥已改为固定槽位表、内联投递回调和单线程完成队列；
+  订单协程流水线、回报分发器、MatchCore 回报适配器、
   权威启动状态导出和日终对账已实现。
 
 ## 修改约束

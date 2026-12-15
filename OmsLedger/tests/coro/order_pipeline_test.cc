@@ -302,6 +302,16 @@ class PipelineHarness {
     return std::move(task).Result();
   }
 
+  oms::RiskCompletionStatus CompleteAndRun(
+      const trading::RiskDecision& decision) {
+    const oms::RiskCompletionStatus status =
+        pending_risk_.Complete(decision);
+    if (status == oms::RiskCompletionStatus::kQueued) {
+      static_cast<void>(pending_risk_.RunCallbacks());
+    }
+    return status;
+  }
+
   MemoryIdempotencyStore idempotency_store_;
   MemoryIdReserver reserver_;
   raftpd::IdAllocator allocator_;
@@ -328,8 +338,8 @@ TEST(OrderCoroPipelineTest, AcceptsNewOrderAfterRiskAndWorkingCommit) {
   EXPECT_EQ(request->fee_terms.taker_fee_rate_ppm, 50U);
   EXPECT_NE(request->command.order_id, 0U);
 
-  ASSERT_EQ(harness.pending_risk_.Complete(MakeDecision(*request, true)),
-            oms::RiskCompletionStatus::kResumed);
+  ASSERT_EQ(harness.CompleteAndRun(MakeDecision(*request, true)),
+            oms::RiskCompletionStatus::kQueued);
   const oms::OrderPipelineResult result = harness.Finish(std::move(task));
 
   EXPECT_EQ(result.status, oms::OrderPipelineStatus::kAccepted);
@@ -355,8 +365,8 @@ TEST(OrderCoroPipelineTest, RiskRejectedNewOrderDoesNotCommitOrPublish) {
   const auto request = harness.risk_gate.Find(2);
   ASSERT_TRUE(request.has_value());
 
-  ASSERT_EQ(harness.pending_risk_.Complete(MakeDecision(*request, false)),
-            oms::RiskCompletionStatus::kResumed);
+  ASSERT_EQ(harness.CompleteAndRun(MakeDecision(*request, false)),
+            oms::RiskCompletionStatus::kQueued);
   const oms::OrderPipelineResult result = harness.Finish(std::move(task));
 
   EXPECT_EQ(result.status, oms::OrderPipelineStatus::kRiskRejected);
@@ -374,8 +384,8 @@ TEST(OrderCoroPipelineTest, AcceptsCancelWithoutIdempotencyOrWorkingCommit) {
   ASSERT_TRUE(request.has_value());
   EXPECT_EQ(request->fee_terms, trading::OrderFeeTerms{});
 
-  ASSERT_EQ(harness.pending_risk_.Complete(MakeDecision(*request, true)),
-            oms::RiskCompletionStatus::kResumed);
+  ASSERT_EQ(harness.CompleteAndRun(MakeDecision(*request, true)),
+            oms::RiskCompletionStatus::kQueued);
   const oms::OrderPipelineResult result = harness.Finish(std::move(task));
 
   EXPECT_EQ(result.status, oms::OrderPipelineStatus::kAccepted);
@@ -464,8 +474,8 @@ TEST(OrderCoroPipelineTest, RejectsMismatchedRiskDecisionBeforeCommit) {
   trading::RiskDecision decision = MakeDecision(*request, true);
   decision.order_id += 1;
 
-  ASSERT_EQ(harness.pending_risk_.Complete(decision),
-            oms::RiskCompletionStatus::kResumed);
+  ASSERT_EQ(harness.CompleteAndRun(decision),
+            oms::RiskCompletionStatus::kQueued);
 
   EXPECT_EQ(harness.Finish(std::move(task)).status,
             oms::OrderPipelineStatus::kInvalidRiskDecision);
@@ -480,8 +490,8 @@ TEST(OrderCoroPipelineTest, WorkingCommitFailureStopsBeforeMatchCore) {
   task.Resume();
   const auto request = harness.risk_gate.Find(11);
   ASSERT_TRUE(request.has_value());
-  ASSERT_EQ(harness.pending_risk_.Complete(MakeDecision(*request, true)),
-            oms::RiskCompletionStatus::kResumed);
+  ASSERT_EQ(harness.CompleteAndRun(MakeDecision(*request, true)),
+            oms::RiskCompletionStatus::kQueued);
 
   EXPECT_EQ(harness.Finish(std::move(task)).status,
             oms::OrderPipelineStatus::kStoreError);
@@ -496,8 +506,8 @@ TEST(OrderCoroPipelineTest, MatchCorePublishFailureIsReported) {
   task.Resume();
   const auto request = harness.risk_gate.Find(12);
   ASSERT_TRUE(request.has_value());
-  ASSERT_EQ(harness.pending_risk_.Complete(MakeDecision(*request, true)),
-            oms::RiskCompletionStatus::kResumed);
+  ASSERT_EQ(harness.CompleteAndRun(MakeDecision(*request, true)),
+            oms::RiskCompletionStatus::kQueued);
 
   EXPECT_EQ(harness.Finish(std::move(task)).status,
             oms::OrderPipelineStatus::kPublishError);
@@ -546,26 +556,16 @@ TEST(OrderCoroPipelineTest,
   std::iota(req_ids.begin(), req_ids.end(), 1);
   std::mt19937 generator(20261209);
   std::shuffle(req_ids.begin(), req_ids.end(), generator);
-  threads.clear();
-  for (std::size_t thread_index = 0; thread_index < kThreadCount;
-       ++thread_index) {
-    threads.emplace_back([&harness, &req_ids, thread_index] {
-      for (std::size_t index = thread_index; index < req_ids.size();
-           index += kThreadCount) {
-        const std::uint64_t req_id = req_ids[index];
-        const auto request = harness.risk_gate.Find(req_id);
-        if (!request.has_value()) {
-          continue;
-        }
+  for (const std::uint64_t req_id : req_ids) {
+    const auto request = harness.risk_gate.Find(req_id);
+    ASSERT_TRUE(request.has_value());
+    ASSERT_EQ(
         harness.pending_risk_.Complete(
-            MakeDecision(*request, req_id % 10 != 0));
-      }
-    });
-  }
-  for (std::thread& thread : threads) {
-    thread.join();
+            MakeDecision(*request, req_id % 10 != 0)),
+        oms::RiskCompletionStatus::kQueued);
   }
 
+  EXPECT_EQ(harness.pending_risk_.RunCallbacks(), kTaskCount);
   EXPECT_EQ(harness.pending_risk_.size(), 0U);
   std::size_t accepted = 0;
   std::size_t rejected = 0;

@@ -80,8 +80,18 @@
    `trading::RiskOrderRequest`。撤单费率条款可保持默认值，因为撤单不产生
    成交费用。请求在 `PendingRiskTable` 中以 **`req_id`** 为键注册
    `RiskAwaiter` 后推入对应 `RiskShard` 队列并 `co_await` 挂起。
+   `PendingRiskTable` 在构造期一次性预分配固定容量槽位表，以 `req_id` 低位
+   作为开放寻址起点，槽位控制字携带 generation 和原子生命周期状态；
+   `RiskAwaiter` 只保存轻量槽位句柄，不持有共享指针。
 2. `RiskShard` 完成微秒级风控校验后，将 `(req_id, RiskDecision)` 写回结果队列。
-3. `OmsLedger` 的 `CallbackLoop` 按 `req_id` 取出句柄调用 `handle.resume()`：若被拒则更新为 `StateRejected`；若通过则**先在单个 `RaftProxy` 事务中原子写入 `oms/ord/{id}=Working` + `oms/acct/{id}/bal`（`available -= freeze, frozen += freeze`）**，事务落盘后再投递 `MatchCore`，彻底杜绝 `kill -9` 冻结窗口撕裂。
+3. `OmsLedger` 的 `CallbackLoop` 调用 `Complete()` 将结果写入槽位并压入
+   无锁 SPSC 完成队列，再由同一单线程循环调用 `RunCallbacks()` 恢复协程：
+   若被拒则更新为 `StateRejected`；若通过则**先在单个 `RaftProxy` 事务中
+   原子写入 `oms/ord/{id}=Working` + `oms/acct/{id}/bal`
+   （`available -= freeze, frozen += freeze`）**，事务落盘后再投递
+   `MatchCore`，彻底杜绝 `kill -9` 冻结窗口撕裂。
+4. `RiskAwaiter::Submit` 使用模板构造的固定内联函数对象与原始函数指针，
+   消除 `std::function` 类型擦除和每请求堆分配。
 
 ### 2.3 MatchCore Egress 回报适配器
 

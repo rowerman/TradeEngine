@@ -94,7 +94,7 @@
 
 * **测试验收**：绑核压测下验证上下文切换次数（`perf stat -e context-switches`）大幅下降，P99.9 尾延迟毛刺明显收敛，TSan 零告警。
 
-### \[ \] F2.3 `OmsLedger` 协程 `PendingRiskTable` 与 `RiskAwaiter` 去锁、去 `shared_ptr` 改造
+### \[x\] F2.3 `OmsLedger` 协程 `PendingRiskTable` 与 `RiskAwaiter` 去锁、去 `shared_ptr` 改造
 
 * **目标**：消除 `OmsLedger` 协程风控等待链路中每笔订单的 `std::make_shared<PendingEntry>` 堆分配、`std::function` 类型擦除以及全局 `std::mutex + std::unordered_map` 锁竞争。
 

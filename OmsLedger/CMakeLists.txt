@@ -72,6 +72,11 @@ option(
   "Enable real RaftPD/RaftKV settlement integration tests"
   ON
 )
+option(
+  OMSLEDGER_BUILD_BENCHMARKS
+  "Build OmsLedger performance benchmarks"
+  OFF
+)
 
 if(OMSLEDGER_ENABLE_ASAN AND OMSLEDGER_ENABLE_TSAN)
   message(
@@ -311,4 +316,24 @@ include(CTest)
 if(BUILD_TESTING)
   find_package(GTest CONFIG REQUIRED)
   add_subdirectory(tests)
+endif()
+
+if(OMSLEDGER_BUILD_BENCHMARKS)
+  add_executable(
+    risk_awaiter_bench
+    tests/bench/risk_awaiter_bench.cc
+  )
+  target_link_libraries(
+    risk_awaiter_bench
+    PRIVATE
+      omsledger::omsledger
+  )
+  target_compile_options(
+    risk_awaiter_bench
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
 endif()

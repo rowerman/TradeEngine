@@ -9,6 +9,7 @@
 - 同级 `RaftPD` 的 `raftpd_metadata` 全局号段分配实现；
 - 同级 `PretradeRisk` 的账户初始状态契约与测试用 `riskgate` 目标；
 - GoogleTest 单元测试；
+- 可选的 `risk_awaiter_bench` 协程分配与延迟基准；
 - 互斥的 ASan/TSan 构建选项。
 
 ## 依赖关系
@@ -34,6 +35,18 @@ cmake --build build --target smoke_test
 ctest --test-dir build -R SmokeTest --output-on-failure
 ```
 
+构建协程唤醒桥基准：
+
+```bash
+cmake -S . -B build-f23-bench -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=OFF \
+  -DOMSLEDGER_ENABLE_FULL_CLUSTER_TEST=OFF \
+  -DOMSLEDGER_BUILD_BENCHMARKS=ON
+cmake --build build-f23-bench --target risk_awaiter_bench
+./build-f23-bench/risk_awaiter_bench
+```
+
 ## Sanitizer
 
 ASan 与 TSan 不能同时开启：
@@ -49,3 +62,5 @@ cmake -S . -B build-tsan -G Ninja -DOMSLEDGER_ENABLE_TSAN=ON
 - RaftProxy、RaftPD 和 RaftKV 路径变化时应通过 CMake 缓存变量覆盖，不修改
   用户环境。
 - smoke test 必须实际调用 RaftProxy 客户端代码，不能只验证头文件可包含。
+- `risk_awaiter_bench` 通过全局 `operator new` 统计 C++ 堆分配，不能与
+  Sanitizer 构建同时使用。

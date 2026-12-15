@@ -387,11 +387,14 @@ struct TradingRuntime::Impl {
           core->risk_gateway.PopDecisions(decisions, kBatchSize);
       for (const trading::RiskDecision& decision : decisions) {
         risk_decisions.fetch_add(1, std::memory_order_relaxed);
-        // 风控结果在回调线程直接恢复对应 OMS 协程。
-        const oms::RiskCompletionStatus status =
+        oms::RiskCompletionStatus status =
             pending_risk.Complete(decision);
+        while (status == oms::RiskCompletionStatus::kBackpressured) {
+          static_cast<void>(pending_risk.RunCallbacks());
+          status = pending_risk.Complete(decision);
+        }
         // 先于协程挂起到达的结果会存储待取，同样属于成功完成。
-        if (status == oms::RiskCompletionStatus::kResumed ||
+        if (status == oms::RiskCompletionStatus::kQueued ||
             status == oms::RiskCompletionStatus::kStored) {
           risk_completions.fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -399,6 +402,8 @@ struct TradingRuntime::Impl {
               1, std::memory_order_relaxed);
         }
       }
+      // 所有完成结果入队后，由唯一回调线程统一恢复 OMS 协程。
+      static_cast<void>(pending_risk.RunCallbacks());
       return count;
     };
 
