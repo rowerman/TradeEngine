@@ -234,21 +234,22 @@ concept BalanceContext = requires(
 class BalanceRule {
  public:
   template <BalanceContext Context>
-  trading::RiskDecision Check(
+  bool Check(
       const trading::RiskOrderRequest& request,
       Context& context,
-      const RiskConfig& config) const {
+      const RiskConfig& config,
+      trading::RiskDecision& decision) const {
     const trading::OrderCommand& command = request.command;
     if (command.cmd_type == trading::CmdType::kCancelOrder) {
-      return MakePassDecision(command);
+      return true;
     }
     if (command.cmd_type != trading::CmdType::kNewOrder) {
-      return MakeRejectDecision(
-          command, trading::RejectReason::kInvalidOrder);
+      return RejectInPlace(
+          decision, trading::RejectReason::kInvalidOrder);
     }
     if (!request.fee_terms.IsValid()) {
-      return MakeRejectDecision(
-          command, trading::RejectReason::kInvalidOrder);
+      return RejectInPlace(
+          decision, trading::RejectReason::kInvalidOrder);
     }
 
     if (command.side == trading::Side::kSell) {
@@ -256,11 +257,10 @@ class BalanceRule {
           command.order_id, command.symbol_id, command.qty,
           request.fee_terms);
       if (status != BalanceFreezeStatus::kOk) {
-        return MakeFreezeReject(command, status);
+        return RejectFreeze(decision, status);
       }
-      trading::RiskDecision decision = MakePassDecision(command);
       decision.risk_price = command.price;
-      return decision;
+      return true;
     }
 
     trading::Price freeze_price = command.price;
@@ -268,8 +268,8 @@ class BalanceRule {
       const auto symbol = config.symbol_limits.find(command.symbol_id);
       if (symbol == config.symbol_limits.end() ||
           symbol->second.upper_limit_price <= 0) {
-        return MakeRejectDecision(
-            command, trading::RejectReason::kPriceOutsideLimit);
+        return RejectInPlace(
+            decision, trading::RejectReason::kPriceOutsideLimit);
       }
       freeze_price = symbol->second.upper_limit_price;
     }
@@ -279,36 +279,35 @@ class BalanceRule {
         command.order_id, command.symbol_id, freeze_price, command.qty,
         request.fee_terms, &frozen_amount);
     if (status != BalanceFreezeStatus::kOk) {
-      return MakeFreezeReject(command, status);
+      return RejectFreeze(decision, status);
     }
 
-    trading::RiskDecision decision = MakePassDecision(command);
     decision.risk_price = freeze_price;
     decision.frozen_amount = frozen_amount;
-    return decision;
+    return true;
   }
 
  private:
-  static trading::RiskDecision MakeFreezeReject(
-      const trading::OrderCommand& command,
-      BalanceFreezeStatus status) {
+  static bool RejectFreeze(
+      trading::RiskDecision& decision,
+      BalanceFreezeStatus status) noexcept {
     switch (status) {
       case BalanceFreezeStatus::kInsufficientFunds:
-        return MakeRejectDecision(
-            command, trading::RejectReason::kInsufficientFunds);
+        return RejectInPlace(
+            decision, trading::RejectReason::kInsufficientFunds);
       case BalanceFreezeStatus::kInsufficientPosition:
-        return MakeRejectDecision(
-            command, trading::RejectReason::kInsufficientPosition);
+        return RejectInPlace(
+            decision, trading::RejectReason::kInsufficientPosition);
       case BalanceFreezeStatus::kDuplicateOrder:
       case BalanceFreezeStatus::kInvalidOrder:
       case BalanceFreezeStatus::kOverflow:
-        return MakeRejectDecision(
-            command, trading::RejectReason::kInvalidOrder);
+        return RejectInPlace(
+            decision, trading::RejectReason::kInvalidOrder);
       case BalanceFreezeStatus::kOk:
-        break;
+        return true;
     }
-    return MakeRejectDecision(
-        command, trading::RejectReason::kInvalidOrder);
+    return RejectInPlace(
+        decision, trading::RejectReason::kInvalidOrder);
   }
 };
 

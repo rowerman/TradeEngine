@@ -89,8 +89,9 @@ template <typename Rule, typename Context>
 concept RiskRule = requires(const Rule& rule,
                             const trading::RiskOrderRequest& req,
                             Context& ctx,
-                            const RiskConfig& cfg) {
-  { rule.Check(req, ctx, cfg) } -> std::same_as<trading::RiskDecision>;
+                            const RiskConfig& cfg,
+                            trading::RiskDecision& decision) {
+  { rule.Check(req, ctx, cfg, decision) } -> std::same_as<bool>;
 };
 
 template <typename... Rules>
@@ -107,7 +108,7 @@ class RiskPipeline {
     if constexpr (sizeof...(Rules) > 0) {
       std::apply([&](const auto&... rule) {
         const bool all_passed =
-            ((res = rule.Check(req, ctx, cfg), res.approved) && ...);
+            (rule.Check(req, ctx, cfg, res) && ...);
         static_cast<void>(all_passed);
       }, rules_);
     }
@@ -124,10 +125,12 @@ class RiskPipeline {
 - `Context` 保持模板化，F2.1 不提前依赖尚未实现的 `AccountContext`。
 - `RiskOrderRequest` 将 OmsLedger 固化的 `OrderFeeTerms` 与原始
   `OrderCommand` 一起传给 RiskGate。
-- `MakePassDecision(cmd)` 将 `req_id`、订单号、账户、命令类型、风险价格和
-  `approved_qty` 从命令复制到默认通过结果。
-- 折叠表达式按模板参数从左到右求值。某一规则返回 `approved == false` 后，
-  后续规则不执行。
+- 入口只调用一次 `MakePassDecision(cmd)`，将 `req_id`、订单号、账户、命令
+  类型、风险价格和 `approved_qty` 写入唯一决策对象。
+- 规则以 `RiskDecision&` 原地更新自己负责的字段；拒绝时调用
+  `RejectInPlace(decision, reason)`，统一清除批准数量与冻结金额。
+- 折叠表达式按模板参数从左到右求值。某一规则返回 `false` 后，后续规则不
+  执行，流水线最终仍按值返回一份完整 `RiskDecision` 给 OmsLedger。
 - 规则对象静态保存在 `std::tuple` 中，热路径不经过虚函数表。
 
 ### 3.2 关键边界规则修复
@@ -358,12 +361,13 @@ class RiskPipeline {
   目标使用 `-O3 -DNDEBUG` 并禁用去虚拟化，但不对静态规则启用特殊优化。
 - 每种实现预热 100,000 次，随后执行 5 轮、每轮 10,000,000 次，报告耗时
   中位数和单次延迟。两种实现先验证通过/拒绝决策一致，再校验热循环校验和。
-- 当前 QEMU x86_64 环境中，代表结果为静态组合约 66.5 ns/op、虚函数列表约
-  13.9 ns/op，静态延迟约为虚函数列表的 4.79 倍。该结果说明现有静态展开的
-  代码体积和决策复制开销不能默认为零，后续优化必须以实测回归为准。
+- 2026-12-09 初版在 QEMU x86_64 环境中，静态组合约 66.4 ns/op、虚函数
+  列表约 14.0 ns/op，静态慢于虚函数基线。F2.1 将规则改为原地修改后，静态
+  组合降至约 2.7 ns/op，比虚函数基线快约 5.2 倍；完整复测见
+  `docs/benchmarks/20261215-f21-pipeline-inplace.md`。
 - 基准数字受虚拟机和 CPU 调度影响，只作为同一环境的相对参考，不设置跨
   机器性能阈值。
-- 完整测试环境、原始输出和六次复跑记录见
+- 优化前完整测试环境、原始输出和六次复跑记录见
   `docs/benchmarks/20261209-pipeline-dispatch.md`。
 
 ---

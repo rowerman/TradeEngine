@@ -189,19 +189,21 @@ concept SelfTradePreventionContext = requires(
 class SelfTradePreventionRule {
  public:
   template <SelfTradePreventionContext Context>
-  trading::RiskDecision Check(
+  bool Check(
       const trading::RiskOrderRequest& request,
       Context& context,
-      const RiskConfig& config) const {
+      const RiskConfig& config,
+      trading::RiskDecision& decision) const {
     const trading::OrderCommand& command = request.command;
     static_cast<void>(config);
     if (command.cmd_type == trading::CmdType::kCancelOrder) {
-      return MakePassDecision(command);
+      return true;
     }
     if (context.self_trade_prevention.WouldCross(command)) {
-      return MakeRejectDecision(command, trading::RejectReason::kSelfTrade);
+      return RejectInPlace(
+          decision, trading::RejectReason::kSelfTrade);
     }
-    return MakePassDecision(command);
+    return true;
   }
 };
 

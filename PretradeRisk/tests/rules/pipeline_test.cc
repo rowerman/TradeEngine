@@ -19,17 +19,19 @@ class RecordingRule {
                 trading::RejectReason reason = trading::RejectReason::kNone)
       : id_(id), approved_(approved), calls_(calls), reason_(reason) {}
 
-  trading::RiskDecision Check(
+  bool Check(
       const trading::RiskOrderRequest& request,
       TestContext& context,
-      const riskgate::RiskConfig& config) const {
+      const riskgate::RiskConfig& config,
+      trading::RiskDecision& decision) const {
+    static_cast<void>(request);
     static_cast<void>(context);
     static_cast<void>(config);
     calls_->push_back(id_);
     if (!approved_) {
-      return riskgate::MakeRejectDecision(request.command, reason_);
+      return riskgate::RejectInPlace(decision, reason_);
     }
-    return riskgate::MakePassDecision(request.command);
+    return true;
   }
 
  private:
@@ -48,8 +50,19 @@ class WrongRule {
   }
 };
 
+class LegacyRule {
+ public:
+  trading::RiskDecision Check(
+      const trading::RiskOrderRequest& request,
+      TestContext&,
+      const riskgate::RiskConfig&) const {
+    return riskgate::MakePassDecision(request.command);
+  }
+};
+
 static_assert(riskgate::RiskRule<RecordingRule, TestContext>);
 static_assert(!riskgate::RiskRule<WrongRule, TestContext>);
+static_assert(!riskgate::RiskRule<LegacyRule, TestContext>);
 
 trading::RiskOrderRequest MakeRequest() {
   trading::OrderCommand command;
@@ -126,6 +139,24 @@ TEST(RiskPipelineTest, EmptyPipelineReturnsCompletePassDecision) {
   EXPECT_EQ(decision.approved_qty, command.qty);
   EXPECT_EQ(decision.cmd_type, command.cmd_type);
   EXPECT_EQ(decision.reject_reason, trading::RejectReason::kNone);
+}
+
+TEST(RiskPipelineTest, RejectInPlaceClearsApprovalFields) {
+  const trading::RiskOrderRequest request = MakeRequest();
+  trading::RiskDecision decision =
+      riskgate::MakePassDecision(request.command);
+  decision.risk_price = 110'000;
+  decision.frozen_amount = 1'000;
+
+  const bool passed = riskgate::RejectInPlace(
+      decision, trading::RejectReason::kSelfTrade);
+
+  EXPECT_FALSE(passed);
+  EXPECT_FALSE(decision.approved);
+  EXPECT_EQ(decision.approved_qty, 0);
+  EXPECT_EQ(decision.frozen_amount, 0);
+  EXPECT_EQ(decision.risk_price, 110'000);
+  EXPECT_EQ(decision.reject_reason, trading::RejectReason::kSelfTrade);
 }
 
 }  // namespace

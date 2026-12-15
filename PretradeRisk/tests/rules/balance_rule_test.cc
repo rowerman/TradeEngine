@@ -8,6 +8,7 @@
 #include "riskgate/rules/concepts.h"
 #include "riskgate/rules/pipeline.h"
 #include "trading_common/events.h"
+#include "../support/rule_test_helpers.h"
 
 namespace {
 
@@ -71,8 +72,10 @@ TEST(BalanceRuleTest, FreezesLimitBuyCashAndRecordsOrder) {
   const riskgate::RiskConfig config;
 
   const trading::RiskDecision decision =
-      rule.Check(MakeRequest(trading::Side::kBuy, 105'000, 100),
-                 context, config);
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(trading::Side::kBuy, 105'000, 100),
+          context, config);
 
   EXPECT_TRUE(decision.approved);
   EXPECT_EQ(decision.risk_price, 105'000);
@@ -100,7 +103,8 @@ TEST(BalanceRuleTest, FreezesMarketBuyAtUpperLimit) {
   request.command.order_type = trading::OrderType::kMarket;
 
   const trading::RiskDecision decision =
-      rule.Check(request, context, config);
+      riskgate::test_support::EvaluateRule(
+          rule, request, context, config);
 
   EXPECT_TRUE(decision.approved);
   EXPECT_EQ(decision.risk_price, 110'000);
@@ -119,7 +123,8 @@ TEST(BalanceRuleTest, RejectsMarketBuyWhenBalanceIsShort) {
   request.command.order_type = trading::OrderType::kMarket;
 
   const trading::RiskDecision decision =
-      rule.Check(request, context, config);
+      riskgate::test_support::EvaluateRule(
+          rule, request, context, config);
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason,
@@ -140,9 +145,11 @@ TEST(BalanceRuleTest, RoundsEstimatedFeeUpToSmallestCashUnit) {
   };
 
   const trading::RiskDecision decision =
-      rule.Check(MakeRequest(trading::Side::kBuy, 10'000, 100, 1,
-                             fee_terms),
-                 context, config);
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(
+              trading::Side::kBuy, 10'000, 100, 1, fee_terms),
+          context, config);
 
   EXPECT_TRUE(decision.approved);
   EXPECT_EQ(decision.frozen_amount, 1'000'002);
@@ -157,8 +164,10 @@ TEST(BalanceRuleTest, FreezesAndValidatesSellPosition) {
   const riskgate::RiskConfig config;
 
   const trading::RiskDecision accepted =
-      rule.Check(MakeRequest(trading::Side::kSell, 100'000, 60),
-                 context, config);
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(trading::Side::kSell, 100'000, 60),
+          context, config);
 
   EXPECT_TRUE(accepted.approved);
   EXPECT_EQ(context.balance.AvailablePosition(7), 40);
@@ -166,8 +175,10 @@ TEST(BalanceRuleTest, FreezesAndValidatesSellPosition) {
   EXPECT_EQ(context.balance.FindFreezeRecord(1)->side, trading::Side::kSell);
 
   const trading::RiskDecision rejected =
-      rule.Check(MakeRequest(trading::Side::kSell, 100'000, 41, 2),
-                 context, config);
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(trading::Side::kSell, 100'000, 41, 2),
+          context, config);
 
   EXPECT_FALSE(rejected.approved);
   EXPECT_EQ(rejected.reject_reason,
@@ -184,9 +195,13 @@ TEST(BalanceRuleTest, RejectsDuplicateOrderWithoutDoubleFreeze) {
   const trading::RiskOrderRequest request =
       MakeRequest(trading::Side::kBuy, 105'000, 100);
 
-  ASSERT_TRUE(rule.Check(request, context, config).approved);
+  ASSERT_TRUE(
+      riskgate::test_support::EvaluateRule(
+          rule, request, context, config)
+          .approved);
   const trading::RiskDecision duplicate =
-      rule.Check(request, context, config);
+      riskgate::test_support::EvaluateRule(
+          rule, request, context, config);
 
   EXPECT_FALSE(duplicate.approved);
   EXPECT_EQ(duplicate.reject_reason,
@@ -207,9 +222,11 @@ TEST(BalanceRuleTest, RejectsInvalidFeeTermsWithoutFreezing) {
   };
 
   const trading::RiskDecision decision =
-      rule.Check(MakeRequest(trading::Side::kBuy, 105'000, 100, 1,
-                             invalid_terms),
-                 context, config);
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(
+              trading::Side::kBuy, 105'000, 100, 1, invalid_terms),
+          context, config);
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason,
@@ -227,13 +244,17 @@ TEST(BalanceRuleTest, RejectsInvalidQuantityAndOverflow) {
   const riskgate::RiskConfig config;
 
   const trading::RiskDecision zero_qty =
-      rule.Check(MakeRequest(trading::Side::kBuy, 100'000, 0),
-                 context, config);
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(trading::Side::kBuy, 100'000, 0),
+          context, config);
   const trading::RiskDecision overflow =
-      rule.Check(MakeRequest(
-                     trading::Side::kBuy,
-                     std::numeric_limits<trading::Price>::max(), 2, 2),
-                 context, config);
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(
+              trading::Side::kBuy,
+              std::numeric_limits<trading::Price>::max(), 2, 2),
+          context, config);
 
   EXPECT_FALSE(zero_qty.approved);
   EXPECT_EQ(zero_qty.reject_reason,
@@ -253,7 +274,8 @@ TEST(BalanceRuleTest, CancelBypassesFreeze) {
   cancel.command.cmd_type = trading::CmdType::kCancelOrder;
 
   const trading::RiskDecision decision =
-      rule.Check(cancel, context, config);
+      riskgate::test_support::EvaluateRule(
+          rule, cancel, context, config);
 
   EXPECT_TRUE(decision.approved);
   EXPECT_EQ(context.balance.ActiveOrderCount(), 0U);

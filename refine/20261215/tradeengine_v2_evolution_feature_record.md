@@ -74,7 +74,7 @@
 
 ## Phase 2（批次 2）：四大核心模块热路径微架构性能优化
 
-### \[ \] F2.1 `RiskGate` 静态 `RiskPipeline` 原地修改 `RiskDecision&` 重构
+### \[x\] F2.1 `RiskGate` 静态 `RiskPipeline` 原地修改 `RiskDecision&` 重构
 
 * **目标**：消除 `RiskPipeline::Evaluate` 中每条规则按值返回 56B `RiskDecision` 导致的 4 次栈拷贝与寄存器溢出，将 `RiskRule` Concept 改造为“流水线开头构造 1 次 `RiskDecision`，各规则原地修改 `RiskDecision&` 并返回 `bool`”的短路折叠模式。
 

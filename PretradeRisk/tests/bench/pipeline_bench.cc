@@ -24,59 +24,63 @@ struct BenchContext {};
 
 class RequestIdRule {
  public:
-  trading::RiskDecision Check(
+  bool Check(
       const trading::RiskOrderRequest& request,
       BenchContext&,
-      const riskgate::RiskConfig&) const {
+      const riskgate::RiskConfig&,
+      trading::RiskDecision& decision) const {
     if (request.command.req_id == 0) {
-      return riskgate::MakeRejectDecision(
-          request.command, trading::RejectReason::kInvalidOrder);
+      return riskgate::RejectInPlace(
+          decision, trading::RejectReason::kInvalidOrder);
     }
-    return riskgate::MakePassDecision(request.command);
+    return true;
   }
 };
 
 class SymbolRule {
  public:
-  trading::RiskDecision Check(
+  bool Check(
       const trading::RiskOrderRequest& request,
       BenchContext&,
-      const riskgate::RiskConfig&) const {
+      const riskgate::RiskConfig&,
+      trading::RiskDecision& decision) const {
     if (request.command.symbol_id == 0) {
-      return riskgate::MakeRejectDecision(
-          request.command, trading::RejectReason::kInvalidOrder);
+      return riskgate::RejectInPlace(
+          decision, trading::RejectReason::kInvalidOrder);
     }
-    return riskgate::MakePassDecision(request.command);
+    return true;
   }
 };
 
 class PriceRule {
  public:
-  trading::RiskDecision Check(
+  bool Check(
       const trading::RiskOrderRequest& request,
       BenchContext&,
-      const riskgate::RiskConfig&) const {
+      const riskgate::RiskConfig&,
+      trading::RiskDecision& decision) const {
     if (request.command.price <= 0 ||
         request.command.price > 1'000'000) {
-      return riskgate::MakeRejectDecision(
-          request.command, trading::RejectReason::kPriceOutsideLimit);
+      return riskgate::RejectInPlace(
+          decision, trading::RejectReason::kPriceOutsideLimit);
     }
-    return riskgate::MakePassDecision(request.command);
+    return true;
   }
 };
 
 class QuantityRule {
  public:
-  trading::RiskDecision Check(
+  bool Check(
       const trading::RiskOrderRequest& request,
       BenchContext&,
-      const riskgate::RiskConfig&) const {
+      const riskgate::RiskConfig&,
+      trading::RiskDecision& decision) const {
     if (request.command.qty <= 0 ||
         request.command.qty > 1'000'000) {
-      return riskgate::MakeRejectDecision(
-          request.command, trading::RejectReason::kInvalidOrder);
+      return riskgate::RejectInPlace(
+          decision, trading::RejectReason::kInvalidOrder);
     }
-    return riskgate::MakePassDecision(request.command);
+    return true;
   }
 };
 
@@ -97,7 +101,11 @@ class VirtualRuleAdapter final : public VirtualRiskRule {
       const trading::RiskOrderRequest& request,
       BenchContext& context,
       const riskgate::RiskConfig& config) const override {
-    return rule_.Check(request, context, config);
+    trading::RiskDecision decision =
+        riskgate::MakePassDecision(request.command);
+    static_cast<void>(
+        rule_.Check(request, context, config, decision));
+    return decision;
   }
 
  private:

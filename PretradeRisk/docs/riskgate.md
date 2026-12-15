@@ -10,7 +10,8 @@ F3.3 MatchCore Egress 回报适配、F4.1 冷启动账户与冻结状态灌入�
 F4.2 编译期规则链与虚函数列表派发基准。
 
 规则派发基准的完整环境、原始输出和复跑记录见
-[2026-12-09 RiskPipeline 规则派发对比测试](benchmarks/20261209-pipeline-dispatch.md)。
+[2026-12-09 RiskPipeline 规则派发对比测试](benchmarks/20261209-pipeline-dispatch.md)
+与 [2026-12-15 RiskPipeline 原地修改基准](benchmarks/20261215-f21-pipeline-inplace.md)。
 
 ## 调用关系
 

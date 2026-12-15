@@ -26,8 +26,7 @@ class RiskPipeline {
       std::apply(
           [&](const auto&... rule) {
             const bool all_passed =
-                ((result = rule.Check(request, context, config),
-                  result.approved) &&
+                (rule.Check(request, context, config, result) &&
                  ...);
             static_cast<void>(all_passed);
           },

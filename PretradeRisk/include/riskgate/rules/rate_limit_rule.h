@@ -64,39 +64,42 @@ concept RateLimitContext = requires(const Context& context, RateLimitState::Time
 class RateLimitRule {
  public:
   template <RateLimitContext Context>
-  trading::RiskDecision Check(
-      const trading::RiskOrderRequest& request,
-      Context& context,
-      const RiskConfig& config) const {
-    return CheckAt(request, context, config, RateLimitState::Clock::now());
-  }
-
-  template <RateLimitContext Context>
-  trading::RiskDecision CheckAt(
+  bool Check(
       const trading::RiskOrderRequest& request,
       Context& context,
       const RiskConfig& config,
-      RateLimitState::TimePoint now) const {
+      trading::RiskDecision& decision) const {
+    return CheckAt(
+        request, context, config, RateLimitState::Clock::now(), decision);
+  }
+
+  template <RateLimitContext Context>
+  bool CheckAt(
+      const trading::RiskOrderRequest& request,
+      Context& context,
+      const RiskConfig& config,
+      RateLimitState::TimePoint now,
+      trading::RiskDecision& decision) const {
     const trading::OrderCommand& command = request.command;
     if (command.cmd_type == trading::CmdType::kNewOrder) {
       if (context.rate_limit.OrderCount(now) >=
           config.max_orders_per_sec) {
-        return MakeRejectDecision(
-            command, trading::RejectReason::kRateLimited);
+        return RejectInPlace(
+            decision, trading::RejectReason::kRateLimited);
       }
-      return MakePassDecision(command);
+      return true;
     }
 
     if (command.cmd_type != trading::CmdType::kCancelOrder) {
-      return MakeRejectDecision(
-          command, trading::RejectReason::kInvalidOrder);
+      return RejectInPlace(
+          decision, trading::RejectReason::kInvalidOrder);
     }
 
     const std::uint64_t cancel_count =
         context.rate_limit.CancelCount(now);
     if (cancel_count >= config.max_cancels_per_sec) {
-      return MakeRejectDecision(
-          command, trading::RejectReason::kRateLimited);
+      return RejectInPlace(
+          decision, trading::RejectReason::kRateLimited);
     }
 
     const std::uint64_t prospective_cancel_count = cancel_count + 1;
@@ -112,11 +115,11 @@ class RateLimitRule {
           static_cast<WideInt>(total_count) *
           config.max_cancel_ratio_bps;
       if (cancel_weight > allowed_weight) {
-        return MakeRejectDecision(
-            command, trading::RejectReason::kRateLimited);
+        return RejectInPlace(
+            decision, trading::RejectReason::kRateLimited);
       }
     }
-    return MakePassDecision(command);
+    return true;
   }
 };
 

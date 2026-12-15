@@ -8,6 +8,7 @@
 #include "riskgate/rules/balance_rule.h"
 #include "riskgate/rules/concepts.h"
 #include "trading_common/events.h"
+#include "../support/rule_test_helpers.h"
 
 namespace {
 
@@ -88,8 +89,10 @@ TEST(AccountContextTest, SettlesBuyPriceImprovementAndCancel) {
   riskgate::BalanceRule rule;
   const riskgate::RiskConfig config;
   ASSERT_TRUE(
-      rule.Check(MakeRequest(trading::Side::kBuy, 105'000, 100, 1),
-                 context, config)
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(trading::Side::kBuy, 105'000, 100, 1),
+          context, config)
           .approved);
 
   const trading::TradeEvent trade = MakeBuyTrade(102'000, 60, 40);
@@ -148,8 +151,10 @@ TEST(AccountContextTest, SettlesSellTradeAndRestoresCanceledPosition) {
   riskgate::BalanceRule rule;
   const riskgate::RiskConfig config;
   ASSERT_TRUE(
-      rule.Check(MakeRequest(trading::Side::kSell, 100'000, 60, 2),
-                 context, config)
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(trading::Side::kSell, 100'000, 60, 2),
+          context, config)
           .approved);
 
   const trading::TradeEvent trade = MakeSellTrade(100'000, 20, 40);
@@ -184,9 +189,11 @@ TEST(AccountContextTest, SettlesMakerRolesUsingMakerLeaves) {
       .taker_fee_rate_ppm = 10,
   };
   ASSERT_TRUE(
-      rule.Check(MakeRequest(trading::Side::kBuy, 105'000, 100, 1, 9,
-                             fee_terms),
-                 buyer, config)
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(
+              trading::Side::kBuy, 105'000, 100, 1, 9, fee_terms),
+          buyer, config)
           .approved);
   const trading::TradeEvent buy_maker_trade{
       .trade_id = 102,
@@ -211,9 +218,11 @@ TEST(AccountContextTest, SettlesMakerRolesUsingMakerLeaves) {
   riskgate::AccountContext seller(9);
   ASSERT_TRUE(seller.balance.SetAvailablePosition(7, 100));
   ASSERT_TRUE(
-      rule.Check(MakeRequest(trading::Side::kSell, 100'000, 60, 4, 9,
-                             fee_terms),
-                 seller, config)
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(
+              trading::Side::kSell, 100'000, 60, 4, 9, fee_terms),
+          seller, config)
           .approved);
   const trading::TradeEvent sell_maker_trade{
       .trade_id = 103,
@@ -259,8 +268,10 @@ TEST(AccountContextTest, RejectsMismatchedOrDuplicateTradeWithoutMutation) {
   riskgate::BalanceRule rule;
   const riskgate::RiskConfig config;
   ASSERT_TRUE(
-      rule.Check(MakeRequest(trading::Side::kBuy, 105'000, 100, 1),
-                 context, config)
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(trading::Side::kBuy, 105'000, 100, 1),
+          context, config)
           .approved);
 
   trading::TradeEvent wrong_account = MakeBuyTrade(102'000, 60, 40);
@@ -304,8 +315,10 @@ TEST(AccountContextTest, RejectsInvalidCancelWithoutMutation) {
   riskgate::BalanceRule rule;
   const riskgate::RiskConfig config;
   ASSERT_TRUE(
-      rule.Check(MakeRequest(trading::Side::kBuy, 105'000, 100, 1),
-                 context, config)
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(trading::Side::kBuy, 105'000, 100, 1),
+          context, config)
           .approved);
 
   const trading::OrderCanceledEvent canceled{

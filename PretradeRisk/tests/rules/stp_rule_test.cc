@@ -7,6 +7,7 @@
 #include "riskgate/rules/pipeline.h"
 #include "riskgate/rules/stp_rule.h"
 #include "trading_common/events.h"
+#include "../support/rule_test_helpers.h"
 
 namespace {
 
@@ -57,13 +58,15 @@ TEST(SelfTradePreventionRuleTest, RejectsCrossingBuyUntilSellIsRemoved) {
       MakeOrder(2, trading::Side::kBuy, 100'000);
 
   const trading::RiskDecision rejected =
-      rule.Check(MakeRequest(buy), context, config);
+      riskgate::test_support::EvaluateRule(
+          rule, MakeRequest(buy), context, config);
   EXPECT_FALSE(rejected.approved);
   EXPECT_EQ(rejected.reject_reason, trading::RejectReason::kSelfTrade);
 
   ASSERT_TRUE(context.self_trade_prevention.RemoveOrder(1));
   const trading::RiskDecision accepted =
-      rule.Check(MakeRequest(buy), context, config);
+      riskgate::test_support::EvaluateRule(
+          rule, MakeRequest(buy), context, config);
   EXPECT_TRUE(accepted.approved);
 }
 
@@ -74,9 +77,11 @@ TEST(SelfTradePreventionRuleTest, RejectsCrossingSell) {
   riskgate::SelfTradePreventionRule rule;
   const riskgate::RiskConfig config;
 
-  const trading::RiskDecision decision = rule.Check(
-      MakeRequest(MakeOrder(2, trading::Side::kSell, 99'900)),
-      context, config);
+  const trading::RiskDecision decision =
+      riskgate::test_support::EvaluateRule(
+          rule,
+          MakeRequest(MakeOrder(2, trading::Side::kSell, 99'900)),
+          context, config);
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason, trading::RejectReason::kSelfTrade);
@@ -108,7 +113,8 @@ TEST(SelfTradePreventionRuleTest, MarketOrderCrossesAnyOpposingOrder) {
   market.order_type = trading::OrderType::kMarket;
 
   const trading::RiskDecision decision =
-      rule.Check(MakeRequest(market), context, config);
+      riskgate::test_support::EvaluateRule(
+          rule, MakeRequest(market), context, config);
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason, trading::RejectReason::kSelfTrade);
@@ -160,7 +166,8 @@ TEST(SelfTradePreventionRuleTest, CancelBypassesSelfTradeCheck) {
   cancel.cmd_type = trading::CmdType::kCancelOrder;
 
   const trading::RiskDecision decision =
-      rule.Check(MakeRequest(cancel), context, config);
+      riskgate::test_support::EvaluateRule(
+          rule, MakeRequest(cancel), context, config);
 
   EXPECT_TRUE(decision.approved);
 }

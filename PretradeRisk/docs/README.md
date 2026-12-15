@@ -28,3 +28,4 @@
 ## 基准实验记录
 
 - [2026-12-09 RiskPipeline 规则派发对比测试](benchmarks/20261209-pipeline-dispatch.md)
+- [2026-12-15 RiskPipeline 原地修改基准](benchmarks/20261215-f21-pipeline-inplace.md)

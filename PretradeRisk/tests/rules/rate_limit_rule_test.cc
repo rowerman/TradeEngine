@@ -7,6 +7,7 @@
 #include "riskgate/rules/pipeline.h"
 #include "riskgate/rules/rate_limit_rule.h"
 #include "trading_common/events.h"
+#include "../support/rule_test_helpers.h"
 
 namespace {
 
@@ -68,9 +69,11 @@ TEST(RateLimitRuleTest, RejectsNewOrderAtThresholdUntilWindowExpires) {
       MakeRequest(trading::CmdType::kNewOrder);
 
   const trading::RiskDecision rejected =
-      rule.CheckAt(request, context, config, AtMilliseconds(100));
+      riskgate::test_support::EvaluateRuleAt(
+          rule, request, context, config, AtMilliseconds(100));
   const trading::RiskDecision recovered =
-      rule.CheckAt(request, context, config, AtMilliseconds(1100));
+      riskgate::test_support::EvaluateRuleAt(
+          rule, request, context, config, AtMilliseconds(1100));
 
   EXPECT_FALSE(rejected.approved);
   EXPECT_EQ(rejected.reject_reason, trading::RejectReason::kRateLimited);
@@ -86,9 +89,10 @@ TEST(RateLimitRuleTest, RejectsCancelAtFrequencyThreshold) {
   config.min_cancel_ratio_samples = 1000;
   riskgate::RateLimitRule rule;
 
-  const trading::RiskDecision decision = rule.CheckAt(
-      MakeRequest(trading::CmdType::kCancelOrder), context, config,
-      AtMilliseconds(100));
+  const trading::RiskDecision decision =
+      riskgate::test_support::EvaluateRuleAt(
+          rule, MakeRequest(trading::CmdType::kCancelOrder),
+          context, config, AtMilliseconds(100));
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason, trading::RejectReason::kRateLimited);
@@ -107,9 +111,10 @@ TEST(RateLimitRuleTest, AllowsCancelRatioExactlyAtThreshold) {
   config.min_cancel_ratio_samples = 10;
   riskgate::RateLimitRule rule;
 
-  const trading::RiskDecision decision = rule.CheckAt(
-      MakeRequest(trading::CmdType::kCancelOrder), context, config,
-      AtMilliseconds(100));
+  const trading::RiskDecision decision =
+      riskgate::test_support::EvaluateRuleAt(
+          rule, MakeRequest(trading::CmdType::kCancelOrder),
+          context, config, AtMilliseconds(100));
 
   EXPECT_TRUE(decision.approved);
 }
@@ -127,9 +132,10 @@ TEST(RateLimitRuleTest, RejectsCancelRatioAboveThreshold) {
   config.min_cancel_ratio_samples = 10;
   riskgate::RateLimitRule rule;
 
-  const trading::RiskDecision decision = rule.CheckAt(
-      MakeRequest(trading::CmdType::kCancelOrder), context, config,
-      AtMilliseconds(100));
+  const trading::RiskDecision decision =
+      riskgate::test_support::EvaluateRuleAt(
+          rule, MakeRequest(trading::CmdType::kCancelOrder),
+          context, config, AtMilliseconds(100));
 
   EXPECT_FALSE(decision.approved);
   EXPECT_EQ(decision.reject_reason, trading::RejectReason::kRateLimited);
@@ -144,9 +150,10 @@ TEST(RateLimitRuleTest, SkipsCancelRatioBelowMinimumSamples) {
   config.min_cancel_ratio_samples = 10;
   riskgate::RateLimitRule rule;
 
-  const trading::RiskDecision decision = rule.CheckAt(
-      MakeRequest(trading::CmdType::kCancelOrder), context, config,
-      AtMilliseconds(100));
+  const trading::RiskDecision decision =
+      riskgate::test_support::EvaluateRuleAt(
+          rule, MakeRequest(trading::CmdType::kCancelOrder),
+          context, config, AtMilliseconds(100));
 
   EXPECT_TRUE(decision.approved);
 }
