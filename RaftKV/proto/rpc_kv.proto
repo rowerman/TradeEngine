@@ -1,0 +1,204 @@
+syntax = "proto3";
+
+package raftkv.proto;
+
+// 客户端 RPC 的通用状态码。
+enum StatusCode {
+  STATUS_CODE_OK = 0;
+  STATUS_CODE_NOT_FOUND = 1;
+  STATUS_CODE_NOT_LEADER = 2;
+  STATUS_CODE_TIMEOUT = 3;
+  STATUS_CODE_INTERNAL = 4;
+  STATUS_CODE_INVALID_ARGUMENT = 5;
+}
+
+// 帧级协议错误，不承载具体业务结果。
+message RpcErrorResponse {
+  StatusCode status = 1;
+  string message = 2;
+}
+
+// Put 请求；client_id 与 seq_num 用于写请求幂等去重。
+message KvPutRequest {
+  uint64 client_id = 1;
+  uint64 seq_num = 2;
+  bytes key = 3;
+  bytes value = 4;
+}
+
+// Delete 请求；与 Put 共用客户端幂等字段。
+message KvDeleteRequest {
+  uint64 client_id = 1;
+  uint64 seq_num = 2;
+  bytes key = 3;
+}
+
+// Raft 状态机执行的 KV 命令类型。
+enum KvCommandType {
+  KV_COMMAND_TYPE_UNSPECIFIED = 0;
+  KV_COMMAND_TYPE_PUT = 1;
+  KV_COMMAND_TYPE_DELETE = 2;
+  KV_COMMAND_TYPE_BATCH_WRITE = 3;
+  KV_COMMAND_TYPE_CHECK_AND_BATCH_WRITE = 4;
+}
+
+// 批量写中的单个操作；只允许 PUT 或 DELETE。
+message KvWrite {
+  KvCommandType type = 1;
+  bytes key = 2;
+  bytes value = 3;
+}
+
+// 条件批量写的校验类型。
+enum KvWriteConditionType {
+  KV_WRITE_CONDITION_TYPE_UNSPECIFIED = 0;
+  KV_WRITE_CONDITION_TYPE_KEY_NOT_EXISTS = 1;
+  KV_WRITE_CONDITION_TYPE_KEY_EQUALS = 2;
+  KV_WRITE_CONDITION_TYPE_RANGE_EMPTY = 3;
+}
+
+// 写集执行前必须满足的条件。
+message KvWriteCondition {
+  KvWriteConditionType type = 1;
+  // Key 不存在和 Key 值匹配使用 key；范围为空使用 [key, end_key)。
+  bytes key = 2;
+  bytes end_key = 3;
+  // Key 值匹配的期望值。
+  bytes value = 4;
+}
+
+// 批量写请求；整批只使用一个幂等序号。
+message KvBatchWriteRequest {
+  uint64 client_id = 1;
+  uint64 seq_num = 2;
+  repeated KvWrite writes = 3;
+  // 非空时先校验全部条件，再执行 writes。
+  repeated KvWriteCondition conditions = 4;
+}
+
+// Get 的读路径；未设置时兼容旧的 linearizable 字段。
+enum KvReadMode {
+  KV_READ_MODE_UNSPECIFIED = 0;
+  KV_READ_MODE_LOCAL = 1;
+  KV_READ_MODE_RAFT_LOG = 2;
+  KV_READ_MODE_READ_INDEX = 3;
+}
+
+// 内部幂等写命令；同一字段含义在 Raft 恢复后保持不变。
+message KvCommand {
+  KvCommandType type = 1;
+  uint64 client_id = 2;
+  uint64 seq_num = 3;
+  bytes key = 4;
+  bytes value = 5;
+  repeated KvWrite writes = 6;
+  repeated KvWriteCondition conditions = 7;
+}
+
+// Get 请求；可选择线性一致读或允许本地读。
+message KvGetRequest {
+  bytes key = 1;
+  // true 表示通过 ReadIndex 完成线性一致读。
+  bool linearizable = 2;
+  // 新客户端显式选择读路径；未设置时按 linearizable 解释。
+  KvReadMode read_mode = 3;
+}
+
+// 有序范围扫描请求；end_key 为空表示扫描到末尾。
+message KvScanRequest {
+  bytes start_key = 1;
+  bytes end_key = 2;
+  uint32 limit = 3;
+  // true 表示只扫描当前节点本地 LSM，仅用于诊断；默认走 ReadIndex。
+  bool local_read = 4;
+}
+
+// KVServer 节点的 Raft 角色。
+enum KvNodeRole {
+  KV_NODE_ROLE_UNKNOWN = 0;
+  KV_NODE_ROLE_FOLLOWER = 1;
+  KV_NODE_ROLE_PRE_CANDIDATE = 2;
+  KV_NODE_ROLE_CANDIDATE = 3;
+  KV_NODE_ROLE_LEADER = 4;
+}
+
+// 本地节点状态查询；仅用于运维和演练。
+message KvStatusRequest {}
+
+message KvStatusResponse {
+  StatusCode status = 1;
+  uint32 node_id = 2;
+  KvNodeRole role = 3;
+  uint32 leader_id = 4;
+  uint64 current_term = 5;
+  uint64 commit_index = 6;
+  uint64 last_applied = 7;
+  bool running = 8;
+  string message = 9;
+  repeated uint32 voters = 10;
+}
+
+// 控制面为联调下发的节点管理操作。
+enum KvAdminCommandType {
+  KV_ADMIN_COMMAND_TYPE_UNSPECIFIED = 0;
+  KV_ADMIN_COMMAND_TYPE_ADD_VOTER = 1;
+  KV_ADMIN_COMMAND_TYPE_REMOVE_VOTER = 2;
+  KV_ADMIN_COMMAND_TYPE_STEP_DOWN = 3;
+  KV_ADMIN_COMMAND_TYPE_CAMPAIGN = 4;
+}
+
+message KvAdminRequest {
+  KvAdminCommandType type = 1;
+  uint32 node_id = 2;
+}
+
+message KvAdminResponse {
+  StatusCode status = 1;
+  string message = 2;
+  string leader_hint = 3;
+}
+
+// Put 响应。
+message KvPutResponse {
+  StatusCode status = 1;
+  string message = 2;
+  // 非 Leader 时返回当前 Leader 的地址提示。
+  string leader_hint = 3;
+}
+
+// Delete 响应。
+message KvDeleteResponse {
+  StatusCode status = 1;
+  string message = 2;
+  string leader_hint = 3;
+}
+
+// 批量写响应。
+message KvBatchWriteResponse {
+  StatusCode status = 1;
+  string message = 2;
+  string leader_hint = 3;
+}
+
+// Get 响应；仅在成功时设置 value。
+message KvGetResponse {
+  StatusCode status = 1;
+  bytes value = 2;
+  string message = 3;
+  string leader_hint = 4;
+}
+
+// 扫描结果中的单个键值对。
+message KvEntry {
+  bytes key = 1;
+  bytes value = 2;
+}
+
+// 范围扫描响应。
+message KvScanResponse {
+  StatusCode status = 1;
+  repeated KvEntry entries = 2;
+  bool has_more = 3;
+  string message = 4;
+  string leader_hint = 5;
+}
