@@ -1,16 +1,18 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <span>
 #include <vector>
 
+#include "feedhub/common/double_buffer.h"
 #include "trading_common/events.h"
 #include "trading_common/types.h"
 
@@ -47,7 +49,7 @@ struct L2RecoveryDelta {
   std::uint64_t timestamp_ns{0};
 };
 
-// 线程安全维护单一标的的 Top-10 L2 盘口镜像。
+// 维护单一标的的 Top-10 L2 盘口镜像；写操作串行，查询路径无锁。
 class L2OrderBook {
  public:
   explicit L2OrderBook(trading::SymbolId symbol_id) noexcept;
@@ -73,7 +75,7 @@ class L2OrderBook {
       std::uint64_t timestamp_ns,
       std::span<const L2RecoveryDelta> recovered_deltas);
 
-  // 返回独立的 Top-N 快照副本，深度范围为 1 到 10。
+  // 无锁返回独立的 Top-N 快照副本，深度范围为 1 到 10。
   [[nodiscard]] L2Snapshot GetTopN(
       std::size_t depth = kMaxL2Depth) const;
 
@@ -116,20 +118,24 @@ class L2OrderBook {
       const trading::L2LevelDelta& delta,
       BidLevels* bids,
       AskLevels* asks);
+  [[nodiscard]] bool DeltaAffectsTopN(
+      const trading::L2LevelDelta& delta) const;
   [[nodiscard]] L2Snapshot BuildSnapshotLocked() const;
 
   const trading::SymbolId symbol_id_;
-  mutable std::shared_mutex mutex_;
+  mutable std::mutex writer_mutex_;
   BidLevels bids_;
   AskLevels asks_;
   trading::SeqNum last_feed_seq_num_{0};
   std::uint64_t timestamp_ns_{0};
-  L2Snapshot top_snapshot_;
+  L2Snapshot published_snapshot_;
+  DoubleBuffer<L2Snapshot> snapshots_;
   L2SnapshotCallback snapshot_callback_;
   std::uint64_t snapshot_interval_ns_{0};
   std::uint64_t next_snapshot_time_ns_{0};
-  L2BookState state_{L2BookState::kNormal};
+  std::atomic<L2BookState> state_{L2BookState::kNormal};
   std::vector<L2RecoveryDelta> pending_deltas_;
+  std::atomic<std::size_t> pending_delta_count_{0};
 };
 
 }  // namespace feedhub

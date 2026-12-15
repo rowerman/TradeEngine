@@ -162,6 +162,14 @@ inline std::optional<RawTickWire> DecodeTick(std::span<const std::byte> frame) {
 * **Consumer B（`BarAggregator`）**：
   1. **多播回调订阅**：支持注册多个 `OnBarClosed(const OhlcvBar&)` 观察者回调，一路直推外部中低频 CTA/趋势策略引擎触发信号，另一路接入 `KvMarketStore` 持久化入库。
 
+微架构实现约束：
+- L2 写线程串行更新完整档位，通过固定双缓冲发布 `L2Snapshot`；只有变动价格
+  进入 Top-10 边界时才重建档位数组，BBO/Top-N 查询不获取互斥锁。
+- `BarAggregator` 的周期状态和单笔闭合结果使用与四个周期对应的定长数组；
+  `OnTrade` 由单一消费线程驱动且不获取互斥锁。观察者列表以双缓冲发布不可变
+  快照，注册和注销不阻塞行情更新。
+- `DecodeBatch` 接受模板回调并直接内联调用方 lambda，不经过 `std::function`。
+
 ### 3.3 基于 `std::ranges` 的 K 线聚合管道
 
 对时间窗口内收集到的成交切片（`std::span<const TradeTick>`），利用 C++20 `std::ranges` 进行声明式过滤与聚合，代码简洁且无额外容器拷贝：

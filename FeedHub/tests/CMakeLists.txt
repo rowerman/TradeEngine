@@ -15,6 +15,21 @@ include(GoogleTest)
 gtest_discover_tests(smoke_test)
 
 add_executable(
+  common_double_buffer_test
+  common/double_buffer_test.cc
+)
+
+target_link_libraries(
+  common_double_buffer_test
+  PRIVATE
+    feedhub::feedhub
+    feedhub_build_options
+    GTest::gtest_main
+)
+
+gtest_discover_tests(common_double_buffer_test)
+
+add_executable(
   matchcore_feed_sink_test
   integration/matchcore_feed_sink_test.cc
 )

@@ -1,7 +1,9 @@
 #include "feedhub/aggregator/bar_aggregator.h"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
+#include <memory>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
@@ -74,28 +76,29 @@ BarAggregator::BarAggregator(
     trading::SymbolId symbol_id,
     std::span<const BarPeriod> periods)
     : symbol_id_(symbol_id) {
-  if (periods.empty()) {
-    throw std::invalid_argument("至少需要配置一个 K 线周期");
+  if (periods.empty() || periods.size() > kMaxBarPeriods) {
+    throw std::invalid_argument("K 线周期数量必须在支持范围内");
   }
 
-  period_states_.reserve(periods.size());
   for (const BarPeriod period : periods) {
     const std::uint64_t duration_ns = PeriodDurationNs(period);
     const bool duplicated = std::ranges::any_of(
-        period_states_,
+        period_states_.begin(),
+        period_states_.begin() +
+            static_cast<std::ptrdiff_t>(period_count_),
         [period](const PeriodState& state) {
           return state.period == period;
         });
     if (duplicated) {
       throw std::invalid_argument("K 线周期不能重复");
     }
-    period_states_.push_back({
+    period_states_[period_count_++] = {
         .period = period,
         .duration_ns = duration_ns,
         .bucket_start_ns = 0,
         .bar = {},
         .active = false,
-    });
+    };
   }
 }
 
@@ -104,121 +107,55 @@ BarAggregator::BarAggregator(
     std::initializer_list<BarPeriod> periods)
     : BarAggregator(symbol_id, std::span<const BarPeriod>(periods)) {}
 
+std::shared_ptr<const BarAggregator::ObserverList>
+BarAggregator::LoadObservers() const {
+  const auto current = observers_.AcquireRead();
+  return *current;
+}
+
+void BarAggregator::PublishClosedBars(
+    const ClosedBarBatch& closed_bars,
+    const ObserverList& observers) {
+  for (std::size_t index = 0; index < closed_bars.count; ++index) {
+    for (const Observer& observer : observers.observers) {
+      (*observer.callback)(closed_bars.bars[index]);
+    }
+  }
+}
+
 bool BarAggregator::OnTrade(const TradeTick& trade) {
   if (!IsBasicValidTrade(trade, symbol_id_)) {
     return false;
   }
 
-  std::vector<OhlcvBar> closed_bars;
-  std::vector<BarClosedCallback> callbacks;
-  {
-    std::lock_guard lock{mutex_};
-    if (recovering_) {
-      trading::Price trade_amount = 0;
-      if ((has_last_trade_time_ &&
-           trade.timestamp_ns < last_trade_time_ns_) ||
-          (!pending_trades_.empty() &&
-           trade.timestamp_ns < pending_trades_.back().timestamp_ns) ||
-          !CheckedTradeAmount(trade.price, trade.qty, trade_amount)) {
-        return false;
-      }
-      pending_trades_.push_back(trade);
-      return true;
-    }
-    if (!ApplyTradeLocked(
-            trade, &period_states_, &has_last_trade_time_,
-            &last_trade_time_ns_, &closed_bars)) {
+  if (recovering_.load(std::memory_order_acquire)) {
+    trading::Price trade_amount = 0;
+    if ((has_last_trade_time_ &&
+         trade.timestamp_ns < last_trade_time_ns_) ||
+        (!pending_trades_.empty() &&
+         trade.timestamp_ns < pending_trades_.back().timestamp_ns) ||
+        !CheckedTradeAmount(trade.price, trade.qty, trade_amount)) {
       return false;
     }
-
-    if (!closed_bars.empty()) {
-      callbacks.reserve(observers_.size());
-      for (const Observer& observer : observers_) {
-        callbacks.push_back(observer.callback);
-      }
-    }
+    pending_trades_.push_back(trade);
+    pending_trade_count_.store(
+        pending_trades_.size(), std::memory_order_release);
+    return true;
   }
 
-  // 回调在锁外执行，允许观察者安全读取或调整聚合器。
-  for (const OhlcvBar& bar : closed_bars) {
-    for (const BarClosedCallback& callback : callbacks) {
-      callback(bar);
-    }
+  ClosedBarBatch closed_bars;
+  if (!ApplyTrade(
+          trade, period_states_.data(), period_count_,
+          &has_last_trade_time_, &last_trade_time_ns_, &closed_bars)) {
+    return false;
   }
-  return true;
-}
-
-void BarAggregator::BeginTradeRecovery() {
-  std::lock_guard lock{mutex_};
-  if (recovering_) {
-    return;
-  }
-  recovering_ = true;
-  pending_trades_.clear();
-  recovery_incomplete_flags_.assign(period_states_.size(), false);
-  for (std::size_t index = 0; index < period_states_.size(); ++index) {
-    PeriodState& state = period_states_[index];
-    if (state.active) {
-      recovery_incomplete_flags_[index] = state.bar.is_incomplete;
-      state.bar.is_incomplete = true;
-    }
-  }
-}
-
-bool BarAggregator::CompleteTradeRecovery(
-    std::span<const TradeTick> recovered_trades) {
-  std::vector<OhlcvBar> closed_bars;
-  std::vector<BarClosedCallback> callbacks;
-  {
-    std::lock_guard lock{mutex_};
-    if (!recovering_) {
-      return false;
-    }
-
-    std::vector<PeriodState> rebuilt = period_states_;
-    for (std::size_t index = 0; index < rebuilt.size(); ++index) {
-      if (rebuilt[index].active) {
-        rebuilt[index].bar.is_incomplete =
-            recovery_incomplete_flags_[index];
-      }
-    }
-
-    bool rebuilt_has_last = has_last_trade_time_;
-    std::uint64_t rebuilt_last_time = last_trade_time_ns_;
-    const auto apply = [&](const TradeTick& trade) {
-      return ApplyTradeLocked(
-          trade, &rebuilt, &rebuilt_has_last,
-          &rebuilt_last_time, &closed_bars);
-    };
-    for (const TradeTick& trade : recovered_trades) {
-      if (!IsBasicValidTrade(trade, symbol_id_) || !apply(trade)) {
-        return false;
-      }
-    }
-    for (const TradeTick& trade : pending_trades_) {
-      if (!apply(trade)) {
-        return false;
-      }
-    }
-
-    period_states_ = std::move(rebuilt);
-    has_last_trade_time_ = rebuilt_has_last;
-    last_trade_time_ns_ = rebuilt_last_time;
-    pending_trades_.clear();
-    recovery_incomplete_flags_.clear();
-    recovering_ = false;
-    if (!closed_bars.empty()) {
-      callbacks.reserve(observers_.size());
-      for (const Observer& observer : observers_) {
-        callbacks.push_back(observer.callback);
-      }
-    }
+  if (closed_bars.count == 0) {
+    return true;
   }
 
-  for (const OhlcvBar& bar : closed_bars) {
-    for (const BarClosedCallback& callback : callbacks) {
-      callback(bar);
-    }
+  const std::shared_ptr<const ObserverList> observers = LoadObservers();
+  if (observers) {
+    PublishClosedBars(closed_bars, *observers);
   }
   return true;
 }
@@ -238,18 +175,119 @@ std::size_t BarAggregator::OnTrades(
   return accepted;
 }
 
+void BarAggregator::BeginTradeRecovery() {
+  if (recovering_.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  pending_trades_.clear();
+  pending_trade_count_.store(0, std::memory_order_release);
+  recovery_incomplete_flags_.fill(false);
+  for (std::size_t index = 0; index < period_count_; ++index) {
+    PeriodState& state = period_states_[index];
+    if (state.active) {
+      recovery_incomplete_flags_[index] = state.bar.is_incomplete;
+      state.bar.is_incomplete = true;
+    }
+  }
+}
+
+bool BarAggregator::CompleteTradeRecovery(
+    std::span<const TradeTick> recovered_trades) {
+  if (!recovering_.load(std::memory_order_acquire)) {
+    return false;
+  }
+
+  const auto original_states = period_states_;
+  const auto original_flags = recovery_incomplete_flags_;
+  const bool original_has_last = has_last_trade_time_;
+  const std::uint64_t original_last_time = last_trade_time_ns_;
+
+  auto rebuilt = original_states;
+  for (std::size_t index = 0; index < period_count_; ++index) {
+    if (rebuilt[index].active) {
+      rebuilt[index].bar.is_incomplete = original_flags[index];
+    }
+  }
+
+  bool rebuilt_has_last = original_has_last;
+  std::uint64_t rebuilt_last_time = original_last_time;
+  ClosedBarBatch ignored;
+  const auto validate_trade = [&](const TradeTick& trade) {
+    ignored.count = 0;
+    return ApplyTrade(
+        trade, rebuilt.data(), period_count_, &rebuilt_has_last,
+        &rebuilt_last_time, &ignored);
+  };
+  for (const TradeTick& trade : recovered_trades) {
+    if (!IsBasicValidTrade(trade, symbol_id_) || !validate_trade(trade)) {
+      return false;
+    }
+  }
+  for (const TradeTick& trade : pending_trades_) {
+    if (!validate_trade(trade)) {
+      return false;
+    }
+  }
+
+  // 整批补算成功后才提交状态；回调执行前不再持有内部状态锁。
+  period_states_ = rebuilt;
+  has_last_trade_time_ = rebuilt_has_last;
+  last_trade_time_ns_ = rebuilt_last_time;
+  std::vector<TradeTick> pending_trades = std::move(pending_trades_);
+  pending_trades_.clear();
+  pending_trade_count_.store(0, std::memory_order_release);
+  recovery_incomplete_flags_.fill(false);
+  recovering_.store(false, std::memory_order_release);
+
+  const std::shared_ptr<const ObserverList> observers = LoadObservers();
+  if (!observers || observers->observers.empty()) {
+    return true;
+  }
+
+  auto replay_states = original_states;
+  for (std::size_t index = 0; index < period_count_; ++index) {
+    if (replay_states[index].active) {
+      replay_states[index].bar.is_incomplete = original_flags[index];
+    }
+  }
+  bool replay_has_last = original_has_last;
+  std::uint64_t replay_last_time = original_last_time;
+  const auto replay_trade = [&](const TradeTick& trade) {
+    ClosedBarBatch closed_bars;
+    static_cast<void>(ApplyTrade(
+        trade, replay_states.data(), period_count_, &replay_has_last,
+        &replay_last_time, &closed_bars));
+    PublishClosedBars(closed_bars, *observers);
+  };
+  for (const TradeTick& trade : recovered_trades) {
+    replay_trade(trade);
+  }
+  for (const TradeTick& trade : pending_trades) {
+    replay_trade(trade);
+  }
+  return true;
+}
+
 BarObserverId BarAggregator::AddBarClosedCallback(
     BarClosedCallback callback) {
   if (!callback) {
     throw std::invalid_argument("K 线闭合回调不能为空");
   }
+  auto stored_callback =
+      std::make_shared<BarClosedCallback>(std::move(callback));
 
-  std::lock_guard lock{mutex_};
+  std::lock_guard lock{observer_mutex_};
+  const std::shared_ptr<const ObserverList> current = LoadObservers();
+  auto next = std::make_shared<ObserverList>();
+  if (current) {
+    next->observers = current->observers;
+  }
   const BarObserverId observer_id = next_observer_id_++;
-  observers_.push_back({
+  next->observers.push_back({
       .id = observer_id,
-      .callback = std::move(callback),
+      .callback = std::move(stored_callback),
   });
+  observers_.Update(next);
   return observer_id;
 }
 
@@ -259,20 +297,29 @@ bool BarAggregator::RemoveBarClosedCallback(
     return false;
   }
 
-  std::lock_guard lock{mutex_};
-  const auto observer = std::ranges::find(
-      observers_, observer_id, &Observer::id);
-  if (observer == observers_.end()) {
+  std::lock_guard lock{observer_mutex_};
+  const std::shared_ptr<const ObserverList> current = LoadObservers();
+  if (!current) {
     return false;
   }
-  observers_.erase(observer);
+  const auto observer = std::ranges::find(
+      current->observers, observer_id, &Observer::id);
+  if (observer == current->observers.end()) {
+    return false;
+  }
+
+  auto next = std::make_shared<ObserverList>(*current);
+  next->observers.erase(
+      next->observers.begin() +
+      std::distance(current->observers.begin(), observer));
+  observers_.Update(next);
   return true;
 }
 
 std::size_t BarAggregator::MarkCurrentBarsIncomplete() {
-  std::lock_guard lock{mutex_};
   std::size_t marked = 0;
-  for (PeriodState& state : period_states_) {
+  for (std::size_t index = 0; index < period_count_; ++index) {
+    PeriodState& state = period_states_[index];
     if (state.active) {
       state.bar.is_incomplete = true;
       ++marked;
@@ -286,22 +333,22 @@ trading::SymbolId BarAggregator::symbol_id() const noexcept {
 }
 
 bool BarAggregator::is_recovering() const {
-  std::lock_guard lock{mutex_};
-  return recovering_;
+  return recovering_.load(std::memory_order_acquire);
 }
 
 std::size_t BarAggregator::pending_trade_count() const {
-  std::lock_guard lock{mutex_};
-  return pending_trades_.size();
+  return pending_trade_count_.load(std::memory_order_acquire);
 }
 
-bool BarAggregator::ApplyTradeLocked(
+bool BarAggregator::ApplyTrade(
     const TradeTick& trade,
-    std::vector<PeriodState>* period_states,
+    PeriodState* period_states,
+    std::size_t period_count,
     bool* has_last_trade_time,
     std::uint64_t* last_trade_time_ns,
-    std::vector<OhlcvBar>* closed_bars) const {
-  if (period_states == nullptr || has_last_trade_time == nullptr ||
+    ClosedBarBatch* closed_bars) const {
+  if (period_states == nullptr || period_count > kMaxBarPeriods ||
+      has_last_trade_time == nullptr ||
       last_trade_time_ns == nullptr || closed_bars == nullptr ||
       !IsBasicValidTrade(trade, symbol_id_)) {
     return false;
@@ -317,7 +364,8 @@ bool BarAggregator::ApplyTradeLocked(
   }
 
   // 先检查所有将延续的周期，确保异常成交不会造成部分更新。
-  for (const PeriodState& state : *period_states) {
+  for (std::size_t index = 0; index < period_count; ++index) {
+    const PeriodState& state = period_states[index];
     if (!state.active) {
       continue;
     }
@@ -336,20 +384,22 @@ bool BarAggregator::ApplyTradeLocked(
     }
   }
 
-  for (PeriodState& state : *period_states) {
+  for (std::size_t index = 0; index < period_count; ++index) {
+    PeriodState& state = period_states[index];
     const std::uint64_t bucket_start =
         AlignToPeriod(trade.timestamp_ns, state.duration_ns);
     if (!state.active || bucket_start != state.bucket_start_ns) {
       if (state.active) {
         state.bar.end_time_ns =
             BucketEndNs(state.bucket_start_ns, state.duration_ns);
-        closed_bars->push_back(state.bar);
+        closed_bars->bars[closed_bars->count++] = state.bar;
       }
       state.active = false;
     }
   }
 
-  for (PeriodState& state : *period_states) {
+  for (std::size_t index = 0; index < period_count; ++index) {
+    PeriodState& state = period_states[index];
     const std::uint64_t bucket_start =
         AlignToPeriod(trade.timestamp_ns, state.duration_ns);
     if (!state.active) {

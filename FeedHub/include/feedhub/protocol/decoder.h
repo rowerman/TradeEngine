@@ -2,19 +2,21 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <concepts>
 #include <cstddef>
 #include <functional>
 #include <span>
-#include <bit>
 
 #include "feedhub/protocol/wire_format.h"
 
 namespace feedhub {
 
 // 解码连续完整帧；返回已消费字节数，半包和首个非法帧保留在输入中。
+template <std::invocable<const RawTickWire&> OnMsg>
 [[nodiscard]] inline std::size_t DecodeBatch(
     std::span<const std::byte> buf,
-    std::function<void(const RawTickWire&)> on_msg) {
+    OnMsg&& on_msg) {
   constexpr std::size_t kFrameSize = sizeof(RawTickWire);
   std::array<std::byte, kFrameSize> frame_bytes{};
   std::size_t consumed = 0;
@@ -33,7 +35,7 @@ namespace feedhub {
     if (wire.magic != kRawTickMagic) {
       break;
     }
-    on_msg(wire);
+    std::invoke(on_msg, wire);
     consumed += kFrameSize;
   }
   return consumed;

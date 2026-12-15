@@ -24,12 +24,19 @@ namespace {
            delta.new_order_count > 0));
 }
 
+[[nodiscard]] L2Snapshot MakeEmptySnapshot(
+    trading::SymbolId symbol_id) {
+  L2Snapshot snapshot;
+  snapshot.symbol_id = symbol_id;
+  return snapshot;
+}
+
 }  // namespace
 
 L2OrderBook::L2OrderBook(trading::SymbolId symbol_id) noexcept
-    : symbol_id_(symbol_id) {
-  top_snapshot_.symbol_id = symbol_id;
-}
+    : symbol_id_(symbol_id),
+      published_snapshot_(MakeEmptySnapshot(symbol_id)),
+      snapshots_(published_snapshot_) {}
 
 bool L2OrderBook::ApplyDelta(
     const trading::L2LevelDelta& delta,
@@ -42,8 +49,9 @@ bool L2OrderBook::ApplyDelta(
   std::optional<L2Snapshot> callback_snapshot;
   L2SnapshotCallback callback;
   {
-    std::unique_lock lock{mutex_};
-    if (state_ == L2BookState::kRecovering) {
+    std::unique_lock lock{writer_mutex_};
+    if (state_.load(std::memory_order_relaxed) ==
+        L2BookState::kRecovering) {
       if (feed_seq_num <= last_feed_seq_num_ ||
           (!pending_deltas_.empty() &&
            feed_seq_num <= pending_deltas_.back().feed_seq_num)) {
@@ -54,16 +62,26 @@ bool L2OrderBook::ApplyDelta(
           .feed_seq_num = feed_seq_num,
           .timestamp_ns = timestamp_ns,
       });
+      pending_delta_count_.store(
+          pending_deltas_.size(), std::memory_order_release);
       return true;
     }
 
+    const bool affects_top =
+        DeltaAffectsTopN(delta);
     if (!ApplyDeltaToLevels(delta, &bids_, &asks_)) {
       return false;
     }
 
     last_feed_seq_num_ = feed_seq_num;
     timestamp_ns_ = timestamp_ns;
-    top_snapshot_ = BuildSnapshotLocked();
+    if (affects_top) {
+      published_snapshot_ = BuildSnapshotLocked();
+    } else {
+      published_snapshot_.last_feed_seq_num = feed_seq_num;
+      published_snapshot_.timestamp_ns = timestamp_ns;
+    }
+    snapshots_.Update(published_snapshot_);
 
     if (snapshot_callback_ && snapshot_interval_ns_ > 0) {
       constexpr std::uint64_t kMax =
@@ -75,7 +93,7 @@ bool L2OrderBook::ApplyDelta(
                 : timestamp_ns + snapshot_interval_ns_;
       }
       if (timestamp_ns >= next_snapshot_time_ns_) {
-        callback_snapshot = top_snapshot_;
+        callback_snapshot = published_snapshot_;
         callback = snapshot_callback_;
         if (next_snapshot_time_ns_ != kMax) {
           const std::uint64_t elapsed =
@@ -94,7 +112,7 @@ bool L2OrderBook::ApplyDelta(
     }
   }
 
-  // 回调在锁外执行，允许策略直接读取当前盘口。
+  // 回调在写锁外执行，允许策略直接读取当前盘口。
   if (callback_snapshot.has_value() && callback) {
     callback(*callback_snapshot);
   }
@@ -102,12 +120,16 @@ bool L2OrderBook::ApplyDelta(
 }
 
 void L2OrderBook::BeginRecovery() {
-  std::unique_lock lock{mutex_};
-  if (state_ == L2BookState::kRecovering) {
+  std::unique_lock lock{writer_mutex_};
+  if (state_.load(std::memory_order_relaxed) ==
+      L2BookState::kRecovering) {
     return;
   }
-  state_ = L2BookState::kRecovering;
+  state_.store(L2BookState::kRecovering, std::memory_order_release);
   pending_deltas_.clear();
+  pending_delta_count_.store(0, std::memory_order_release);
+  published_snapshot_ = MakeEmptySnapshot(symbol_id_);
+  snapshots_.Update(published_snapshot_);
   next_snapshot_time_ns_ = 0;
 }
 
@@ -123,8 +145,9 @@ bool L2OrderBook::CompleteRecovery(
     return false;
   }
 
-  std::unique_lock lock{mutex_};
-  if (state_ != L2BookState::kRecovering) {
+  std::unique_lock lock{writer_mutex_};
+  if (state_.load(std::memory_order_relaxed) !=
+      L2BookState::kRecovering) {
     return false;
   }
 
@@ -165,9 +188,11 @@ bool L2OrderBook::CompleteRecovery(
   asks_ = std::move(rebuilt_asks);
   last_feed_seq_num_ = last_seq;
   timestamp_ns_ = last_timestamp;
-  top_snapshot_ = BuildSnapshotLocked();
+  published_snapshot_ = BuildSnapshotLocked();
+  snapshots_.Update(published_snapshot_);
   pending_deltas_.clear();
-  state_ = L2BookState::kNormal;
+  pending_delta_count_.store(0, std::memory_order_release);
+  state_.store(L2BookState::kNormal, std::memory_order_release);
   next_snapshot_time_ns_ = 0;
   return true;
 }
@@ -177,13 +202,11 @@ L2Snapshot L2OrderBook::GetTopN(std::size_t depth) const {
     throw std::invalid_argument("L2 查询深度必须在 1 到 10 之间");
   }
 
-  std::shared_lock lock{mutex_};
-  if (state_ == L2BookState::kRecovering) {
-    L2Snapshot empty;
-    empty.symbol_id = symbol_id_;
-    return empty;
+  L2Snapshot snapshot;
+  {
+    const auto current = snapshots_.AcquireRead();
+    snapshot = *current;
   }
-  L2Snapshot snapshot = top_snapshot_;
   snapshot.bid_count = std::min(snapshot.bid_count, depth);
   snapshot.ask_count = std::min(snapshot.ask_count, depth);
   std::fill(snapshot.bids.begin() + snapshot.bid_count, snapshot.bids.end(),
@@ -194,37 +217,35 @@ L2Snapshot L2OrderBook::GetTopN(std::size_t depth) const {
 }
 
 std::optional<trading::Price> L2OrderBook::BestBid() const {
-  std::shared_lock lock{mutex_};
-  return state_ == L2BookState::kRecovering || bids_.empty()
+  const auto snapshot = snapshots_.AcquireRead();
+  return snapshot->bid_count == 0
              ? std::nullopt
-             : std::optional<trading::Price>(bids_.begin()->first);
+             : std::optional<trading::Price>(snapshot->bids[0].price);
 }
 
 std::optional<trading::Price> L2OrderBook::BestAsk() const {
-  std::shared_lock lock{mutex_};
-  return state_ == L2BookState::kRecovering || asks_.empty()
+  const auto snapshot = snapshots_.AcquireRead();
+  return snapshot->ask_count == 0
              ? std::nullopt
-             : std::optional<trading::Price>(asks_.begin()->first);
+             : std::optional<trading::Price>(snapshot->asks[0].price);
 }
 
 std::optional<double> L2OrderBook::MidPrice() const {
-  std::shared_lock lock{mutex_};
-  if (state_ == L2BookState::kRecovering ||
-      bids_.empty() || asks_.empty()) {
+  const auto snapshot = snapshots_.AcquireRead();
+  if (snapshot->bid_count == 0 || snapshot->ask_count == 0) {
     return std::nullopt;
   }
-  return (static_cast<double>(bids_.begin()->first) +
-          static_cast<double>(asks_.begin()->first)) /
+  return (static_cast<double>(snapshot->bids[0].price) +
+          static_cast<double>(snapshot->asks[0].price)) /
          2.0;
 }
 
 std::optional<trading::Price> L2OrderBook::Spread() const {
-  std::shared_lock lock{mutex_};
-  if (state_ == L2BookState::kRecovering ||
-      bids_.empty() || asks_.empty()) {
+  const auto snapshot = snapshots_.AcquireRead();
+  if (snapshot->bid_count == 0 || snapshot->ask_count == 0) {
     return std::nullopt;
   }
-  return asks_.begin()->first - bids_.begin()->first;
+  return snapshot->asks[0].price - snapshot->bids[0].price;
 }
 
 void L2OrderBook::SetSnapshotCallback(
@@ -234,7 +255,7 @@ void L2OrderBook::SetSnapshotCallback(
     throw std::invalid_argument("L2 切片周期必须为正数");
   }
 
-  std::unique_lock lock{mutex_};
+  std::unique_lock lock{writer_mutex_};
   snapshot_callback_ = std::move(callback);
   snapshot_interval_ns_ =
       snapshot_callback_
@@ -253,14 +274,16 @@ bool L2OrderBook::ResetFromSnapshot(
     return false;
   }
 
-  std::unique_lock lock{mutex_};
+  std::unique_lock lock{writer_mutex_};
   bids_ = std::move(bids);
   asks_ = std::move(asks);
   last_feed_seq_num_ = feed_seq_num;
   timestamp_ns_ = timestamp_ns;
-  top_snapshot_ = BuildSnapshotLocked();
+  published_snapshot_ = BuildSnapshotLocked();
+  snapshots_.Update(published_snapshot_);
   pending_deltas_.clear();
-  state_ = L2BookState::kNormal;
+  pending_delta_count_.store(0, std::memory_order_release);
+  state_.store(L2BookState::kNormal, std::memory_order_release);
   next_snapshot_time_ns_ = 0;
   return true;
 }
@@ -270,13 +293,11 @@ trading::SymbolId L2OrderBook::symbol_id() const noexcept {
 }
 
 L2BookState L2OrderBook::state() const {
-  std::shared_lock lock{mutex_};
-  return state_;
+  return state_.load(std::memory_order_acquire);
 }
 
 std::size_t L2OrderBook::pending_delta_count() const {
-  std::shared_lock lock{mutex_};
-  return pending_deltas_.size();
+  return pending_delta_count_.load(std::memory_order_acquire);
 }
 
 bool L2OrderBook::BuildLevelsFromSnapshot(
@@ -337,6 +358,24 @@ bool L2OrderBook::ApplyDeltaToLevels(
     level.order_count = delta.new_order_count;
   }
   return true;
+}
+
+bool L2OrderBook::DeltaAffectsTopN(
+    const trading::L2LevelDelta& delta) const {
+  // 只有变动档位可能进入 Top-10 时才扫描订单簿重建快照。
+  if (delta.side == trading::Side::kBuy) {
+    if (published_snapshot_.bid_count < kMaxL2Depth) {
+      return true;
+    }
+    return delta.price >=
+           published_snapshot_.bids[kMaxL2Depth - 1].price;
+  }
+
+  if (published_snapshot_.ask_count < kMaxL2Depth) {
+    return true;
+  }
+  return delta.price <=
+         published_snapshot_.asks[kMaxL2Depth - 1].price;
 }
 
 L2Snapshot L2OrderBook::BuildSnapshotLocked() const {

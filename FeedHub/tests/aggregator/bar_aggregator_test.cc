@@ -1,8 +1,10 @@
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -292,10 +294,61 @@ TEST(BarAggregatorTest, FailedRecoveryKeepsBufferedTradesAndDirtyBars) {
   EXPECT_TRUE(aggregator.is_recovering());
   EXPECT_EQ(aggregator.pending_trade_count(), 1U);
   EXPECT_TRUE(closed.empty());
+  EXPECT_TRUE(closed.empty());
 
   ASSERT_TRUE(aggregator.CompleteTradeRecovery({}));
   ASSERT_EQ(closed.size(), 1U);
   EXPECT_FALSE(closed[0].is_incomplete);
+}
+
+TEST(BarAggregatorTest, CallbackCanReplaceObserverDuringDelivery) {
+  feedhub::BarAggregator aggregator{1, {feedhub::BarPeriod::k1s}};
+  std::vector<std::uint64_t> original_bars;
+  std::vector<std::uint64_t> replacement_bars;
+  feedhub::BarObserverId original_id = 0;
+  original_id = aggregator.AddBarClosedCallback(
+      [&](const feedhub::OhlcvBar& bar) {
+        original_bars.push_back(bar.start_time_ns);
+        ASSERT_TRUE(aggregator.RemoveBarClosedCallback(original_id));
+        [[maybe_unused]] const auto replacement_id =
+            aggregator.AddBarClosedCallback(
+                [&replacement_bars](const feedhub::OhlcvBar& next) {
+                  replacement_bars.push_back(next.start_time_ns);
+                });
+      });
+
+  ASSERT_TRUE(aggregator.OnTrade(MakeTrade(0, 100, 1)));
+  ASSERT_TRUE(aggregator.OnTrade(MakeTrade(kSecond, 101, 1)));
+  ASSERT_TRUE(aggregator.OnTrade(MakeTrade(2 * kSecond, 102, 1)));
+
+  EXPECT_EQ(original_bars,
+            (std::vector<std::uint64_t>{0}));
+  EXPECT_EQ(replacement_bars,
+            (std::vector<std::uint64_t>{kSecond}));
+}
+
+TEST(BarAggregatorTest, ObserverChangesDoNotBlockTradeUpdates) {
+  constexpr std::size_t kTradeCount = 20'000;
+  feedhub::BarAggregator aggregator{1, {feedhub::BarPeriod::k1s}};
+  std::atomic<bool> done{false};
+  std::atomic<std::size_t> removed{0};
+  std::jthread observer_thread([&] {
+    while (!done.load(std::memory_order_acquire)) {
+      const auto observer_id = aggregator.AddBarClosedCallback(
+          [](const feedhub::OhlcvBar&) {});
+      if (aggregator.RemoveBarClosedCallback(observer_id)) {
+        removed.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  });
+
+  for (std::size_t index = 0; index < kTradeCount; ++index) {
+    ASSERT_TRUE(aggregator.OnTrade(
+        MakeTrade(index * kSecond, 100, 1)));
+  }
+  done.store(true, std::memory_order_release);
+  observer_thread.join();
+  EXPECT_GT(removed.load(std::memory_order_relaxed), 0U);
 }
 
 }  // namespace

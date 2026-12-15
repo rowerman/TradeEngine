@@ -1,6 +1,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <span>
 #include <vector>
@@ -58,6 +59,21 @@ std::vector<std::byte> EncodeFrames(
   }
   return bytes;
 }
+
+struct MoveOnlyCallback {
+  std::unique_ptr<std::size_t> count =
+      std::make_unique<std::size_t>(0);
+
+  MoveOnlyCallback() = default;
+  MoveOnlyCallback(const MoveOnlyCallback&) = delete;
+  MoveOnlyCallback& operator=(const MoveOnlyCallback&) = delete;
+  MoveOnlyCallback(MoveOnlyCallback&&) = default;
+  MoveOnlyCallback& operator=(MoveOnlyCallback&&) = default;
+
+  void operator()(const feedhub::RawTickWire&) {
+    ++*count;
+  }
+};
 
 void ExpectFrameEqual(const feedhub::RawTickWire& expected,
                       const feedhub::RawTickWire& actual) {
@@ -167,6 +183,16 @@ TEST(DecoderTest, EmptyAndShortBuffersConsumeNothing) {
   const std::array<std::byte, 39> partial{};
   EXPECT_EQ(feedhub::DecodeBatch(partial, callback), 0U);
   EXPECT_EQ(callback_count, 0U);
+}
+
+TEST(DecoderTest, AcceptsMoveOnlyInlineCallback) {
+  const std::array expected{MakeFrame(0), MakeFrame(1)};
+  const auto bytes = EncodeFrames(expected);
+  MoveOnlyCallback callback;
+
+  EXPECT_EQ(feedhub::DecodeBatch(bytes, std::move(callback)),
+            bytes.size());
+  EXPECT_EQ(*callback.count, expected.size());
 }
 
 TEST(DecoderTest, RandomSplitsPreserveEveryDecodedFrame) {

@@ -112,7 +112,7 @@
 
 * **测试验收**：全部回报状态机与清算单测 100% 通过，百万笔回报分发压测下吞吐量提升且无 futex 阻塞毛刺。
 
-### \[ \] F2.5 `FeedHub` 模板内联解码与 `L2OrderBook` / `BarAggregator` 去锁及零堆分配改造
+### \[x\] F2.5 `FeedHub` 模板内联解码与 `L2OrderBook` / `BarAggregator` 去锁及零堆分配改造
 
 * **目标**：(1) 将 `DecodeBatch` 的 `std::function` 回调重构为模板形参 `std::invocable<const RawTickWire&>` 实现 100% 内联；(2) 为 `L2OrderBook` 引入 `DoubleBuffer<L2Snapshot>` 替换 `std::shared_mutex` 读锁，并仅在变动价位落入 Top-10 区间时增量刷新快照；(3) 将 `BarAggregator` 热路径的 `std::vector<OhlcvBar>` 替换为栈上定长 `std::array` 并用 `DoubleBuffer` 管理观察者以移除 `OnTrade` 互斥锁。
 

@@ -285,6 +285,43 @@ TEST(L2OrderBookTest, ConcurrentQueriesObserveCompleteSnapshots) {
   EXPECT_EQ(query_errors.load(std::memory_order_relaxed), 0U);
 }
 
+TEST(L2OrderBookTest, UpdatesDeepLevelWithoutChangingTopTen) {
+  feedhub::L2OrderBook book{1};
+  trading::SeqNum sequence = 0;
+  for (trading::Price price = 112; price > 100; --price) {
+    ++sequence;
+    ASSERT_TRUE(book.ApplyDelta(
+        MakeLevel(trading::Side::kBuy, price, 1, 1),
+        sequence, sequence));
+  }
+
+  ++sequence;
+  ASSERT_TRUE(book.ApplyDelta(
+      MakeLevel(trading::Side::kBuy, 102, 90, 2),
+      sequence, sequence));
+  feedhub::L2Snapshot snapshot = book.GetTopN();
+  EXPECT_EQ(snapshot.last_feed_seq_num, sequence);
+  EXPECT_EQ(snapshot.bid_count, feedhub::kMaxL2Depth);
+  EXPECT_EQ(snapshot.bids[0].price, 112);
+  EXPECT_EQ(snapshot.bids[9].price, 103);
+
+  ++sequence;
+  ASSERT_TRUE(book.ApplyDelta(
+      MakeLevel(trading::Side::kBuy, 103, 0, 0),
+      sequence, sequence));
+  snapshot = book.GetTopN();
+  EXPECT_EQ(snapshot.bids[9].price, 102);
+  EXPECT_EQ(snapshot.bids[9].total_qty, 90);
+  EXPECT_EQ(snapshot.bids[9].order_count, 2);
+
+  ++sequence;
+  ASSERT_TRUE(book.ApplyDelta(
+      MakeLevel(trading::Side::kBuy, 101, 0, 0),
+      sequence, sequence));
+  EXPECT_EQ(book.GetTopN().last_feed_seq_num, sequence);
+  EXPECT_EQ(book.GetTopN().bids[9].price, 102);
+}
+
 TEST(L2OrderBookTest, BuffersAndReplaysRecoveryEvents) {
   feedhub::L2OrderBook book{1};
   ASSERT_TRUE(book.ApplyDelta(

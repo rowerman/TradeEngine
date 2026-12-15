@@ -1,14 +1,18 @@
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <vector>
 
+#include "feedhub/common/double_buffer.h"
 #include "trading_common/types.h"
 
 namespace feedhub {
@@ -19,6 +23,9 @@ enum class BarPeriod : std::uint8_t {
   k5m,
   k1d,
 };
+
+inline constexpr std::size_t kMaxBarPeriods =
+    static_cast<std::size_t>(BarPeriod::k1d) + 1;
 
 struct TradeTick {
   trading::SymbolId symbol_id{0};
@@ -48,7 +55,7 @@ struct OhlcvBar {
 using BarClosedCallback = std::function<void(const OhlcvBar&)>;
 using BarObserverId = std::uint64_t;
 
-// 线程安全聚合单一标的的多个 OHLCV 周期。
+// 聚合单一标的的多个 OHLCV 周期；成交更新由一个行情线程串行调用。
 class BarAggregator {
  public:
   BarAggregator(
@@ -100,26 +107,43 @@ class BarAggregator {
 
   struct Observer {
     BarObserverId id{0};
-    BarClosedCallback callback;
+    std::shared_ptr<BarClosedCallback> callback;
   };
 
-  [[nodiscard]] bool ApplyTradeLocked(
+  struct ObserverList {
+    std::vector<Observer> observers;
+  };
+
+  struct ClosedBarBatch {
+    std::array<OhlcvBar, kMaxBarPeriods> bars{};
+    std::size_t count{0};
+  };
+
+  [[nodiscard]] std::shared_ptr<const ObserverList>
+  LoadObservers() const;
+  [[nodiscard]] bool ApplyTrade(
       const TradeTick& trade,
-      std::vector<PeriodState>* period_states,
+      PeriodState* period_states,
+      std::size_t period_count,
       bool* has_last_trade_time,
       std::uint64_t* last_trade_time_ns,
-      std::vector<OhlcvBar>* closed_bars) const;
+      ClosedBarBatch* closed_bars) const;
+  static void PublishClosedBars(
+      const ClosedBarBatch& closed_bars,
+      const ObserverList& observers);
 
   const trading::SymbolId symbol_id_;
-  mutable std::mutex mutex_;
-  std::vector<PeriodState> period_states_;
-  std::vector<Observer> observers_;
+  std::array<PeriodState, kMaxBarPeriods> period_states_{};
+  std::size_t period_count_{0};
+  DoubleBuffer<std::shared_ptr<const ObserverList>> observers_;
+  mutable std::mutex observer_mutex_;
   BarObserverId next_observer_id_{1};
   bool has_last_trade_time_{false};
   std::uint64_t last_trade_time_ns_{0};
-  bool recovering_{false};
+  std::atomic<bool> recovering_{false};
   std::vector<TradeTick> pending_trades_;
-  std::vector<bool> recovery_incomplete_flags_;
+  std::atomic<std::size_t> pending_trade_count_{0};
+  std::array<bool, kMaxBarPeriods> recovery_incomplete_flags_{};
 };
 
 }  // namespace feedhub

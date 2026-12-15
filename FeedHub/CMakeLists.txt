@@ -297,10 +297,30 @@ target_link_libraries(
   feedhub
   PUBLIC
     matchcore::matchcore
+    trading_common::trading_common
     Threads::Threads
   PRIVATE
     feedhub_build_options
 )
+
+option(
+  FEEDHUB_BUILD_BENCHMARKS
+  "Build FeedHub hot-path benchmarks"
+  OFF
+)
+
+if(FEEDHUB_BUILD_BENCHMARKS)
+  add_executable(
+    feedhub_phase2_bench
+    tests/bench/phase2_bench.cc
+  )
+  target_link_libraries(
+    feedhub_phase2_bench
+    PRIVATE
+      feedhub::feedhub
+      feedhub_build_options
+  )
+endif()
 
 if(FEEDHUB_WITH_KV_STORE)
   add_library(
