@@ -34,7 +34,7 @@
 
 ## Phase 1（批次 1）：全链路纳秒级尾延迟剖析与性能基线
 
-### \[ \] F1.1 低开销单调时钟与全链路分阶段打点器（`LatencyTracker`）
+### \[x\] F1.1 低开销单调时钟与全链路分阶段打点器（`LatencyTracker`）
 
 * **目标**：封装基于 vDSO `CLOCK_MONOTONIC_RAW`（及可选 x86 `RDTSC` 校准模式）的纳秒级时钟工具，在 `OmsLedger → RiskGate → MatchCore → Egress` 关键节点写入 `TraceAndOrderMeta` 时间戳。
 

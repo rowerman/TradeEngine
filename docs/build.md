@@ -21,11 +21,27 @@ ctest --preset asan
 
 ## 可选模块
 
-以下 CMake 开关默认关闭，对应模块未接入前开启会报告明确的配置错误：
+以下 CMake 开关默认关闭：
 
 - `BUILD_TELEMETRY`：启用 `telemetry`；
 - `BUILD_EVENT_BUS`：启用 `event_bus`；
 - `BUILD_GATEWAY`：启用 `gateway`。
+
+`telemetry` 已可通过顶层开关构建。其余模块未接入前开启会报告明确的配置错误。
+
+### Telemetry
+
+开启遥测模块：
+
+```bash
+cmake -S . -B build -G Ninja -DBUILD_TELEMETRY=ON
+cmake --build build --target telemetry_unit_tests telemetry_performance_tests
+ctest --test-dir build --output-on-failure \
+  -R '^(ClockTest|LatencyTrackerTest|LatencyTrackerPerformanceTest)'
+```
+
+默认使用 `CLOCK_MONOTONIC_RAW`。平台具备稳定、同步的 x86 TSC 时，可额外传入
+`-DTELEMETRY_ENABLE_RDTSC=ON`，把默认时间戳来源切换为校准后的 TSC。
 
 ## 修改注意
 
