@@ -5,6 +5,7 @@ add_executable(
   clock_test.cc
   hdr_histogram_test.cc
   latency_tracker_test.cc
+  thread_affinity_test.cc
 )
 
 target_link_libraries(

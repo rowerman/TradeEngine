@@ -35,13 +35,23 @@ ctest --preset asan
 
 ```bash
 cmake -S . -B build -G Ninja -DBUILD_TELEMETRY=ON
-cmake --build build --target telemetry_unit_tests telemetry_performance_tests
+cmake --build build --target \
+  telemetry_unit_tests telemetry_performance_tests telemetry_latency_baseline
 ctest --test-dir build --output-on-failure \
   -R '^(ClockTest|HdrHistogramTest|LatencyHistogramSetTest|LatencyTrackerTest|LatencyTrackerPerformanceTest)'
 ```
 
 默认使用 `CLOCK_MONOTONIC_RAW`。平台具备稳定、同步的 x86 TSC 时，可额外传入
 `-DTELEMETRY_ENABLE_RDTSC=ON`，把默认时间戳来源切换为校准后的 TSC。
+
+F1.3 性能基线：
+
+```bash
+./bridge/scripts/run_latency_baseline.sh
+```
+
+脚本自动完成 Release 构建并运行 50 万笔 MatchCore Default/Tuned 对比，报告
+写入 `bridge/results/phase1-latency-baseline.{md,csv}`。
 
 ## 修改注意
 

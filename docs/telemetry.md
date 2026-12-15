@@ -1,7 +1,7 @@
 # telemetry
 
-`telemetry` 提供订单全链路低开销时间戳采集、尾延迟直方图和报告导出，
-不负责 HTTP 指标服务或线程调优。
+`telemetry` 提供订单全链路低开销时间戳采集、尾延迟直方图、线程调度调优和
+基线报告导出，不负责 HTTP 指标服务。
 
 ## 职责
 
@@ -11,6 +11,8 @@
 - `LatencyTracker` 保存一份校准结果，供同一运行链路复用。
 - `HdrHistogram` 以固定对数桶统计延迟分位数、最大值并导出 Markdown/CSV。
 - `LatencyHistogramSet` 统一统计 `T_risk`、`T_match`、`T_e2e`。
+- `PinCurrentThread()`、`LockProcessMemory()` 和 `SetRealtimePriority()` 提供
+  Linux 线程绑核、进程锁页和实时调度设置。
 
 ## 接口
 
@@ -77,10 +79,44 @@ TSC 换算是无除法的 128 位定点乘法。该模式要求运行平台的 T
 同步，生产启用时应在启动阶段创建 `LatencyTracker` 完成校准，并结合绑核使用；
 否则保持默认系统单调时钟模式。
 
+## 线程调优
+
+```cpp
+telemetry::PinCurrentThread(core_id, &log);
+telemetry::LockProcessMemory(&log);
+if (!telemetry::SetRealtimePriority(20, &log)) {
+  // 日志已记录权限错误，继续使用默认调度。
+}
+```
+
+`PinCurrentThread()` 使用 `pthread_setaffinity_np`；`LockProcessMemory()` 使用
+`mlockall(MCL_CURRENT | MCL_FUTURE)`；`SetRealtimePriority()` 使用
+`SCHED_FIFO`。未传日志对象时写入 `stderr`。前两项失败应视为基线配置未生效，
+实时优先级权限不足则允许降级并继续运行。
+
+## 性能基线
+
+```bash
+./bridge/scripts/run_latency_baseline.sh
+```
+
+脚本以 Release 构建 `telemetry_latency_baseline`，运行默认调度和绑核锁页两组
+各 50 万笔 MatchCore 合成订单，输出：
+
+- `bridge/results/phase1-latency-baseline.md`；
+- `bridge/results/phase1-latency-baseline.csv`；
+- Default、Tuned 原始 CSV 和运行日志。
+
+可通过 `--orders`、`--core`、`--realtime-priority`、`--build-dir` 和
+`--output-dir` 覆盖默认参数。脚本测量的是 MatchCore 撮合段，不替代
+RiskGate、OMS、FeedHub 的跨模块联调基准。
+
 ## 依赖关系
 
 - 依赖 `trading_common::trading_common` 的 `TraceAndOrderMeta` 契约。
 - 不被其他业务模块反向依赖，业务模块按阶段调用其公开接口。
+- 线程调优接口依赖 pthread 与 Linux 调度、锁页系统调用。
+- `telemetry_latency_baseline` 仅在顶层工程已提供 `matchcore::matchcore` 时构建。
 - 单元测试使用 GTest；运行库不依赖第三方库，热路径不分配内存或加锁。
 
 ## 修改约束
@@ -92,3 +128,6 @@ TSC 换算是无除法的 128 位定点乘法。该模式要求运行平台的 T
 - 直方图桶布局变更必须同步更新误差分析、完整 `uint64_t` 边界和合并测试。
 - `HdrHistogram` 和 `LatencyHistogramSet` 不做跨线程写入同步，并发记录应分对象
   进行，结束后再调用 `Merge()`。
+- 调用 `LockProcessMemory()` 前应完成或触达需要常驻内存的分配，避免后续缺页
+  受锁页上限影响。
+- 基线报告必须保留真实的 CPU、锁页、实时调度降级状态及原始 CSV。

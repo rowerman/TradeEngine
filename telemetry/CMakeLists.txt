@@ -8,6 +8,7 @@ project(
 )
 
 include(CTest)
+find_package(Threads REQUIRED)
 
 option(
   TELEMETRY_ENABLE_RDTSC
@@ -31,6 +32,7 @@ add_library(
     src/clock.cc
     src/hdr_histogram.cc
     src/latency_tracker.cc
+    src/thread_affinity.cc
 )
 add_library(telemetry::telemetry ALIAS telemetry)
 
@@ -45,6 +47,8 @@ target_link_libraries(
   telemetry
   PUBLIC
     trading_common::trading_common
+  PRIVATE
+    Threads::Threads
 )
 target_compile_options(
   telemetry
@@ -65,4 +69,25 @@ endif()
 
 if(BUILD_TESTING)
   add_subdirectory(tests)
+endif()
+
+if(TARGET matchcore::matchcore)
+  add_executable(
+    telemetry_latency_baseline
+    tools/latency_baseline_benchmark.cc
+  )
+  target_link_libraries(
+    telemetry_latency_baseline
+    PRIVATE
+      telemetry::telemetry
+      matchcore::matchcore
+  )
+  target_compile_options(
+    telemetry_latency_baseline
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
 endif()
