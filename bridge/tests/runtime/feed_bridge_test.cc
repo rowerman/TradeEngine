@@ -277,8 +277,8 @@ class FeedBridgeIntegrationTest
 TEST_P(FeedBridgeIntegrationTest,
        ReplaysFiftyThousandEgressFramesAndMatchesOrderBook) {
   const tradebridge::FeedBridgeMode mode = GetParam();
-  tradebridge::FeedBus bus;
-  tradebridge::FeedBridge bridge(bus, {.mode = mode});
+  const auto bus = std::make_unique<tradebridge::FeedBus>();
+  tradebridge::FeedBridge bridge(*bus, {.mode = mode});
   ASSERT_TRUE(bridge.Start());
 
   feedhub::L2OrderBook feed_book{kSymbolId};
@@ -290,7 +290,8 @@ TEST_P(FeedBridgeIntegrationTest,
   std::atomic<bool> apply_failed{false};
   std::atomic<trading::SeqNum> last_feed_seq_num{0};
 
-  auto cursor = std::make_unique<tradebridge::FeedBus::ConsumerCursor>(bus);
+  auto cursor =
+      std::make_unique<tradebridge::FeedBus::ConsumerCursor>(*bus);
   std::jthread consumer([&](std::stop_token stop_token) {
     while (true) {
       if (stop_token.stop_requested()) {
@@ -468,9 +469,9 @@ INSTANTIATE_TEST_SUITE_P(
     });
 
 TEST(FeedBridgeTest, ReplaysUdpFramesWithoutSequenceLoss) {
-  tradebridge::FeedBus bus;
+  const auto bus = std::make_unique<tradebridge::FeedBus>();
   tradebridge::FeedBridge bridge(
-      bus, {.mode = tradebridge::FeedBridgeMode::kLoopbackUdp});
+      *bus, {.mode = tradebridge::FeedBridgeMode::kLoopbackUdp});
   ASSERT_TRUE(bridge.Start());
 
   const std::array<trading::MarketFeedFrame, 4> expected{
@@ -520,7 +521,7 @@ TEST(FeedBridgeTest, ReplaysUdpFramesWithoutSequenceLoss) {
   }
   bridge.Close();
 
-  tradebridge::FeedBus::ConsumerCursor cursor{bus};
+  tradebridge::FeedBus::ConsumerCursor cursor{*bus};
   std::vector<trading::MarketFeedFrame> actual;
   while (true) {
     trading::MarketFeedFrame frame;

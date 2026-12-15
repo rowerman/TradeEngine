@@ -9,7 +9,8 @@
 namespace {
 
 static_assert(std::is_trivially_copyable_v<trading::MarketFeedFrame>);
-static_assert(sizeof(trading::MarketFeedFrame) == 48);
+static_assert(sizeof(trading::MarketFeedFrame) == 128);
+static_assert(alignof(trading::MarketFeedFrame) == 64);
 
 TEST(TradingCommonContractTest, EventsHeaderIsUsable) {
   trading::TradeEvent trade{};

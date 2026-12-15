@@ -77,7 +77,7 @@ TEST(EventsTest, ResolvesBuyerAndSellerForSellAggressor) {
   EXPECT_EQ(trade.SellerOrderId(), 202U);
 }
 
-TEST(EventsTest, EncodesMarketFeedFrameWithin48Bytes) {
+TEST(EventsTest, EncodesMarketFeedFrameWithMeta) {
   trading::MarketFeedFrame frame{};
   frame.feed_seq_num = 42;
   frame.symbol_id = 7;
@@ -87,7 +87,7 @@ TEST(EventsTest, EncodesMarketFeedFrameWithin48Bytes) {
   frame.qty = 300;
   frame.flags = trading::kMarketFeedFlagDelete;
 
-  EXPECT_EQ(sizeof(frame), 48U);
+  EXPECT_EQ(sizeof(frame), 128U);
   EXPECT_EQ(frame.feed_seq_num, 42U);
   EXPECT_EQ(frame.symbol_id, 7U);
   EXPECT_EQ(frame.frame_type, trading::MarketFeedFrameType::kL2LevelUpdate);

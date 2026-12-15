@@ -3,6 +3,7 @@ add_executable(
   daily_bar_source_test.cc
   events_test.cc
   fixed_point_test.cc
+  layout_test.cc
   types_test.cc
 )
 

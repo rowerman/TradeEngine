@@ -36,7 +36,7 @@ inline constexpr std::uint8_t kMarketFeedFlagDelete = 0x01;
 inline constexpr std::uint8_t kMarketFeedFlagSnapshot = 0x02;
 
 // 从外部入口进入 OMS 的新单或撤单请求。
-struct alignas(8) OrderCommand {
+struct alignas(64) OrderCommand {
   std::uint64_t req_id{0};  // 请求唯一标识，用于异步风控结果关联
   CmdType cmd_type{CmdType::kNewOrder};        // 新单或撤单命令
   Side side{Side::kBuy};                      // 买卖方向
@@ -47,6 +47,7 @@ struct alignas(8) OrderCommand {
   Price price{0};           // 限价委托价；市价单固定为 0
   Qty qty{0};               // 委托数量，必须为正数
   std::uint64_t timestamp_ns{0};  // 请求创建时间，单位纳秒
+  TraceAndOrderMeta meta{};        // 全链路定序和阶段时间戳
 };
 
 // OmsLedger 在接单时固化的 maker/taker 手续费率。
@@ -90,7 +91,7 @@ struct alignas(8) RiskDecision {
 };
 
 // 一笔双边成交；maker/taker 身份及买卖双方由 aggressor_side 唯一确定。
-struct alignas(8) TradeEvent {
+struct alignas(64) TradeEvent {
   TradeId trade_id{0};  // 全局唯一成交编号
   SymbolId symbol_id{0};  // 成交标的
   Side aggressor_side{Side::kBuy};  // 主动方方向
@@ -103,6 +104,7 @@ struct alignas(8) TradeEvent {
   AccountId taker_account_id{0};    // 主动方账户
   Qty taker_leaves_qty{0};          // 主动方成交后的剩余未成交量
   std::uint64_t timestamp_ns{0};    // 撮合时间，单位纳秒
+  TraceAndOrderMeta meta{};         // 全链路定序和阶段时间戳
 
   // 主动买时 taker 为买方，否则 maker 为买方。
   constexpr AccountId BuyerAccountId() const {
@@ -123,7 +125,7 @@ struct alignas(8) TradeEvent {
 };
 
 // 新单已被 OMS 接收并分配订单号后的确认事件。
-struct alignas(8) OrderAckEvent {
+struct alignas(64) OrderAckEvent {
   std::uint64_t req_id{0};  // 原始请求标识
   OrderId order_id{0};      // OMS 分配的订单号
   AccountId account_id{0};  // 下单账户
@@ -134,10 +136,11 @@ struct alignas(8) OrderAckEvent {
   Price price{0};              // 委托价格
   Qty qty{0};                  // 委托数量
   std::uint64_t timestamp_ns{0};  // 确认时间，单位纳秒
+  TraceAndOrderMeta meta{};       // 全链路定序和阶段时间戳
 };
 
 // 撤单完成事件，表示指定订单的剩余数量已不再参与撮合。
-struct alignas(8) OrderCanceledEvent {
+struct alignas(64) OrderCanceledEvent {
   std::uint64_t req_id{0};  // 撤单请求标识
   OrderId order_id{0};      // 被撤销的订单号
   AccountId account_id{0};  // 订单所属账户
@@ -146,10 +149,11 @@ struct alignas(8) OrderCanceledEvent {
   std::array<std::uint8_t, 3> reserved{};  // 对齐保留，必须置零
   Qty canceled_qty{0};  // 撤销时的剩余未成交数量
   std::uint64_t timestamp_ns{0};  // 撤单完成时间，单位纳秒
+  TraceAndOrderMeta meta{};       // 全链路定序和阶段时间戳
 };
 
 // 订单被拒绝事件，携带原请求标识和可对外解释的拒绝原因。
-struct alignas(8) OrderRejectedEvent {
+struct alignas(64) OrderRejectedEvent {
   std::uint64_t req_id{0};  // 被拒请求标识
   OrderId order_id{0};      // 关联订单号；尚未分配时为 0
   AccountId account_id{0};  // 请求账户
@@ -161,6 +165,7 @@ struct alignas(8) OrderRejectedEvent {
   Price price{0};              // 原委托价格
   Qty qty{0};                  // 原委托数量
   std::uint64_t timestamp_ns{0};  // 拒绝时间，单位纳秒
+  TraceAndOrderMeta meta{};       // 全链路定序和阶段时间戳
 };
 
 // L2 单档聚合变化；数量归零表示删除该价位。
@@ -179,8 +184,8 @@ using MatchEvent =
     std::variant<OrderAckEvent, TradeEvent, OrderCanceledEvent,
                  OrderRejectedEvent>;
 
-// 48 字节行情帧，用于快照同步、L2 逐档更新和成交广播。
-struct alignas(8) MarketFeedFrame {
+// 行情帧用于快照同步、L2 逐档更新和成交广播。
+struct alignas(64) MarketFeedFrame {
   SeqNum feed_seq_num{0};  // 连续行情序号，用于检测丢帧
   std::uint64_t timestamp_ns{0};  // 行情生成时间，单位纳秒
   Price price{0};  // L2 档位价格或成交价格
@@ -192,22 +197,25 @@ struct alignas(8) MarketFeedFrame {
   Side side{Side::kBuy};  // 档位方向；成交帧表示主动方方向
   std::uint8_t flags{0};  // kMarketFeedFlagDelete 等标志位
   std::uint8_t reserved{0};  // 对齐及后续扩展保留，必须置零
+  TraceAndOrderMeta meta{};  // 全链路定序和阶段时间戳
 };
 
 static_assert(std::is_standard_layout_v<OrderCommand>);
 static_assert(std::is_trivially_copyable_v<OrderCommand>);
-static_assert(sizeof(OrderCommand) == 56);
-static_assert(alignof(OrderCommand) == 8);
+static_assert(sizeof(OrderCommand) == 128);
+static_assert(alignof(OrderCommand) == 64);
 static_assert(offsetof(OrderCommand, symbol_id) == 12);
 static_assert(offsetof(OrderCommand, order_id) == 16);
 static_assert(offsetof(OrderCommand, timestamp_ns) == 48);
+static_assert(offsetof(OrderCommand, meta) == 64);
 
 static_assert(std::is_standard_layout_v<OrderFeeTerms>);
 static_assert(std::is_trivially_copyable_v<OrderFeeTerms>);
 static_assert(sizeof(OrderFeeTerms) == 8);
 static_assert(std::is_standard_layout_v<RiskOrderRequest>);
 static_assert(std::is_trivially_copyable_v<RiskOrderRequest>);
-static_assert(sizeof(RiskOrderRequest) == 64);
+static_assert(sizeof(RiskOrderRequest) == 192);
+static_assert(alignof(RiskOrderRequest) == 64);
 
 static_assert(std::is_standard_layout_v<RiskDecision>);
 static_assert(std::is_trivially_copyable_v<RiskDecision>);
@@ -216,20 +224,24 @@ static_assert(alignof(RiskDecision) == 8);
 
 static_assert(std::is_standard_layout_v<TradeEvent>);
 static_assert(std::is_trivially_copyable_v<TradeEvent>);
-static_assert(sizeof(TradeEvent) == 88);
-static_assert(alignof(TradeEvent) == 8);
+static_assert(sizeof(TradeEvent) == 192);
+static_assert(alignof(TradeEvent) == 64);
 static_assert(offsetof(TradeEvent, exec_price) == 16);
 static_assert(offsetof(TradeEvent, timestamp_ns) == 80);
+static_assert(offsetof(TradeEvent, meta) == 128);
 
 static_assert(std::is_trivially_copyable_v<OrderAckEvent>);
-static_assert(sizeof(OrderAckEvent) == 56);
-static_assert(alignof(OrderAckEvent) == 8);
+static_assert(sizeof(OrderAckEvent) == 128);
+static_assert(alignof(OrderAckEvent) == 64);
+static_assert(offsetof(OrderAckEvent, meta) == 64);
 static_assert(std::is_trivially_copyable_v<OrderCanceledEvent>);
-static_assert(sizeof(OrderCanceledEvent) == 48);
-static_assert(alignof(OrderCanceledEvent) == 8);
+static_assert(sizeof(OrderCanceledEvent) == 128);
+static_assert(alignof(OrderCanceledEvent) == 64);
+static_assert(offsetof(OrderCanceledEvent, meta) == 64);
 static_assert(std::is_trivially_copyable_v<OrderRejectedEvent>);
-static_assert(sizeof(OrderRejectedEvent) == 56);
-static_assert(alignof(OrderRejectedEvent) == 8);
+static_assert(sizeof(OrderRejectedEvent) == 128);
+static_assert(alignof(OrderRejectedEvent) == 64);
+static_assert(offsetof(OrderRejectedEvent, meta) == 64);
 
 static_assert(std::is_standard_layout_v<L2LevelDelta>);
 static_assert(std::is_trivially_copyable_v<L2LevelDelta>);
@@ -241,14 +253,17 @@ static_assert(offsetof(L2LevelDelta, new_order_count) == 24);
 
 static_assert(std::is_standard_layout_v<MarketFeedFrame>);
 static_assert(std::is_trivially_copyable_v<MarketFeedFrame>);
-static_assert(sizeof(MarketFeedFrame) == 48);
-static_assert(alignof(MarketFeedFrame) == 8);
+static_assert(sizeof(MarketFeedFrame) == 128);
+static_assert(alignof(MarketFeedFrame) == 64);
 static_assert(offsetof(MarketFeedFrame, price) == 16);
 static_assert(offsetof(MarketFeedFrame, symbol_id) == 40);
 static_assert(offsetof(MarketFeedFrame, frame_type) == 44);
 static_assert(offsetof(MarketFeedFrame, reserved) == 47);
+static_assert(offsetof(MarketFeedFrame, meta) == 64);
 
 static_assert(std::variant_size_v<MatchEvent> == 4);
 static_assert(std::is_trivially_copyable_v<MatchEvent>);
+static_assert(sizeof(MatchEvent) == 256);
+static_assert(alignof(MatchEvent) == 64);
 
 }  // namespace trading

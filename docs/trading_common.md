@@ -8,7 +8,8 @@
 - 统一买卖方向、订单类型、命令类型和拒单原因编码。
 - 提供无浮点误差的定点价格换算和按最小价位舍入。
 - 提供 A 股 10% 和 20% 涨跌停价格计算。
-- 提供订单、风控、成交、回执、L2 档位增量和 48 字节行情帧的公共事件契约。
+- 提供订单、风控、成交、回执、L2 档位增量和 64 字节对齐行情帧的公共事件契约。
+- 提供固定的 64 字节 `TraceAndOrderMeta`，统一承载定序、任期、全链路时间戳和交易时段字段。
 - 提供 A 股日线数据源端口和四位定点日线记录契约。
 
 ## 依赖关系
@@ -41,3 +42,5 @@ target_link_libraries(your_target PRIVATE trading_common::trading_common)
 - 日线查询日期为闭区间，数据源成功时必须返回按交易日升序的记录。
 - 事件结构统一由 `events.h` 定义，业务子模块不得重复定义。
 - 事件结构的大小、对齐和平凡可拷贝性质由 `static_assert` 锁定，字段布局变更必须同步全部子模块。
+- `OrderCommand`、`MarketFeedFrame` 和 `MatchEvent` 的四个具体替代类型均携带 `meta`，核心契约按 64 字节对齐；`MatchEvent` 仍保持 `std::variant` 接口。
+- 当前锁定布局：`TraceAndOrderMeta` 为 64 字节，`OrderCommand` 与 `MarketFeedFrame` 为 128 字节，`MatchEvent` 为 256 字节。

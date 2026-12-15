@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -12,6 +13,20 @@ using TradeId = std::uint64_t;
 using AccountId = std::uint64_t;
 using SymbolId = std::uint32_t;
 using SeqNum = std::uint64_t;
+
+// 订单在入口、风控、撮合和回报阶段共享的定序与打点元数据。
+struct alignas(64) TraceAndOrderMeta {
+  SeqNum seq_no{0};
+  std::uint64_t term_epoch{0};
+  std::uint64_t ts_ingress_ns{0};
+  std::uint64_t ts_risk_ns{0};
+  std::uint64_t ts_match_ns{0};
+  std::uint64_t ts_egress_ns{0};
+  std::uint16_t event_type{0};
+  std::uint8_t session_phase{0};
+  std::uint8_t flags{0};
+  std::uint8_t reserved[12]{};
+};
 
 enum class Side : std::uint8_t {
   kBuy = 0,
@@ -37,6 +52,12 @@ static_assert(sizeof(TradeId) == 8);
 static_assert(sizeof(AccountId) == 8);
 static_assert(sizeof(SymbolId) == 4);
 static_assert(sizeof(SeqNum) == 8);
+static_assert(std::is_standard_layout_v<TraceAndOrderMeta>);
+static_assert(std::is_trivially_copyable_v<TraceAndOrderMeta>);
+static_assert(sizeof(TraceAndOrderMeta) == 64);
+static_assert(alignof(TraceAndOrderMeta) == 64);
+static_assert(offsetof(TraceAndOrderMeta, event_type) == 48);
+static_assert(offsetof(TraceAndOrderMeta, reserved) == 52);
 static_assert(std::is_enum_v<Side>);
 static_assert(std::is_enum_v<OrderType>);
 static_assert(std::is_enum_v<CmdType>);

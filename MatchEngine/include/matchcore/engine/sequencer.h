@@ -24,8 +24,8 @@ struct alignas(8) SequencedCommand {
 };
 
 static_assert(std::is_trivially_copyable_v<SequencedCommand>);
-static_assert(sizeof(SequencedCommand) == 64);
-static_assert(alignof(SequencedCommand) == 8);
+static_assert(sizeof(SequencedCommand) == 192);
+static_assert(alignof(SequencedCommand) == 64);
 
 // N 个 shard 共用的单生产者单消费者命令通道。
 template <std::size_t Capacity>
