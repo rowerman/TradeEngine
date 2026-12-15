@@ -82,7 +82,7 @@
       "cacheVariables": {
         "BUILD_TESTING": "ON",
         "MATCHCORE_BUILD_RAFTPD_ADAPTER": "ON",
-        "RAFTPD_SOURCE_DIR": "${sourceDir}/../../Raft/RaftPD",
+        "RAFTPD_SOURCE_DIR": "${sourceDir}/../RaftPD",
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
@@ -96,7 +96,7 @@
       "cacheVariables": {
         "BUILD_TESTING": "ON",
         "MATCHCORE_BUILD_RAFTKV_SNAPSHOT": "ON",
-        "RAFTKV_SOURCE_DIR": "${sourceDir}/../../Raft/RaftKV",
+        "RAFTKV_SOURCE_DIR": "${sourceDir}/../RaftKV",
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"

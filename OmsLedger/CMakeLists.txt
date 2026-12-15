@@ -112,7 +112,7 @@ endif()
 
 set(
   OMSLEDGER_RAFTPROXY_SOURCE_DIR
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../Raft/RaftProxy"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../RaftProxy"
   CACHE PATH
   "RaftProxy source directory"
 )
@@ -170,13 +170,13 @@ endif()
 
 set(
   OMSLEDGER_RAFTPD_SOURCE_DIR
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../Raft/RaftPD"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../RaftPD"
   CACHE PATH
   "RaftPD source directory"
 )
 set(
   OMSLEDGER_RAFTKV_SOURCE_DIR
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../Raft/RaftKV"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV"
   CACHE PATH
   "RaftKV source directory"
 )

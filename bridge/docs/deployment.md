@@ -4,7 +4,7 @@ Raft 存储侧和交易核心使用两个独立管理入口，启动顺序不由
 
 ```bash
 # 终端或服务管理器一：启动存储侧
-Raft/RaftProxy/scripts/storage_service.sh start
+TradeEngine/RaftProxy/scripts/storage_service.sh start
 
 # 终端或服务管理器二：连接存储侧并启动交易核心
 TradeEngine/bridge/scripts/trading_service.sh start

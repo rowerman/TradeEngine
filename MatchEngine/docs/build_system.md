@@ -57,7 +57,7 @@ cmake --build --preset raftpd
 ctest --preset raftpd
 ```
 
-RaftPD 默认从 `../../Raft/RaftPD` 读取，可通过 `RAFTPD_SOURCE_DIR` 覆盖。
+RaftPD 默认从 `../RaftPD` 读取，可通过 `RAFTPD_SOURCE_DIR` 覆盖。
 适配器构建使用独立的外部构建目录，不把 RaftPD 类型加入核心 `matchcore`
 目标。
 
@@ -69,7 +69,7 @@ cmake --build --preset raftkv
 ctest --preset raftkv
 ```
 
-RaftKV 默认从 `../../Raft/RaftKV` 读取，可通过 `RAFTKV_SOURCE_DIR` 覆盖。
+RaftKV 默认从 `../RaftKV` 读取，可通过 `RAFTKV_SOURCE_DIR` 覆盖。
 
 ## 修改注意事项
 

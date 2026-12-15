@@ -5,8 +5,8 @@
 根 `CMakeLists.txt` 创建 `omsledger::omsledger` 目标，并接入：
 
 - 同级 `trading_common` 的公共交易契约；
-- 同级 `Raft/RaftProxy` 的 `raftproxy_txn` MVCC 客户端目标；
-- 同级 `Raft/RaftPD` 的 `raftpd_metadata` 全局号段分配实现；
+- 同级 `RaftProxy` 的 `raftproxy_txn` MVCC 客户端目标；
+- 同级 `RaftPD` 的 `raftpd_metadata` 全局号段分配实现；
 - 同级 `PretradeRisk` 的账户初始状态契约与测试用 `riskgate` 目标；
 - GoogleTest 单元测试；
 - 互斥的 ASan/TSan 构建选项。
@@ -14,9 +14,9 @@
 ## 依赖关系
 
 - `TRADING_COMMON_SOURCE_DIR`：默认指向 `../trading_common`。
-- `OMSLEDGER_RAFTPROXY_SOURCE_DIR`：默认指向 `../../Raft/RaftProxy`。
-- `OMSLEDGER_RAFTPD_SOURCE_DIR`：默认指向 `../../Raft/RaftPD`。
-- `OMSLEDGER_RAFTKV_SOURCE_DIR`：默认指向 `../../Raft/RaftKV`。
+- `OMSLEDGER_RAFTPROXY_SOURCE_DIR`：默认指向 `../RaftProxy`。
+- `OMSLEDGER_RAFTPD_SOURCE_DIR`：默认指向 `../RaftPD`。
+- `OMSLEDGER_RAFTKV_SOURCE_DIR`：默认指向 `../RaftKV`。
 - `OMSLEDGER_RISKGATE_SOURCE_DIR`：默认指向 `../PretradeRisk`。
 - RaftProxy 使用其同级的 `RaftKV` 和 `RaftPD`，首次链接时通过
   ExternalProject 按需构建 RaftKV 静态库。

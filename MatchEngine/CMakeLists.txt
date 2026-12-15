@@ -80,7 +80,7 @@ option(
 )
 set(
   RAFTPD_SOURCE_DIR
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../Raft/RaftPD"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../RaftPD"
   CACHE PATH
   "RaftPD source directory for the trade ID range adapter"
 )
@@ -204,7 +204,7 @@ if(MATCHCORE_BUILD_RAFTKV_SNAPSHOT)
   if(NOT RAFTKV_SOURCE_DIR)
     set(
       RAFTKV_SOURCE_DIR
-      "${CMAKE_CURRENT_SOURCE_DIR}/../../Raft/RaftKV"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV"
       CACHE PATH
       "RaftKV source directory used by the snapshot adapter"
     )

@@ -84,7 +84,7 @@ set(
 option(FEEDHUB_WITH_KV_STORE "Enable the local KV-store client" OFF)
 set(
   FEEDHUB_KV_STORE_SOURCE_DIR
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../Raft/RaftKV"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV"
   CACHE PATH
   "KV-store client source directory"
 )
@@ -92,7 +92,7 @@ set(
 option(FEEDHUB_WITH_RAFT_PROXY "Enable the local RaftProxy client" OFF)
 set(
   FEEDHUB_RAFT_PROXY_SOURCE_DIR
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../Raft/RaftProxy"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../RaftProxy"
   CACHE PATH
   "RaftProxy source directory"
 )

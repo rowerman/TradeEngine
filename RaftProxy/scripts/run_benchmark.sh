@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
-RAFTKV_ROOT=${RAFTKV_ROOT:-"$ROOT_DIR/../KV-store"}
+RAFTKV_ROOT=${RAFTKV_ROOT:-"$ROOT_DIR/../RaftKV"}
 RAFTPD_ROOT=${RAFTPD_ROOT:-"$ROOT_DIR/../RaftPD"}
 PROXY_BUILD_DIR=${PROXY_BUILD_DIR:-"$ROOT_DIR/build"}
 KV_BUILD_DIR=${KV_BUILD_DIR:-"$RAFTKV_ROOT/build"}

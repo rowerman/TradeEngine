@@ -26,7 +26,7 @@ ctest --preset raftkv
 ```
 
 可通过 `-DRAFTKV_SOURCE_DIR=<path>` 指定 RaftKV 源码目录。默认读取
-`../../Raft/RaftKV`。
+`../RaftKV`。
 
 ## 使用约束
 

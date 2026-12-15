@@ -4,7 +4,6 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
-WORKSPACE_DIR=$(cd -- "$ROOT_DIR/../.." && pwd)
 CONFIG_FILE=$ROOT_DIR/config/trading_service.conf
 BUILD_DIR=${BUILD_DIR:-"$ROOT_DIR/build-integrated"}
 STATE_DIR=${STATE_DIR:-"$ROOT_DIR/var/tradecore"}
@@ -145,8 +144,8 @@ owned_pid() {
 build_service() {
   source /home/devtools/env.sh
   cmake -S "$ROOT_DIR" -B "$BUILD_DIR" -G Ninja \
-    -DRAFTKV_SOURCE_DIR="$WORKSPACE_DIR/Raft/RaftKV" \
-    -DRAFTPD_SOURCE_DIR="$WORKSPACE_DIR/Raft/RaftPD"
+    -DRAFTKV_SOURCE_DIR="$ROOT_DIR/../RaftKV" \
+    -DRAFTPD_SOURCE_DIR="$ROOT_DIR/../RaftPD"
   cmake --build "$BUILD_DIR" \
     --target tradecore_server trade_core_cli -j 4
 }

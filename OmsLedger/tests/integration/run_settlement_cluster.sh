@@ -4,11 +4,10 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT_DIR=$(cd -- "$SCRIPT_DIR/../.." && pwd)
-TREE_ROOT=$(cd -- "$ROOT_DIR/../.." && pwd)
 
 OMSLEDGER_BUILD_DIR=${OMSLEDGER_BUILD_DIR:-"$ROOT_DIR/build"}
-RAFTKV_ROOT=${RAFTKV_ROOT:-"$TREE_ROOT/Raft/RaftKV"}
-RAFTPD_ROOT=${RAFTPD_ROOT:-"$TREE_ROOT/Raft/RaftPD"}
+RAFTKV_ROOT=${RAFTKV_ROOT:-"$ROOT_DIR/../RaftKV"}
+RAFTPD_ROOT=${RAFTPD_ROOT:-"$ROOT_DIR/../RaftPD"}
 KV_BUILD_DIR=${KV_BUILD_DIR:-"$RAFTKV_ROOT/build"}
 PD_BUILD_DIR=${PD_BUILD_DIR:-"$RAFTPD_ROOT/build"}
 TEST_BIN=${TEST_BIN:-"$OMSLEDGER_BUILD_DIR/tests/settlement_engine_integration_test"}
