@@ -10,6 +10,7 @@
 - 提供 A 股 10% 和 20% 涨跌停价格计算。
 - 提供订单、风控、成交、回执、L2 档位增量和 64 字节对齐行情帧的公共事件契约。
 - 提供固定的 64 字节 `TraceAndOrderMeta`，统一承载定序、任期、全链路时间戳和交易时段字段。
+- 提供 `OrderInputChannel`、`EventOutputChannel` 传输 Concept 和非拥有型进程内队列适配器。
 - 提供 A 股日线数据源端口和四位定点日线记录契约。
 
 ## 依赖关系
@@ -30,8 +31,10 @@ target_link_libraries(your_target PRIVATE trading_common::trading_common)
 
 ```cpp
 #include <trading_common/events.h>
+#include <trading_common/channel_concepts.h>
 #include <trading_common/fixed_point.h>
 #include <trading_common/daily_bar_source.h>
+#include <trading_common/inproc_channel_adapter.h>
 #include <trading_common/types.h>
 ```
 
@@ -44,3 +47,4 @@ target_link_libraries(your_target PRIVATE trading_common::trading_common)
 - 事件结构的大小、对齐和平凡可拷贝性质由 `static_assert` 锁定，字段布局变更必须同步全部子模块。
 - `OrderCommand`、`MarketFeedFrame` 和 `MatchEvent` 的四个具体替代类型均携带 `meta`，核心契约按 64 字节对齐；`MatchEvent` 仍保持 `std::variant` 接口。
 - 当前锁定布局：`TraceAndOrderMeta` 为 64 字节，`OrderCommand` 与 `MarketFeedFrame` 为 128 字节，`MatchEvent` 为 256 字节。
+- 业务代码只依赖 `TryPop` / `TryPush` 通道语义；`InProcQueueAdapter` 按 `TryPush`、`Push`、`Publish` 的顺序适配底层队列，且不复制或不拥有队列。

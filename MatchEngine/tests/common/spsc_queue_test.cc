@@ -6,8 +6,16 @@
 #include <gtest/gtest.h>
 
 #include "matchcore/common/spsc_queue.h"
+#include "trading_common/channel_concepts.h"
+#include "trading_common/inproc_channel_adapter.h"
 
 namespace {
+
+using Queue = matchcore::SpscRingBuffer<int, 4>;
+using QueueAdapter = trading::InProcQueueAdapter<Queue>;
+
+static_assert(trading::OrderInputChannel<QueueAdapter, int>);
+static_assert(trading::EventOutputChannel<QueueAdapter, int>);
 
 TEST(SpscRingBufferTest, RejectsWhenFullAndPreservesFifo) {
   matchcore::SpscRingBuffer<int, 4> queue;

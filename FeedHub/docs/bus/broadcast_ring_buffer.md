@@ -14,6 +14,10 @@
 | `kEmpty` | 当前游标已追平生产者 |
 | `kOverrun` | 目标消息已被覆盖，游标跳到当前最旧保留消息 |
 
+`ConsumerCursor::TryPop` 提供统一的单条输入通道语义，仅 `kRead` 返回
+`true`。发生覆盖或落后时返回 `false`，游标按 `TryRead` 的 `kOverrun`
+规则推进，下一次调用继续读取当前最旧保留消息。
+
 ## 并发设计
 
 - `write_seq_` 使用 release/acquire 发布写入进度；
@@ -22,6 +26,8 @@
 - 负载按 8 字节原子字存储，避免慢消费者读取与生产者覆盖并发时出现 C++
   数据竞争；
 - 发布路径不加互斥量、不阻塞、不分配动态内存。
+- 发布端可通过 `InProcQueueAdapter` 将 `TryPush` 转发到 `Publish`；消费端可通过
+  同一适配器调用 `ConsumerCursor::TryPop`。
 
 ## 调用关系
 

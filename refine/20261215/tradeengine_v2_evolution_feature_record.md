@@ -4,7 +4,7 @@
 
 ## Phase 0：公共契约冻结与零开销传输抽象（防返工地基）
 
-### \[ \] F0.1 `trading_common` 核心结构体扩展字段预留与二进制布局锁死
+### \[x\] F0.1 `trading_common` 核心结构体扩展字段预留与二进制布局锁死
 
 * **目标**：在 `OrderCommand`、`MatchEvent`、`MarketFeedFrame` 中一次性嵌入 `TraceAndOrderMeta`（含 `seq_no`、`term_epoch`、四阶段时间戳、`event_type`、`session_phase`、`flags`），保证缓存行对齐且满足 `std::is_trivially_copyable_v`。
 
@@ -14,7 +14,7 @@
 
 * **测试验收**：编译期 `static_assert` 全部通过，现有 `MatchCore`、`RiskGate`、`OmsLedger`、`FeedHub`、`TradeBridge` 全部旧单测 100% 回归通过。
 
-### \[ \] F0.2 零开销传输边界 C++20 Concept 与现有无锁队列适配
+### \[x\] F0.2 零开销传输边界 C++20 Concept 与现有无锁队列适配
 
 * **目标**：抽象出 `OrderInputChannel` 与 `EventOutputChannel` 两个 C++20 Concept，为现有进程内 SPSC/MPSC/SPMC 无锁队列提供零开销适配器，彻底解除核心业务逻辑与底层传输队列的硬耦合。
 

@@ -56,6 +56,8 @@ class BroadcastRingBuffer {
   };
 
  public:
+  using value_type = T;
+
   BroadcastRingBuffer() = default;
   BroadcastRingBuffer(const BroadcastRingBuffer&) = delete;
   BroadcastRingBuffer& operator=(const BroadcastRingBuffer&) = delete;
@@ -64,6 +66,8 @@ class BroadcastRingBuffer {
 
   class ConsumerCursor {
    public:
+    using value_type = T;
+
     explicit ConsumerCursor(BroadcastRingBuffer& ring) : ring_(&ring) {}
 
     ConsumerCursor(const ConsumerCursor&) = delete;
@@ -114,6 +118,11 @@ class BroadcastRingBuffer {
       }
       ++read_seq_;
       return BroadcastReadStatus::kRead;
+    }
+
+    // 面向统一输入通道的单条读取入口；仅成功读取时返回 true。
+    [[nodiscard]] bool TryPop(T& value) noexcept {
+      return TryRead(value) == BroadcastReadStatus::kRead;
     }
 
     [[nodiscard]] std::uint64_t read_seq() const noexcept {

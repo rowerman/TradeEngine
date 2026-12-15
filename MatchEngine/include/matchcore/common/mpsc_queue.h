@@ -84,6 +84,25 @@ class alignas(64) MpscQueue {
     }
   }
 
+  // 单消费者从队首读取一条消息；空队列返回 false。
+  [[nodiscard]] bool TryPop(T& value) noexcept
+    requires std::assignable_from<T&, T&&> &&
+             std::is_nothrow_assignable_v<T&, T&&>
+  {
+    const auto position = dequeue_position_;
+    Cell& cell = CellAt(position);
+    if (cell.sequence.load(std::memory_order_acquire) != position + 1) {
+      return false;
+    }
+
+    T* data = DataAt(cell);
+    value = std::move(*data);
+    std::destroy_at(data);
+    cell.sequence.store(position + Capacity, std::memory_order_release);
+    dequeue_position_ = position + 1;
+    return true;
+  }
+
   // 按 FIFO 取出至多 max_batch 条消息；输出容器会先被清空。
   [[nodiscard]] size_type PopBatch(std::vector<T>& output,
                                    size_type max_batch) {

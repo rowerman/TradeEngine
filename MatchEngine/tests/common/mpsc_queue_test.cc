@@ -6,8 +6,36 @@
 #include <gtest/gtest.h>
 
 #include "matchcore/common/mpsc_queue.h"
+#include "trading_common/channel_concepts.h"
+#include "trading_common/inproc_channel_adapter.h"
 
 namespace {
+
+using Queue = matchcore::MpscQueue<int, 4>;
+using QueueAdapter = trading::InProcQueueAdapter<Queue>;
+
+static_assert(trading::OrderInputChannel<QueueAdapter, int>);
+static_assert(trading::EventOutputChannel<QueueAdapter, int>);
+
+TEST(MpscQueueTest, PopsSingleMessagesThroughChannelAdapter) {
+  Queue queue;
+  QueueAdapter adapter{queue};
+  std::vector<int> output;
+  int value = 0;
+
+  EXPECT_FALSE(adapter.TryPop(value));
+  EXPECT_TRUE(adapter.TryPush(1));
+  EXPECT_TRUE(adapter.TryPush(2));
+  EXPECT_TRUE(adapter.TryPop(value));
+  EXPECT_EQ(value, 1);
+  EXPECT_EQ(queue.PopBatch(output, 4), 1U);
+  EXPECT_EQ(output, (std::vector<int>{2}));
+
+  EXPECT_TRUE(queue.Push(3));
+  EXPECT_TRUE(adapter.TryPop(value));
+  EXPECT_EQ(value, 3);
+  EXPECT_FALSE(adapter.TryPop(value));
+}
 
 TEST(MpscQueueTest, RejectsWhenFullAndPopsBatchesInFifoOrder) {
   matchcore::MpscQueue<int, 4> queue;

@@ -8,10 +8,19 @@
 #include <gtest/gtest.h>
 
 #include "feedhub/bus/broadcast_ring_buffer.h"
+#include "trading_common/channel_concepts.h"
+#include "trading_common/inproc_channel_adapter.h"
 
 namespace {
 
 using Payload = std::array<std::byte, 13>;
+using Uint64Ring = feedhub::BroadcastRingBuffer<std::uint64_t, 8>;
+using Uint64Cursor = Uint64Ring::ConsumerCursor;
+using RingAdapter = trading::InProcQueueAdapter<Uint64Ring>;
+using CursorAdapter = trading::InProcQueueAdapter<Uint64Cursor>;
+
+static_assert(trading::EventOutputChannel<RingAdapter, std::uint64_t>);
+static_assert(trading::OrderInputChannel<CursorAdapter, std::uint64_t>);
 
 Payload MakePayload(std::uint64_t sequence) {
   Payload payload{};
@@ -66,6 +75,19 @@ TEST(BroadcastRingBufferTest, ConsumersReadFifoIndependently) {
   }
   EXPECT_EQ(first_cursor.read_seq(), 3U);
   EXPECT_EQ(second_cursor.read_seq(), 3U);
+}
+
+TEST(BroadcastRingBufferTest, AdaptsProducerAndConsumersToChannels) {
+  Uint64Ring ring;
+  Uint64Cursor cursor{ring};
+  RingAdapter output{ring};
+  CursorAdapter input{cursor};
+  std::uint64_t value = 0;
+
+  EXPECT_FALSE(input.TryPop(value));
+  EXPECT_TRUE(output.TryPush(7));
+  EXPECT_TRUE(input.TryPop(value));
+  EXPECT_EQ(value, 7U);
 }
 
 TEST(BroadcastRingBufferTest, OverrunSkipsOverwrittenMessages) {
