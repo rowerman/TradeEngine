@@ -84,7 +84,7 @@
 
 * **测试验收**：全部风控语义单测 100% 回归通过；`pipeline_bench` 在 `-O3 -fno-devirtualize` 下静态 `RiskPipeline` 耗时从 ~39 ns/op 降至 ~1.6–2.0 ns/op，显著快于虚函数基线。
 
-### \[ \] F2.2 热路径 `std::this_thread::yield()` 替换为分级自旋退避策略（`SpinWaitPolicy`）
+### \[x\] F2.2 热路径 `std::this_thread::yield()` 替换为分级自旋退避策略（`SpinWaitPolicy`）
 
 * **目标**：封装跨平台分级退避工具（x86 `_mm_pause()` / ARM64 `yield`），替换 `MatchCore`（`Sequencer`、`MatchingShard`）与 `RiskGate`（`RiskShard`）热路径中直接触发内核上下文切换的 `std::this_thread::yield()`，支持绑核纯忙等与非绑核分级退避切换。
 

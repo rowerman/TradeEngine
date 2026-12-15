@@ -10,7 +10,6 @@
 #include <span>
 #include <stdexcept>
 #include <stop_token>
-#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -44,8 +43,11 @@ class MatchingShard {
   using FeedSequenceProvider = std::function<trading::SeqNum()>;
   using size_type = std::size_t;
 
-  explicit MatchingShard(InputQueue& input)
-      : input_(input), sink_(output_) {}
+  explicit MatchingShard(
+      InputQueue& input,
+      trading::SpinWaitPolicy wait_policy =
+          trading::SpinWaitPolicy::kTiered)
+      : input_(input), sink_(output_, wait_policy), wait_(wait_policy) {}
 
   MatchingShard(const MatchingShard&) = delete;
   MatchingShard& operator=(const MatchingShard&) = delete;
@@ -136,7 +138,9 @@ class MatchingShard {
   void Run(std::stop_token stop_token, size_type max_commands_per_batch = 256) {
     while (!stop_token.stop_requested()) {
       if (ProcessAvailable(max_commands_per_batch) == 0) {
-        std::this_thread::yield();
+        wait_.Wait();
+      } else {
+        wait_.Reset();
       }
     }
   }
@@ -177,7 +181,8 @@ class MatchingShard {
  private:
   class OutputSink {
    public:
-    explicit OutputSink(OutputQueue& output) : output_(output) {}
+    OutputSink(OutputQueue& output, trading::SpinWaitPolicy wait_policy)
+        : output_(output), wait_(wait_policy) {}
 
     void SetSequence(trading::SeqNum seq_num) noexcept {
       seq_num_ = seq_num;
@@ -194,12 +199,14 @@ class MatchingShard {
    private:
     void Push(ShardOutput output) {
       while (!output_.TryPush(std::move(output))) {
-        std::this_thread::yield();
+        wait_.Wait();
       }
+      wait_.Reset();
     }
 
     OutputQueue& output_;
     trading::SeqNum seq_num_{0};
+    trading::SpinWait wait_;
   };
 
   [[nodiscard]] Book& BookFor(trading::SymbolId symbol_id) {
@@ -266,6 +273,7 @@ class MatchingShard {
   FeedSequenceProvider feed_sequence_provider_;
   std::atomic<size_type> processed_count_{0};
   std::atomic<trading::SeqNum> last_seq_num_{0};
+  trading::SpinWait wait_;
 };
 
 }  // namespace matchcore

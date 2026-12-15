@@ -11,6 +11,7 @@
 
 - 依赖 `MpscQueue` 接收上游并发命令。
 - 依赖 `SpscRingBuffer` 向各 `MatchingShard` 单向传递命令。
+- 依赖 `trading_common` 的 `SpinWait` 处理入口空闲与 shard 队列反压。
 - 被 `MatchingShard` 通过其 shard 队列引用消费。
 
 ## 使用约束
@@ -19,9 +20,12 @@
 - `DispatchBatch` 遇到满 shard 队列时会等待，调用前必须启动对应 shard 消费者。
 - 停止 `Run` 前应先停止上游提交，并等待所有已提交命令进入 shard 队列。
 - `ShardQueue` 的访问用于启动阶段接线，不应在 Sequencer 运行期间并发调用。
+- 构造时可选择分级退避或绑核纯忙等策略；绑核模式仅用于与竞争线程隔离的
+  独占 CPU，默认使用分级退避。
 
 ## 修改注意事项
 
 - 序号只能在命令成功进入目标 shard 队列后更新为已派发。
 - 路由变更必须保持全局定序；不得让多个线程同时分配 `seq_num`。
 - `SequencedCommand` 不得加入堆分配成员，以免破坏队列无锁传输。
+- 队列成功推进后必须复位退避状态，避免后续短等待直接进入线程让出阶段。

@@ -336,6 +336,7 @@ if(BUILD_TESTING)
 endif()
 
 if(MATCHCORE_BUILD_BENCHMARKS)
+  find_package(Threads REQUIRED)
   add_executable(
     match_bench
     tests/bench/match_bench.cc
@@ -347,6 +348,25 @@ if(MATCHCORE_BUILD_BENCHMARKS)
   )
   target_compile_options(
     match_bench
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+
+  add_executable(
+    spin_wait_bench
+    tests/bench/spin_wait_bench.cc
+  )
+  target_link_libraries(
+    spin_wait_bench
+    PRIVATE
+      matchcore::matchcore
+      Threads::Threads
+  )
+  target_compile_options(
+    spin_wait_bench
     PRIVATE
       -Wall
       -Wextra

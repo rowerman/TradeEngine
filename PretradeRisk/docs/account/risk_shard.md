@@ -23,5 +23,7 @@
 - `LoadAccount()` 仅接收 `RiskGateway` 已完成整批校验的账户上下文，不得在
   运行期直接调用。
 - 决策队列满时阻塞反压，不能丢弃决策。
+- 输入空闲和决策队列反压默认使用分级 `SpinWait`；绑核独占场景可在构造时
+  切换为纯忙等，成功推进队列后必须复位退避阶段。
 - Egress 事件由 `MatchCoreEventAdapter` 拆分，本模块只消费已经按账户和
   maker/taker 角色路由的任务。

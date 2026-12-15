@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -166,6 +167,38 @@ TEST(RiskShardTest, RunDrainsQueuedRequestsAfterStop) {
   std::vector<trading::RiskDecision> output;
   ASSERT_EQ(decisions.PopBatch(output, 1), 1U);
   EXPECT_TRUE(output.front().approved);
+}
+
+TEST(RiskShardTest, AppliesPinnedBackpressureWhenDecisionQueueIsFull) {
+  MemoryConfigClient client;
+  riskgate::ConfigKvStore config(client, MakeConfig());
+  using DecisionQueue = matchcore::MpscQueue<trading::RiskDecision, 2>;
+  auto input = std::make_unique<
+      riskgate::RiskShard<DecisionQueue>::InputQueue>();
+  DecisionQueue decisions;
+  riskgate::RiskShard shard(
+      config, *input, decisions,
+      trading::SpinWaitPolicy::kPinnedBusyWait);
+  ASSERT_TRUE(shard.RegisterAccount(9, 10'000'000));
+  for (trading::OrderId order_id = 1; order_id <= 3; ++order_id) {
+    ASSERT_TRUE(input->Push(MakeRequest(order_id, 9)));
+  }
+
+  std::atomic<bool> finished{false};
+  std::jthread processor([&] {
+    EXPECT_EQ(shard.ProcessAvailable(3), 3U);
+    finished.store(true, std::memory_order_release);
+  });
+
+  std::vector<trading::RiskDecision> batch;
+  std::size_t decision_count = 0;
+  while (!finished.load(std::memory_order_acquire)) {
+    decision_count += decisions.PopBatch(batch, 2);
+  }
+  decision_count += decisions.PopBatch(batch, 2);
+  processor.join();
+
+  EXPECT_EQ(decision_count, 3U);
 }
 
 }  // namespace

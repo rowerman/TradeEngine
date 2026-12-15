@@ -11,6 +11,7 @@
 - 提供订单、风控、成交、回执、L2 档位增量和 64 字节对齐行情帧的公共事件契约。
 - 提供固定的 64 字节 `TraceAndOrderMeta`，统一承载定序、任期、全链路时间戳和交易时段字段。
 - 提供 `OrderInputChannel`、`EventOutputChannel` 传输 Concept 和非拥有型进程内队列适配器。
+- 提供跨平台 CPU relax 和分级 `SpinWait`，支持非绑核分阶段退避及绑核纯忙等。
 - 提供 A 股日线数据源端口和四位定点日线记录契约。
 
 ## 依赖关系
@@ -35,6 +36,7 @@ target_link_libraries(your_target PRIVATE trading_common::trading_common)
 #include <trading_common/fixed_point.h>
 #include <trading_common/daily_bar_source.h>
 #include <trading_common/inproc_channel_adapter.h>
+#include <trading_common/spin_wait.h>
 #include <trading_common/types.h>
 ```
 
@@ -48,3 +50,8 @@ target_link_libraries(your_target PRIVATE trading_common::trading_common)
 - `OrderCommand`、`MarketFeedFrame` 和 `MatchEvent` 的四个具体替代类型均携带 `meta`，核心契约按 64 字节对齐；`MatchEvent` 仍保持 `std::variant` 接口。
 - 当前锁定布局：`TraceAndOrderMeta` 为 64 字节，`OrderCommand` 与 `MarketFeedFrame` 为 128 字节，`MatchEvent` 为 256 字节。
 - 业务代码只依赖 `TryPop` / `TryPush` 通道语义；`InProcQueueAdapter` 按 `TryPush`、`Push`、`Publish` 的顺序适配底层队列，且不复制或不拥有队列。
+- 单线程热路径默认使用 `SpinWaitPolicy::kTiered`：先执行 64 次 CPU relax，
+  仍未推进时再让出线程；绑定独占 CPU 后可显式选择
+  `SpinWaitPolicy::kPinnedBusyWait`，避免主动触发调度。
+- 每次成功推进队列后必须调用 `SpinWait::Reset()`，下一次等待会重新从 CPU
+  relax 阶段开始；`SpinWait` 只允许所属单线程访问。

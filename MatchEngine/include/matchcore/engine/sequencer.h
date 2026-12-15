@@ -7,13 +7,13 @@
 #include <cstddef>
 #include <stdexcept>
 #include <stop_token>
-#include <thread>
 #include <type_traits>
 #include <vector>
 
 #include "matchcore/common/mpsc_queue.h"
 #include "matchcore/common/spsc_queue.h"
 #include "trading_common/events.h"
+#include "trading_common/spin_wait.h"
 
 namespace matchcore {
 
@@ -42,8 +42,11 @@ class Sequencer {
   using OutputQueue = SequencerChannel<ShardQueueCapacity>;
   using size_type = std::size_t;
 
-  explicit Sequencer(trading::SeqNum first_seq_num = 1)
-      : next_seq_num_(first_seq_num) {
+  explicit Sequencer(
+      trading::SeqNum first_seq_num = 1,
+      trading::SpinWaitPolicy wait_policy =
+          trading::SpinWaitPolicy::kTiered)
+      : next_seq_num_(first_seq_num), wait_(wait_policy) {
     if (first_seq_num == 0) {
       throw std::invalid_argument("首个定序号不能为 0");
     }
@@ -78,8 +81,9 @@ class Sequencer {
       };
       OutputQueue& target = shard_queues_[command.symbol_id % ShardCount];
       while (!target.TryPush(sequenced)) {
-        std::this_thread::yield();
+        wait_.Wait();
       }
+      wait_.Reset();
       last_dispatched_seq_num_.store(seq_num, std::memory_order_relaxed);
     }
     return received;
@@ -90,7 +94,9 @@ class Sequencer {
            size_type max_commands_per_batch = BatchSize) {
     while (!stop_token.stop_requested()) {
       if (DispatchBatch(max_commands_per_batch) == 0) {
-        std::this_thread::yield();
+        wait_.Wait();
+      } else {
+        wait_.Reset();
       }
     }
   }
@@ -121,6 +127,7 @@ class Sequencer {
   trading::SeqNum next_seq_num_;
   std::atomic<trading::SeqNum> last_dispatched_seq_num_{0};
   std::vector<trading::OrderCommand> input_batch_;
+  trading::SpinWait wait_;
 };
 
 }  // namespace matchcore

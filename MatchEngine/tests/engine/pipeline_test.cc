@@ -78,7 +78,8 @@ TEST(SequencerTest, AssignsContiguousSequenceNumbersAndRoutesBySymbol) {
 }
 
 TEST(SequencerTest, AppliesBackpressureWithoutDroppingCommands) {
-  matchcore::Sequencer<1, 4, 2> sequencer;
+  matchcore::Sequencer<1, 4, 2> sequencer(
+      1, trading::SpinWaitPolicy::kPinnedBusyWait);
   const auto first = MakeOrder(0, 1, trading::Side::kBuy, 100, 1);
   const auto second = MakeOrder(0, 2, trading::Side::kBuy, 100, 1);
   ASSERT_TRUE(sequencer.Submit(first));
@@ -97,6 +98,39 @@ TEST(SequencerTest, AppliesBackpressureWithoutDroppingCommands) {
 
   ASSERT_TRUE(sequencer.ShardQueue(0).TryPop(command));
   EXPECT_EQ(command.seq_num, 2U);
+}
+
+TEST(MatchingShardTest, AppliesPinnedBackpressureWhenOutputIsFull) {
+  matchcore::Sequencer<1, 4, 4> sequencer(
+      1, trading::SpinWaitPolicy::kPinnedBusyWait);
+  matchcore::MatchingShard<16, 4, 2> shard(
+      sequencer.ShardQueue(0), trading::SpinWaitPolicy::kPinnedBusyWait);
+  shard.RegisterSymbol(0);
+
+  ASSERT_TRUE(sequencer.Submit(
+      MakeOrder(0, 1, trading::Side::kBuy, 100, 1)));
+  ASSERT_EQ(sequencer.DispatchBatch(1), 1U);
+
+  std::atomic<bool> finished{false};
+  std::jthread processor([&] {
+    EXPECT_TRUE(shard.ProcessOne());
+    finished.store(true, std::memory_order_release);
+  });
+
+  std::size_t output_count = 0;
+  matchcore::ShardOutput output;
+  while (!finished.load(std::memory_order_acquire)) {
+    while (shard.TryPopOutput(output)) {
+      ++output_count;
+    }
+  }
+  while (shard.TryPopOutput(output)) {
+    ++output_count;
+  }
+  processor.join();
+
+  EXPECT_EQ(output_count, 2U);
+  EXPECT_EQ(shard.processed_count(), 1U);
 }
 
 TEST(MatchingShardTest, KeepsPerSymbolBooksAndOutputOrder) {

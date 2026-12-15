@@ -5,6 +5,7 @@ add_executable(
   events_test.cc
   fixed_point_test.cc
   layout_test.cc
+  spin_wait_test.cc
   types_test.cc
 )
 

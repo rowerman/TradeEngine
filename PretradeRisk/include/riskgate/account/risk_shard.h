@@ -3,7 +3,6 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -19,6 +18,7 @@
 #include "riskgate/rules/rate_limit_rule.h"
 #include "riskgate/rules/stp_rule.h"
 #include "trading_common/events.h"
+#include "trading_common/spin_wait.h"
 
 namespace riskgate {
 
@@ -53,10 +53,13 @@ class RiskShard {
       matchcore::MpscQueue<RiskShardTask, kRiskShardInputCapacity>;
 
   RiskShard(ConfigKvStore& config, InputQueue& input,
-            DecisionQueue& decisions)
+            DecisionQueue& decisions,
+            trading::SpinWaitPolicy wait_policy =
+                trading::SpinWaitPolicy::kTiered)
       : config_(config),
         input_(input),
-        decisions_(decisions) {
+        decisions_(decisions),
+        wait_(wait_policy) {
     input_batch_.reserve(256);
   }
 
@@ -114,7 +117,9 @@ class RiskShard {
   void Run(std::stop_token stop_token) {
     while (!stop_token.stop_requested()) {
       if (ProcessAvailable(256) == 0) {
-        std::this_thread::yield();
+        wait_.Wait();
+      } else {
+        wait_.Reset();
       }
     }
     while (ProcessAvailable(256) != 0) {
@@ -169,8 +174,9 @@ class RiskShard {
 
   void PublishDecision(const trading::RiskDecision& decision) {
     while (!decisions_.Push(decision)) {
-      std::this_thread::yield();
+      wait_.Wait();
     }
+    wait_.Reset();
   }
 
   void ProcessTask(const RiskShardTask& task) {
@@ -255,6 +261,7 @@ class RiskShard {
                SelfTradePreventionRule, BalanceRule>
       pipeline_{RateLimitRule{}, PriceLimitRule{},
                 SelfTradePreventionRule{}, BalanceRule{}};
+  trading::SpinWait wait_;
 };
 
 }  // namespace riskgate
