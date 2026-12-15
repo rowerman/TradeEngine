@@ -1,0 +1,9 @@
+**/__pycache__/
+**/AiRecord/
+/build/
+/build-*/
+/var/
+/compile_commands.json
+/CMakeUserPresets.json
+**/HandOperation/
+**/Knowledge/
