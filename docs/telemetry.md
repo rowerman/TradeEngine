@@ -1,7 +1,7 @@
 # telemetry
 
-`telemetry` 提供订单全链路低开销时间戳采集、尾延迟直方图、线程调度调优和
-基线报告导出，不负责 HTTP 指标服务。
+`telemetry` 提供订单全链路低开销时间戳采集、尾延迟直方图、线程调度调优、
+基线报告导出和旁路 Prometheus 指标暴露。
 
 ## 职责
 
@@ -13,6 +13,10 @@
 - `LatencyHistogramSet` 统一统计 `T_risk`、`T_match`、`T_e2e`。
 - `PinCurrentThread()`、`LockProcessMemory()` 和 `SetRealtimePriority()` 提供
   Linux 线程绑核、进程锁页和实时调度设置。
+- `MetricsRegistry` 在固定槽位中汇总模块事件、队列水位、背压、风控结论和
+  滑动窗口延迟 P99，记录路径只执行原子操作。
+- `MetricsHttpServer` 在独立低优先级线程中响应 `GET /metrics`，将注册表当前
+  快照转换为 Prometheus 文本格式。
 
 ## 接口
 
@@ -94,6 +98,62 @@ if (!telemetry::SetRealtimePriority(20, &log)) {
 `SCHED_FIFO`。未传日志对象时写入 `stderr`。前两项失败应视为基线配置未生效，
 实时优先级权限不足则允许降级并继续运行。
 
+## Prometheus 指标
+
+各模块在启动时共享一份 `MetricsRegistry`，通过固定枚举写入指标：
+
+```cpp
+telemetry::MetricsRegistry metrics;
+
+metrics.RecordEvent(telemetry::MetricsModule::kOms);
+metrics.SetQueueDepth(telemetry::MetricsModule::kMatchCore, depth);
+metrics.RecordBackpressure(telemetry::MetricsModule::kRiskGate);
+metrics.RecordRiskDecision(false);
+metrics.RecordLatency(
+    telemetry::MetricsLatency::kEndToEnd, latency_ns);
+```
+
+模块状态共用的四个标签为 `oms`、`riskgate`、`matchcore`、`feedhub`。延迟分为
+`risk`、`match`、`e2e` 三组，使用 10 个一秒分片保存最近窗口的近似 P99。
+分桶在低于 256ns 时精确，高位值的桶内代表值误差低于 3.2%。记录延迟时不
+分配内存、不加锁，也不调用日志或网络接口。
+
+导出的主要指标如下：
+
+| 指标 | 类型 | 含义 |
+| --- | --- | --- |
+| `tradeengine_module_events_total` | counter | 各模块完成事件数 |
+| `tradeengine_queue_depth` | gauge | 各模块当前队列水位 |
+| `tradeengine_queue_backpressure_total` | counter | 队列满导致的背压次数 |
+| `tradeengine_risk_decisions_total` | counter | 风控决策总数 |
+| `tradeengine_risk_rejections_total` | counter | 风控拒绝数 |
+| `tradeengine_risk_rejection_ratio` | gauge | 拒绝数除以决策总数 |
+| `tradeengine_latency_p99_nanoseconds` | gauge | 当前滑窗 P99 延迟 |
+| `tradeengine_latency_window_samples` | gauge | 当前滑窗样本数 |
+
+HTTP 服务单独启动和停止，默认只监听回环地址：
+
+```cpp
+telemetry::MetricsHttpServer server{
+    metrics,
+    {.bind_address = "127.0.0.1",
+     .port = 9100,
+     .nice_value = 19}};
+if (!server.Start()) {
+  // 端口绑定失败，按部署策略处理。
+}
+// curl http://127.0.0.1:9100/metrics
+server.Stop();
+```
+
+服务线程只处理 `GET /metrics`，其他路径返回 404。指标文本构造和 TCP 收发均在
+该线程完成；热路径线程只读写注册表中的原子槽位。服务停止后可以重新绑定；
+端口传 `0` 时由系统分配端口，实际端口通过 `BoundPort()` 获取。
+
+性能测试连续记录事件和固定时间戳延迟，并让另一个线程持续抓取 `/metrics`。
+两种原子记录的均摊开销必须保持在每次 25ns 以内；性能目标会跳过 sanitizer
+构建，避免插桩开销改变结果。
+
 ## 性能基线
 
 ```bash
@@ -118,6 +178,7 @@ RiskGate、OMS、FeedHub 的跨模块联调基准。
 - 线程调优接口依赖 pthread 与 Linux 调度、锁页系统调用。
 - `telemetry_latency_baseline` 仅在顶层工程已提供 `matchcore::matchcore` 时构建。
 - 单元测试使用 GTest；运行库不依赖第三方库，热路径不分配内存或加锁。
+- HTTP 指标服务依赖 pthread、POSIX socket 和 Linux 线程调度接口。
 
 ## 修改约束
 
@@ -131,3 +192,7 @@ RiskGate、OMS、FeedHub 的跨模块联调基准。
 - 调用 `LockProcessMemory()` 前应完成或触达需要常驻内存的分配，避免后续缺页
   受锁页上限影响。
 - 基线报告必须保留真实的 CPU、锁页、实时调度降级状态及原始 CSV。
+- 指标记录接口不得加入锁、堆分配、日志或同步网络调用。
+- 延迟样本时间戳必须单调递增；回拨时间戳可能覆盖同一分片中的较新样本。
+- Prometheus 抓取不得修改业务状态，新指标名称或标签变化需同步更新本文件和
+  使用方看板查询。

@@ -5,6 +5,8 @@ add_executable(
   clock_test.cc
   hdr_histogram_test.cc
   latency_tracker_test.cc
+  metrics_http_server_test.cc
+  metrics_registry_test.cc
   thread_affinity_test.cc
 )
 
@@ -31,7 +33,10 @@ add_executable(
   telemetry_performance_tests
   ../src/clock.cc
   ../src/latency_tracker.cc
+  ../src/metrics_http_server.cc
+  ../src/metrics_registry.cc
   latency_tracker_benchmark_test.cc
+  metrics_registry_benchmark_test.cc
 )
 
 target_include_directories(
@@ -44,6 +49,7 @@ target_link_libraries(
   telemetry_performance_tests
   PRIVATE
     trading_common::trading_common
+    Threads::Threads
     GTest::gtest_main
 )
 

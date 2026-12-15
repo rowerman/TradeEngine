@@ -32,6 +32,8 @@ add_library(
     src/clock.cc
     src/hdr_histogram.cc
     src/latency_tracker.cc
+    src/metrics_http_server.cc
+    src/metrics_registry.cc
     src/thread_affinity.cc
 )
 add_library(telemetry::telemetry ALIAS telemetry)
@@ -47,7 +49,6 @@ target_link_libraries(
   telemetry
   PUBLIC
     trading_common::trading_common
-  PRIVATE
     Threads::Threads
 )
 target_compile_options(
