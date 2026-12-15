@@ -29,5 +29,5 @@ RaftPD 是面向 RaftKV 的分布式集群控制面，负责 Store/Region 元数
 
 ## 依赖提醒
 
-`CMakeLists.txt` 当前通过 `RAFTKV_SOURCE_DIR` 引用同级 `KV-store` 源码。项目归档时
-需要确认 RaftKV 的目录位置和最终依赖方式。
+`CMakeLists.txt` 通过 `RAFTKV_SOURCE_DIR` 引用源码目录；默认优先使用同级
+`RaftKV`，也兼容旧目录名 `KV-store`。部署目录变化时可用 CMake 参数覆盖。

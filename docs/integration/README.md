@@ -17,3 +17,6 @@
 - Leader 调整采用“旧 Leader 下台 + 目标 Voter 立即参选”，避免随机选主导致 PD
   Operator 长时间无法完成。
 - Agent 对连续 Leader 调整设置最小间隔，避免单 Region 演示场景反复下台。
+- `pd_kv_agent` 支持 `--config=PATH`。配置采用严格 `key=value` 格式，支持
+  `pd_endpoints`、`kv_nodes`、`region_id`、`interval_ms`、`timeout_ms` 和
+  `capacity_bytes`；命令行参数覆盖配置文件。

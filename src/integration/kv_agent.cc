@@ -15,10 +15,12 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "pd.pb.h"
+#include "raftkv/common/config_file.h"
 #include "raftkv/net/event_loop.h"
 #include "raftkv/rpc/kv_methods.h"
 #include "raftkv/rpc/rpc_client.h"
@@ -153,6 +155,47 @@ raftkv::Status ParseKvNodes(
   if (nodes->empty()) {
     return raftkv::Status::InvalidArgument(
         "pd_kv_agent kv node list is empty");
+  }
+  return raftkv::Status::OK();
+}
+
+raftkv::Status ApplyConfigValue(
+    std::string_view key, std::string_view value,
+    KvAgentConfig* config) {
+  if (config == nullptr) {
+    return raftkv::Status::InvalidArgument(
+        "pd_kv_agent config output is null");
+  }
+  raftkv::Status status;
+  if (key == "pd_endpoints") {
+    status = ParsePdEndpoints(value, &config->pd_endpoints);
+  } else if (key == "kv_nodes") {
+    status = ParseKvNodes(value, &config->kv_nodes);
+  } else if (key == "region_id") {
+    status = ParseUnsigned(value, &config->region_id);
+  } else if (key == "interval_ms") {
+    status = ParseUnsigned(value, &config->interval_ms);
+  } else if (key == "timeout_ms") {
+    status = ParseUnsigned(value, &config->timeout_ms);
+  } else if (key == "capacity_bytes") {
+    status = ParseUnsigned(
+        value, &config->store_capacity_bytes);
+  } else {
+    return raftkv::Status::InvalidArgument(
+        "pd_kv_agent config key is unknown: " +
+        std::string(key));
+  }
+  return status;
+}
+
+raftkv::Status ValidateKvAgentConfig(
+    const KvAgentConfig& config) {
+  if (config.pd_endpoints.empty() || config.kv_nodes.empty() ||
+      config.region_id == 0 || config.interval_ms == 0 ||
+      config.timeout_ms == 0 ||
+      config.store_capacity_bytes == 0) {
+    return raftkv::Status::InvalidArgument(
+        "pd_kv_agent required options are invalid");
   }
   return raftkv::Status::OK();
 }
@@ -459,24 +502,73 @@ void ApplyRegionCommand(
 raftkv::Status ParseKvAgentCommandLine(
     int argc, char** argv, KvAgentConfig* config,
     bool* help_requested) {
-  if (config == nullptr || help_requested == nullptr) {
+  if (argc < 0 || argv == nullptr || config == nullptr ||
+      help_requested == nullptr) {
     return raftkv::Status::InvalidArgument(
         "pd_kv_agent option output is null");
   }
   KvAgentConfig parsed;
   *help_requested = false;
-  bool has_pd_endpoints = false;
-  bool has_kv_nodes = false;
 
+  std::string config_path;
   for (int i = 1; i < argc; ++i) {
+    if (argv[i] == nullptr) {
+      return raftkv::Status::InvalidArgument(
+          "pd_kv_agent argument is null");
+    }
     const std::string_view argument = argv[i];
     if (argument == "--help" || argument == "-h") {
       *help_requested = true;
       *config = std::move(parsed);
       return raftkv::Status::OK();
     }
-    if (argument.size() < 3 ||
-        argument.substr(0, 2) != "--") {
+    if (argument == "--config" || argument.rfind("--config=", 0) == 0) {
+      if (!config_path.empty()) {
+        return raftkv::Status::InvalidArgument(
+            "pd_kv_agent option is duplicated: --config");
+      }
+      if (argument == "--config") {
+        if (i + 1 >= argc || argv[i + 1] == nullptr) {
+          return raftkv::Status::InvalidArgument(
+              "pd_kv_agent --config value is missing");
+        }
+        config_path = argv[++i];
+      } else {
+        config_path = std::string(argument.substr(9));
+      }
+      if (config_path.empty()) {
+        return raftkv::Status::InvalidArgument(
+            "pd_kv_agent --config path is empty");
+      }
+    }
+  }
+
+  if (!config_path.empty()) {
+    raftkv::ConfigValues values;
+    raftkv::Status status =
+        raftkv::ReadConfigFile(config_path, &values);
+    if (!status.ok()) {
+      return status;
+    }
+    for (const auto& [key, value] : values) {
+      status = ApplyConfigValue(key, value, &parsed);
+      if (!status.ok()) {
+        return status;
+      }
+    }
+  }
+
+  std::unordered_set<std::string> seen;
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view argument = argv[i];
+    if (argument == "--config") {
+      ++i;
+      continue;
+    }
+    if (argument.rfind("--config=", 0) == 0) {
+      continue;
+    }
+    if (argument.size() < 3 || argument.substr(0, 2) != "--") {
       return raftkv::Status::InvalidArgument(
           "pd_kv_agent argument is invalid");
     }
@@ -495,49 +587,38 @@ raftkv::Status ParseKvAgentCommandLine(
           "pd_kv_agent option value is missing");
     }
 
-    raftkv::Status status;
-    if (name == "pd-endpoints") {
-      status = ParsePdEndpoints(value, &parsed.pd_endpoints);
-      has_pd_endpoints = status.ok();
-    } else if (name == "kv-nodes") {
-      status = ParseKvNodes(value, &parsed.kv_nodes);
-      has_kv_nodes = status.ok();
-    } else if (name == "region-id") {
-      status = ParseUnsigned(value, &parsed.region_id);
-    } else if (name == "interval-ms") {
-      status = ParseUnsigned(value, &parsed.interval_ms);
-    } else if (name == "timeout-ms") {
-      status = ParseUnsigned(value, &parsed.timeout_ms);
-    } else if (name == "capacity-bytes") {
-      status =
-          ParseUnsigned(value, &parsed.store_capacity_bytes);
-    } else {
+    std::string key(name);
+    std::replace(key.begin(), key.end(), '-', '_');
+    if (!seen.insert(key).second) {
       return raftkv::Status::InvalidArgument(
-          "pd_kv_agent option is unknown: " + std::string(name));
+          "pd_kv_agent option is duplicated: --" +
+          std::string(name));
     }
+    const raftkv::Status status =
+        ApplyConfigValue(key, value, &parsed);
     if (!status.ok()) {
       return status;
     }
   }
 
-  if (!has_pd_endpoints || !has_kv_nodes ||
-      parsed.region_id == 0 || parsed.interval_ms == 0 ||
-      parsed.timeout_ms == 0 ||
-      parsed.store_capacity_bytes == 0) {
-    return raftkv::Status::InvalidArgument(
-        "pd_kv_agent required options are invalid");
+  const raftkv::Status status = ValidateKvAgentConfig(parsed);
+  if (status.ok()) {
+    *config = std::move(parsed);
   }
-  *config = std::move(parsed);
-  return raftkv::Status::OK();
+  return status;
 }
 
 raftkv::Status RunKvAgent(
     const KvAgentConfig& config,
     const std::atomic<bool>* stop) {
-  if (stop == nullptr || config.pd_endpoints.empty() ||
-      config.kv_nodes.empty()) {
+  if (stop == nullptr) {
     return raftkv::Status::InvalidArgument(
-        "pd_kv_agent configuration is invalid");
+        "pd_kv_agent stop flag is null");
+  }
+  const raftkv::Status config_status =
+      ValidateKvAgentConfig(config);
+  if (!config_status.ok()) {
+    return config_status;
   }
 
   std::vector<std::unique_ptr<LoopClient>> pd_clients;

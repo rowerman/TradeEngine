@@ -12,6 +12,7 @@ namespace {
 void PrintUsage(const char* program) {
   std::cout
       << "Usage: " << program << " [options]\n"
+      << "  --config=PATH\n"
       << "  --pd-endpoints=HOST:PORT,...\n"
       << "  --kv-nodes=ID@HOST:PORT,...\n"
       << "  --region-id=N\n"

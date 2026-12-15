@@ -37,7 +37,12 @@ find_package(Protobuf REQUIRED)
 find_package(GTest REQUIRED)
 find_package(Threads REQUIRED)
 
-set(RAFTKV_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../KV-store" CACHE PATH
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV/CMakeLists.txt")
+  set(RAFTKV_DEFAULT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV")
+else()
+  set(RAFTKV_DEFAULT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../KV-store")
+endif()
+set(RAFTKV_SOURCE_DIR "${RAFTKV_DEFAULT_SOURCE_DIR}" CACHE PATH
   "RaftKV source directory used for shared targets"
 )
 get_filename_component(RAFTKV_SOURCE_DIR "${RAFTKV_SOURCE_DIR}" ABSOLUTE)

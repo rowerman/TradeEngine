@@ -1,17 +1,15 @@
 #include "raftpd/server/pd_config.h"
 
 #include <charconv>
-#include <fstream>
 #include <string_view>
 #include <system_error>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
+#include "raftkv/common/config_file.h"
+
 namespace raftpd {
 namespace {
-
-using Values = std::unordered_map<std::string, std::string>;
 
 std::string_view Trim(std::string_view value) {
   const size_t begin = value.find_first_not_of(" \t\r");
@@ -185,61 +183,15 @@ raftkv::Status ApplyValue(
   return status;
 }
 
-raftkv::Status ParseValues(
-    std::istream& input, Values* values) {
-  if (values == nullptr) {
-    return raftkv::Status::InvalidArgument(
-        "pd config values are null");
-  }
-  std::string line;
-  size_t line_number = 0;
-  while (std::getline(input, line)) {
-    ++line_number;
-    const std::string_view trimmed = Trim(line);
-    if (trimmed.empty() || trimmed.front() == '#') {
-      continue;
-    }
-    const size_t separator = trimmed.find('=');
-    if (separator == std::string_view::npos) {
-      return raftkv::Status::InvalidArgument(
-          "pd config line has no '=': " +
-          std::to_string(line_number));
-    }
-    const std::string key(
-        Trim(trimmed.substr(0, separator)));
-    const std::string_view value =
-        Trim(trimmed.substr(separator + 1));
-    if (key.empty() || value.empty()) {
-      return raftkv::Status::InvalidArgument(
-          "pd config key or value is empty: " +
-          std::to_string(line_number));
-    }
-    if (!values->emplace(key, std::string(value)).second) {
-      return raftkv::Status::InvalidArgument(
-          "pd config key is duplicated: " + key);
-    }
-  }
-  if (!input.eof()) {
-    return raftkv::Status::IOError(
-        "failed while reading pd config");
-  }
-  return raftkv::Status::OK();
-}
-
 raftkv::Status LoadConfigFile(
     const std::string& path, PdConfig* config) {
   if (path.empty() || config == nullptr) {
     return raftkv::Status::InvalidArgument(
         "pd config path or output is empty");
   }
-  std::ifstream input(path);
-  if (!input) {
-    return raftkv::Status::IOError(
-        "cannot open pd config: " + path);
-  }
-
-  Values values;
-  raftkv::Status status = ParseValues(input, &values);
+  raftkv::ConfigValues values;
+  raftkv::Status status =
+      raftkv::ReadConfigFile(path, &values);
   if (!status.ok()) {
     return status;
   }
@@ -363,7 +315,7 @@ raftkv::Status ParsePdCommandLine(
     }
   }
 
-  Values overrides;
+  raftkv::ConfigValues overrides;
   std::unordered_set<std::string> seen;
   std::string config_path;
   for (int i = 1; i < argc; ++i) {
