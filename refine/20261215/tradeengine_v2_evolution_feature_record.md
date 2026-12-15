@@ -24,7 +24,7 @@
 
 * **测试验收**：编写 Concept 静态约束测试（合法适配器通过、签名不匹配编译期报错），确认适配层在 `-O2/-O3` 下完全内联无额外开销。
 
-### \[ \] F0.3 编译期双模部署拓扑开关与顶层 CMake 预设集成
+### \[x\] F0.3 编译期双模部署拓扑开关与顶层 CMake 预设集成
 
 * **目标**：在 `TradeBridge` 中引入 `TransportTag::InProc`（All-in-One 单进程极速模式）与 `TransportTag::ShmBus`（Bus-Driven 多进程模式占位）的模板分发机制，并在根目录新增可选模块 CMake 开关（`BUILD_TELEMETRY`、`BUILD_EVENT_BUS`、`BUILD_GATEWAY`）。
 

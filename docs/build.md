@@ -1,0 +1,38 @@
+# TradeEngine 顶层构建
+
+根目录 `CMakeLists.txt` 通过 `bridge` 组装交易核心及完整服务目标，
+统一使用 C++20 和 Ninja 预设构建。
+
+## 配置与构建
+
+```bash
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug
+```
+
+对应提供 `asan` 和 `tsan` 预设：
+
+```bash
+cmake --preset asan
+cmake --build --preset asan
+ctest --preset asan
+```
+
+## 可选模块
+
+以下 CMake 开关默认关闭，对应模块未接入前开启会报告明确的配置错误：
+
+- `BUILD_TELEMETRY`：启用 `telemetry`；
+- `BUILD_EVENT_BUS`：启用 `event_bus`；
+- `BUILD_GATEWAY`：启用 `gateway`。
+
+## 修改注意
+
+- 顶层开关名称属于构建契约，后续模块接入时不得改名。
+- 新模块依赖核心目标时，应在 `bridge` 之后添加子目录。
+- 预设测试只订阅 TradeBridge 测试，避免把依赖模块中未构建的
+  `EXCLUDE_FROM_ALL` 测试纳入顶层测试结果。
+- TSan 测试预设排除真实 DuckDB 日线回放用例；预编译 `libduckdb.so` 未做
+  TSan 插桩，会报告第三方引用计数竞争。应用仍会在 TSan 下编译，其他
+  TradeBridge 链路测试继续运行。

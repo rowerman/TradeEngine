@@ -29,6 +29,29 @@ set_tests_properties(
 )
 
 add_executable(
+  runtime_traits_test
+  runtime/runtime_traits_test.cc
+)
+
+target_link_libraries(
+  runtime_traits_test
+  PRIVATE
+    tradebridge::runtime
+    GTest::gtest_main
+)
+
+target_compile_options(
+  runtime_traits_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_test(NAME runtime_traits_test COMMAND runtime_traits_test)
+
+add_executable(
   feed_bridge_test
   runtime/feed_bridge_test.cc
 )

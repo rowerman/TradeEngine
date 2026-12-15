@@ -2,6 +2,8 @@
 
 - [TradingRuntime](runtime/trading_runtime.md)：四业务模块的进程内接线、线程启停和
   回报闭环。
+- [TransportTraits](runtime/transport_traits.md)：`InProc` 与 `ShmBus`
+  部署拓扑的编译期选择。
 - [RecoveryOrchestrator](runtime/recovery_orchestrator.md)：按存储探活、OMS 恢复、
   撮合恢复和接单放行的顺序完成启动恢复。
 - [FullClusterRunner](runtime/full_cluster_runner.md)：一键启动完整依赖集群并
