@@ -104,7 +104,7 @@
 
 * **测试验收**：高并发协程下单压测下 ASan/TSan 零内存泄漏与竞态，单笔协程风控往返开销与堆分配次数（`malloc` 计数）显著下降。
 
-### \[ \] F2.4 `OmsLedger::ReportDispatcher` 阻塞条件变量队列替换为无锁环形队列
+### \[x\] F2.4 `OmsLedger::ReportDispatcher` 阻塞条件变量队列替换为无锁环形队列
 
 * **目标**：将 `ReportDispatcher` 内部基于 `std::mutex + std::condition_variable` 的阻塞队列替换为无锁 SPSC/MPSC 环形队列（支持对接 Phase 0 `OrderInputChannel` Concept），消除回报分发链路的锁与 futex 系统调用抖动。
 

@@ -1,12 +1,22 @@
 #include "omsledger/coro/report_dispatcher.h"
 
+#include <cstdint>
+#include <memory>
+#include <new>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <variant>
 
+#include "trading_common/spin_wait.h"
+
 namespace oms {
 namespace {
+
+static_assert(std::is_nothrow_move_constructible_v<trading::MatchEvent>);
+static_assert(std::is_nothrow_move_assignable_v<trading::MatchEvent>);
+static_assert(std::atomic<std::size_t>::is_always_lock_free);
+static_assert(std::atomic<std::uint8_t>::is_always_lock_free);
 
 trading::OrderId EventOrderId(const trading::MatchEvent& event) noexcept {
   return std::visit(
@@ -25,9 +35,95 @@ trading::OrderId EventOrderId(const trading::MatchEvent& event) noexcept {
 
 ReportDispatcher::ReportDispatcher(
     ReportTransactionSink& transaction, std::size_t queue_capacity)
-    : transaction_(transaction), queue_(queue_capacity) {
+    : transaction_(transaction),
+      queue_capacity_(queue_capacity),
+      queue_index_mask_(
+          queue_capacity != 0 &&
+                  (queue_capacity & (queue_capacity - 1)) == 0
+              ? queue_capacity - 1
+              : 0),
+      use_index_mask_(
+          queue_capacity != 0 &&
+          (queue_capacity & (queue_capacity - 1)) == 0) {
   if (queue_capacity == 0) {
     throw std::invalid_argument("ReportDispatcher 队列容量不能为 0");
+  }
+
+  queue_cells_ = std::make_unique<QueueCell[]>(queue_capacity);
+  for (std::size_t index = 0; index < queue_capacity; ++index) {
+    queue_cells_[index].sequence.store(index, std::memory_order_relaxed);
+  }
+}
+
+ReportDispatcher::~ReportDispatcher() {
+  if (queue_capacity_ == 1) {
+    if (single_slot_state_.load(std::memory_order_acquire) == 2) {
+      std::destroy_at(DataAt(queue_cells_[0]));
+    }
+    return;
+  }
+
+  std::size_t position = dequeue_position_.load(std::memory_order_relaxed);
+  const std::size_t end = enqueue_position_.load(std::memory_order_relaxed);
+  while (position != end) {
+    QueueCell& cell = CellAt(position);
+    if (cell.sequence.load(std::memory_order_acquire) == position + 1) {
+      std::destroy_at(DataAt(cell));
+    }
+    ++position;
+  }
+}
+
+ReportDispatcher::QueueCell& ReportDispatcher::CellAt(
+    std::size_t position) noexcept {
+  const std::size_t index =
+      use_index_mask_ ? position & queue_index_mask_
+                      : position % queue_capacity_;
+  return queue_cells_[index];
+}
+
+trading::MatchEvent* ReportDispatcher::DataAt(
+    QueueCell& cell) noexcept {
+  return std::launder(
+      reinterpret_cast<trading::MatchEvent*>(cell.storage.data()));
+}
+
+bool ReportDispatcher::TryEnqueue(
+    trading::MatchEvent&& event) noexcept {
+  // 容量 1 时用三态单槽避免逻辑位置映射到同一序号。
+  if (queue_capacity_ == 1) {
+    std::uint8_t expected = 0;
+    if (!single_slot_state_.compare_exchange_strong(
+            expected, 1, std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+      return false;
+    }
+    std::construct_at(DataAt(queue_cells_[0]), std::move(event));
+    single_slot_state_.store(2, std::memory_order_release);
+    return true;
+  }
+
+  std::size_t position =
+      enqueue_position_.load(std::memory_order_relaxed);
+  // 成功预约后发布序号；消费者释放槽位时把序号推进一整圈。
+  for (;;) {
+    QueueCell& cell = CellAt(position);
+    const std::size_t sequence =
+        cell.sequence.load(std::memory_order_acquire);
+    const auto distance = static_cast<std::intptr_t>(sequence - position);
+
+    if (distance == 0) {
+      if (enqueue_position_.compare_exchange_weak(
+              position, position + 1, std::memory_order_relaxed)) {
+        std::construct_at(DataAt(cell), std::move(event));
+        cell.sequence.store(position + 1, std::memory_order_release);
+        return true;
+      }
+    } else if (distance < 0) {
+      return false;
+    } else {
+      position = enqueue_position_.load(std::memory_order_relaxed);
+    }
   }
 }
 
@@ -50,64 +146,74 @@ const OrderStateMachine* ReportDispatcher::FindOrder(
 }
 
 void ReportDispatcher::Enqueue(trading::MatchEvent event) {
-  {
-    std::unique_lock lock{queue_mutex_};
-    not_full_.wait(lock, [this] {
-      return queue_size_ < queue_.size();
-    });
-    queue_[(queue_head_ + queue_size_) % queue_.size()] =
-        std::move(event);
-    ++queue_size_;
+  trading::SpinWait wait;
+  while (!TryEnqueue(std::move(event))) {
+    wait.Wait();
   }
-  not_empty_.notify_one();
 }
 
 bool ReportDispatcher::TryPop(trading::MatchEvent& event) {
-  {
-    std::lock_guard lock{queue_mutex_};
-    if (queue_size_ == 0) {
+  if (queue_capacity_ == 1) {
+    if (single_slot_state_.load(std::memory_order_acquire) != 2) {
       return false;
     }
-    event = std::move(queue_[queue_head_]);
-    queue_head_ = (queue_head_ + 1) % queue_.size();
-    --queue_size_;
+    trading::MatchEvent* queued = DataAt(queue_cells_[0]);
+    event = std::move(*queued);
+    std::destroy_at(queued);
+    single_slot_state_.store(0, std::memory_order_release);
+    return true;
   }
-  not_full_.notify_one();
+
+  const std::size_t position =
+      dequeue_position_.load(std::memory_order_relaxed);
+  QueueCell& cell = CellAt(position);
+  if (cell.sequence.load(std::memory_order_acquire) != position + 1) {
+    return false;
+  }
+
+  trading::MatchEvent* queued = DataAt(cell);
+  event = std::move(*queued);
+  std::destroy_at(queued);
+  cell.sequence.store(
+      position + queue_capacity_, std::memory_order_release);
+  dequeue_position_.store(position + 1, std::memory_order_release);
   return true;
 }
 
 std::optional<trading::MatchEvent> ReportDispatcher::WaitPop(
     std::stop_token stop_token) {
-  std::optional<trading::MatchEvent> event;
-  {
-    std::unique_lock lock{queue_mutex_};
-    not_empty_.wait(lock, stop_token, [this] {
-      return queue_size_ != 0;
-    });
-    if (queue_size_ == 0) {
+  trading::SpinWait wait;
+  for (;;) {
+    trading::MatchEvent event;
+    if (TryPop(event)) {
+      return event;
+    }
+    if (stop_token.stop_requested()) {
       return std::nullopt;
     }
-    event.emplace(std::move(queue_[queue_head_]));
-    queue_head_ = (queue_head_ + 1) % queue_.size();
-    --queue_size_;
+    wait.Wait();
   }
-  not_full_.notify_one();
-  return event;
 }
 
 std::size_t ReportDispatcher::capacity() const {
-  std::lock_guard lock{queue_mutex_};
-  return queue_.size();
+  return queue_capacity_;
 }
 
 std::size_t ReportDispatcher::size() const {
-  std::lock_guard lock{queue_mutex_};
-  return queue_size_;
+  if (queue_capacity_ == 1) {
+    return single_slot_state_.load(std::memory_order_acquire) == 0
+               ? 0
+               : 1;
+  }
+  const std::size_t enqueued =
+      enqueue_position_.load(std::memory_order_acquire);
+  const std::size_t dequeued =
+      dequeue_position_.load(std::memory_order_acquire);
+  return enqueued - dequeued;
 }
 
 bool ReportDispatcher::empty() const {
-  std::lock_guard lock{queue_mutex_};
-  return queue_size_ == 0;
+  return size() == 0;
 }
 
 ReportDispatchStatus ReportDispatcher::Dispatch(

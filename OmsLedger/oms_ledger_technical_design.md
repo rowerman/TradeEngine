@@ -31,7 +31,7 @@
 | 状态机建模 | `std::variant<State...>` + `overloaded` 访问者模式 | 强类型隔离各状态独有字段，内置 `orig_freeze_price` 防冻结资金泄漏 |
 | 异步编排模型 | C++20 协程（`CoroTask<T>`）+ `PendingRiskTable` 回调唤醒桥 | 清晰衔接前端异步协程与后端无锁队列，杜绝悬空协程句柄 |
 | 持久化与事务层 | `RaftProxy` MVCC 事务 + `KV-store`（唯一权威账本） | 彻底消除多模块双写冲突，保证跨账户资金划转强一致 |
-| Egress 回报接入 | `MatchEventSink` 适配器 + 有界回报队列 | 复制 Egress 临时事件并保持 FIFO，队列满时阻塞反压 |
+| Egress 回报接入 | `MatchEventSink` 适配器 + 有界无锁回报队列 | 复制 Egress 临时事件并保持 FIFO，队列满时无锁退避反压 |
 
 ---
 
@@ -98,7 +98,7 @@
 `omsledger::MatchCoreEventAdapter` 实现 `matchcore::MatchEventSink`，由联动层注入 `EgressRouter`：
 
 1. `PublishMatchEvent(const trading::MatchEvent&)` 在 Egress 单线程中同步调用，适配器必须在返回前复制事件到 `ReportDispatcher` 的有界输入队列。
-2. 队列由 Egress 单生产者写入、`ReportDispatcher` 单消费者读取，保持 FIFO；队列满时阻塞反压，不能丢弃订单状态或成交清算事件。
+2. 队列支持多生产者写入、`ReportDispatcher` 单消费者读取，保持 FIFO；队列满时通过无锁退避反压，不能丢弃订单状态或成交清算事件。
 3. 适配器不改写事件字段，尤其不得重新生成 `trade_id`；下游结算直接使用 Egress 分配的全局成交号执行幂等事务。
 4. `OrderAckEvent`、`TradeEvent`、`OrderCanceledEvent`、`OrderRejectedEvent` 均须完整透传，由状态机按事件类型处理。
 

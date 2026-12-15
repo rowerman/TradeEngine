@@ -336,4 +336,22 @@ if(OMSLEDGER_BUILD_BENCHMARKS)
       -Wpedantic
       -Werror
   )
+
+  add_executable(
+    report_dispatcher_bench
+    tests/bench/report_dispatcher_bench.cc
+  )
+  target_link_libraries(
+    report_dispatcher_bench
+    PRIVATE
+      omsledger::omsledger
+  )
+  target_compile_options(
+    report_dispatcher_bench
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
 endif()

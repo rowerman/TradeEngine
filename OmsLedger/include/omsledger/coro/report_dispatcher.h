@@ -1,12 +1,13 @@
 #pragma once
 
-#include <condition_variable>
+#include <array>
+#include <atomic>
 #include <cstddef>
-#include <mutex>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <stop_token>
 #include <unordered_map>
-#include <vector>
 
 #include "omsledger/state/order_state.h"
 #include "omsledger/state/state_machine.h"
@@ -48,12 +49,13 @@ enum class ReportDispatchStatus {
   kTransactionError,
 };
 
-// 按订单号路由回报；同一订单的事件必须由单线程串行调用。
+// 按订单号路由回报；支持多线程入队，但只有一个消费线程。
 class ReportDispatcher {
  public:
   explicit ReportDispatcher(
       ReportTransactionSink& transaction,
       std::size_t queue_capacity = kDefaultReportQueueCapacity);
+  ~ReportDispatcher();
 
   ReportDispatcher(const ReportDispatcher&) = delete;
   ReportDispatcher& operator=(const ReportDispatcher&) = delete;
@@ -67,9 +69,11 @@ class ReportDispatcher {
   const OrderStateMachine* FindOrder(
       trading::OrderId order_id) const noexcept;
 
-  // 队列满时阻塞；按值接收以保证调用方栈上事件可安全失效。
+  // 队列满时无锁退避等待；按值接收以复制调用方事件。
   void Enqueue(trading::MatchEvent event);
+  // 非阻塞读取队首事件。
   [[nodiscard]] bool TryPop(trading::MatchEvent& event);
+  // 无数据时自旋退避，收到停止请求后返回空值。
   [[nodiscard]] std::optional<trading::MatchEvent> WaitPop(
       std::stop_token stop_token);
 
@@ -85,15 +89,26 @@ class ReportDispatcher {
   ReportDispatchStatus DispatchTrade(
       const trading::TradeEvent& event);
 
+  struct alignas(64) QueueCell {
+    std::atomic<std::size_t> sequence{0};
+    alignas(trading::MatchEvent)
+        std::array<std::byte, sizeof(trading::MatchEvent)> storage{};
+  };
+
+  [[nodiscard]] trading::MatchEvent* DataAt(QueueCell& cell) noexcept;
+  [[nodiscard]] QueueCell& CellAt(std::size_t position) noexcept;
+  [[nodiscard]] bool TryEnqueue(trading::MatchEvent&& event) noexcept;
+
   ReportTransactionSink& transaction_;
   std::unordered_map<trading::OrderId, OrderStateMachine> orders_;
 
-  mutable std::mutex queue_mutex_;
-  std::condition_variable_any not_empty_;
-  std::condition_variable not_full_;
-  std::vector<trading::MatchEvent> queue_;
-  std::size_t queue_head_{0};
-  std::size_t queue_size_{0};
+  const std::size_t queue_capacity_;
+  const std::size_t queue_index_mask_;
+  const bool use_index_mask_;
+  std::unique_ptr<QueueCell[]> queue_cells_;
+  alignas(64) std::atomic<std::size_t> enqueue_position_{0};
+  alignas(64) std::atomic<std::size_t> dequeue_position_{0};
+  alignas(64) std::atomic<std::uint8_t> single_slot_state_{0};
 };
 
 }  // namespace oms

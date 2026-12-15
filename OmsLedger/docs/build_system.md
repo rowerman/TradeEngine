@@ -9,7 +9,8 @@
 - 同级 `RaftPD` 的 `raftpd_metadata` 全局号段分配实现；
 - 同级 `PretradeRisk` 的账户初始状态契约与测试用 `riskgate` 目标；
 - GoogleTest 单元测试；
-- 可选的 `risk_awaiter_bench` 协程分配与延迟基准；
+- 可选的 `risk_awaiter_bench` 协程分配与延迟基准和
+  `report_dispatcher_bench` 百万笔回报分发基准；
 - 互斥的 ASan/TSan 构建选项。
 
 ## 依赖关系
@@ -47,6 +48,18 @@ cmake --build build-f23-bench --target risk_awaiter_bench
 ./build-f23-bench/risk_awaiter_bench
 ```
 
+构建百万笔回报分发基准：
+
+```bash
+cmake -S . -B build-f24-bench -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=OFF \
+  -DOMSLEDGER_ENABLE_FULL_CLUSTER_TEST=OFF \
+  -DOMSLEDGER_BUILD_BENCHMARKS=ON
+cmake --build build-f24-bench --target report_dispatcher_bench
+./build-f24-bench/report_dispatcher_bench
+```
+
 ## Sanitizer
 
 ASan 与 TSan 不能同时开启：
@@ -64,3 +77,5 @@ cmake -S . -B build-tsan -G Ninja -DOMSLEDGER_ENABLE_TSAN=ON
 - smoke test 必须实际调用 RaftProxy 客户端代码，不能只验证头文件可包含。
 - `risk_awaiter_bench` 通过全局 `operator new` 统计 C++ 堆分配，不能与
   Sanitizer 构建同时使用。
+- `report_dispatcher_bench` 默认执行 10 万笔预热和 100 万笔并发生产消费，
+  可传入 `events capacity` 调整规模。

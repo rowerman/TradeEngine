@@ -1,7 +1,10 @@
 #include "omsledger/coro/report_dispatcher.h"
+#include "trading_common/channel_concepts.h"
 
 #include <atomic>
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -17,6 +20,10 @@ constexpr trading::OrderId kTakerOrderId = 202;
 constexpr trading::AccountId kMakerAccountId = 11;
 constexpr trading::AccountId kTakerAccountId = 22;
 constexpr trading::SymbolId kSymbolId = 7;
+
+static_assert(
+    trading::OrderInputChannel<oms::ReportDispatcher,
+                               trading::MatchEvent>);
 
 class RecordingTransactionSink : public oms::ReportTransactionSink {
  public:
@@ -354,6 +361,53 @@ TEST(ReportDispatcherTest, QueueBlocksProducerWhenCapacityIsReached) {
   EXPECT_TRUE(finished.load(std::memory_order_acquire));
   ASSERT_TRUE(dispatcher.TryPop(event));
   EXPECT_TRUE(std::holds_alternative<trading::TradeEvent>(event));
+}
+
+TEST(ReportDispatcherTest, MultiProducerFifoIsPreservedForOneConsumer) {
+  constexpr std::size_t kProducerCount = 4;
+  constexpr std::uint64_t kEventsPerProducer = 10'000;
+  RecordingTransactionSink transaction;
+  oms::ReportDispatcher dispatcher(transaction, 64);
+  std::array<std::jthread, kProducerCount> producers;
+
+  for (std::size_t producer = 0; producer < kProducerCount;
+       ++producer) {
+    producers[producer] = std::jthread([&, producer](std::stop_token) {
+      for (std::uint64_t sequence = 0;
+           sequence < kEventsPerProducer; ++sequence) {
+        dispatcher.Enqueue(MakeAck(
+            (static_cast<std::uint64_t>(producer) << 32) |
+                sequence,
+            kMakerAccountId, trading::Side::kBuy));
+      }
+    });
+  }
+
+  std::array<std::uint64_t, kProducerCount> expected{};
+  std::uint64_t consumed = 0;
+  while (consumed <
+         kProducerCount * kEventsPerProducer) {
+    const std::optional<trading::MatchEvent> event =
+        dispatcher.WaitPop(std::stop_token{});
+    ASSERT_TRUE(event.has_value());
+    const auto& ack =
+        std::get<trading::OrderAckEvent>(*event);
+    const std::size_t producer =
+        static_cast<std::size_t>(ack.order_id >> 32);
+    const std::uint64_t sequence = ack.order_id & 0xffffffffULL;
+    ASSERT_LT(producer, kProducerCount);
+    ASSERT_EQ(sequence, expected[producer]);
+    ++expected[producer];
+    ++consumed;
+  }
+
+  for (auto& producer : producers) {
+    producer.join();
+  }
+  EXPECT_TRUE(dispatcher.empty());
+  for (const std::uint64_t count : expected) {
+    EXPECT_EQ(count, kEventsPerProducer);
+  }
 }
 
 TEST(ReportDispatcherTest, QueueRejectsZeroCapacity) {
