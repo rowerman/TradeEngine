@@ -2,9 +2,12 @@
 
 ## 职责
 
-- 从 MPSC 入口汇聚多个上游线程提交的 `OrderCommand`。
+- 从 MPSC 入口汇聚多个上游线程提交的 `OrderCommand`、时段切换和集合竞价
+  控制命令。
 - 由唯一 Sequencer 线程分配从配置起点开始的全局连续 `seq_num`。
 - 按 `symbol_id % N` 将 `SequencedCommand` 路由到独立的 SPSC shard 队列。
+- 时段切换使用同一个全局序号广播到全部 shard；集合竞价按标的所属 shard
+  路由。
 - 目标 shard 队列满时施加反压，不丢弃已定序命令。
 
 ## 依赖关系
@@ -28,4 +31,6 @@
 - 序号只能在命令成功进入目标 shard 队列后更新为已派发。
 - 路由变更必须保持全局定序；不得让多个线程同时分配 `seq_num`。
 - `SequencedCommand` 不得加入堆分配成员，以免破坏队列无锁传输。
+- 控制命令仍使用固定大小传输体，`SequencerInputQueue` 必须同时保持
+  `Push(OrderCommand)` 和新增控制入口的背压语义。
 - 队列成功推进后必须复位退避状态，避免后续短等待直接进入线程让出阶段。

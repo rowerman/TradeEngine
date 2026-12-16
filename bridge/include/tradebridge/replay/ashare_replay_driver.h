@@ -62,6 +62,11 @@ enum class AShareReplayScenario : std::uint8_t {
   kSelfTradeBuy,
   kAboveUpperLimitBuy,
   kInsufficientFundsBuy,
+  kOpeningAuctionBuy,
+  kOpeningAuctionSell,
+  kClosingAuctionBuy,
+  kClosingAuctionSell,
+  kCancelSelfTradeSell,
 };
 
 struct AShareReplayOrder {
@@ -83,18 +88,33 @@ struct AShareReplayOrderResult {
   bool as_expected{false};
 };
 
+struct AShareReplayAuctionResult {
+  trading::SessionPhase phase{trading::SessionPhase::kOpeningAuction};
+  trading::SymbolId symbol_id{0};
+  trading::Price reference_price{0};
+  std::optional<trading::Price> equilibrium_price;
+  trading::Qty executed_qty{0};
+  bool as_expected{false};
+};
+
 struct AShareReplayReport {
   std::size_t bars_loaded{0};
   std::size_t orders_generated{0};
   std::size_t orders_accepted{0};
   std::size_t orders_rejected{0};
   std::size_t unexpected_results{0};
+  std::size_t session_transitions{0};
+  std::size_t unexpected_auctions{0};
+  bool lifecycle_ok{false};
   std::vector<AShareReplayOrderResult> results;
+  std::vector<AShareReplayAuctionResult> auctions;
 
   [[nodiscard]] bool ok() const noexcept {
     return bars_loaded > 0 && orders_generated > 0 &&
            unexpected_results == 0 &&
-           results.size() == orders_generated;
+           results.size() == orders_generated &&
+           session_transitions == 5 && unexpected_auctions == 0 &&
+           auctions.size() == bars_loaded * 2 && lifecycle_ok;
   }
 };
 
@@ -126,10 +146,10 @@ class AShareReplayDriver {
   // 通过 Runtime 更新 RiskGate 配置和配置 KV。
   bool ApplyRiskConfig(TradingRuntime& runtime) const;
 
-  // 为每个最新日线生成一组覆盖全部场景的订单。
+  // 为每个最新日线生成连续竞价阶段的混合场景订单。
   [[nodiscard]] std::vector<AShareReplayOrder> BuildOrders() const;
 
-  // Runtime 必须已启动；订单逐笔等待结果，撤单引用此前订单号。
+  // Runtime 必须已启动；依次执行盘前、集合竞价、连续竞价和闭市。
   [[nodiscard]] AShareReplayReport Replay(
       TradingRuntime& runtime) const;
 

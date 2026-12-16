@@ -185,6 +185,7 @@ riskgate::RiskConfig MakeRiskConfig() {
   config.max_cancels_per_sec = 10'000;
   config.max_cancel_ratio_bps = 10'000;
   config.min_cancel_ratio_samples = 10'000;
+  config.price_cage_ratio_bps = 10'000;
   config.symbol_limits.emplace(
       kSymbolId,
       riskgate::SymbolLimitConfig{

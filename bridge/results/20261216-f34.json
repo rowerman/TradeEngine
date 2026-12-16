@@ -1,0 +1,16 @@
+{
+  "feature": "F3.4",
+  "bars_loaded": 1,
+  "orders_generated": 16,
+  "orders_accepted": 13,
+  "orders_rejected": 3,
+  "session_transitions": 5,
+  "auctions": 2,
+  "unexpected_results": 0,
+  "unexpected_auctions": 0,
+  "cash_conservation": true,
+  "position_conservation": true,
+  "l2_mirror": true,
+  "kline_volume": true,
+  "result": "PASS"
+}

@@ -15,10 +15,12 @@
 #include <utility>
 #include <variant>
 
+#include "matchcore/auction/call_auction.h"
 #include "matchcore/book/order_book.h"
 #include "matchcore/common/spsc_queue.h"
 #include "matchcore/engine/sequencer.h"
 #include "matchcore/persist/recovery_loader.h"
+#include "matchcore/session/trading_session_fsm.h"
 
 namespace matchcore {
 
@@ -40,6 +42,8 @@ class MatchingShard {
   using InputQueue = SequencerChannel<InputCapacity>;
   using OutputQueue = SpscRingBuffer<ShardOutput, OutputCapacity>;
   using Book = OrderBook<OrderCapacity>;
+  using CallAuctionCompletionSink =
+      std::function<void(std::uint64_t, const CallAuctionResult&)>;
   using FeedSequenceProvider = std::function<trading::SeqNum()>;
   using size_type = std::size_t;
   static constexpr size_type kSnapshotOrdersPerStep = 256;
@@ -48,8 +52,13 @@ class MatchingShard {
   explicit MatchingShard(
       InputQueue& input,
       trading::SpinWaitPolicy wait_policy =
-          trading::SpinWaitPolicy::kTiered)
-      : input_(input), sink_(output_, wait_policy), wait_(wait_policy) {}
+          trading::SpinWaitPolicy::kTiered,
+      trading::SessionPhase initial_phase =
+          trading::SessionPhase::kContinuous)
+      : input_(input),
+        sink_(output_, wait_policy),
+        session_fsm_(initial_phase),
+        wait_(wait_policy) {}
 
   MatchingShard(const MatchingShard&) = delete;
   MatchingShard& operator=(const MatchingShard&) = delete;
@@ -67,6 +76,12 @@ class MatchingShard {
     for (const trading::SymbolId symbol_id : symbol_ids) {
       RegisterSymbol(symbol_id);
     }
+  }
+
+  // 仅用于运行时装配；集合竞价控制完成后同步回报结果。
+  void SetCallAuctionCompletionSink(
+      CallAuctionCompletionSink sink) {
+    call_auction_completion_ = std::move(sink);
   }
 
   // 启动前安装恢复后的订单簿和已有快照世代。
@@ -111,6 +126,27 @@ class MatchingShard {
       return false;
     }
 
+    if (sequenced.kind ==
+        SequencerCommandKind::kSessionTransition) {
+      sink_.SetSequence(sequenced.seq_num);
+      static_cast<void>(session_fsm_.TransitionTo(
+          static_cast<trading::SessionPhase>(
+              sequenced.command.meta.session_phase),
+          sequenced.seq_num, sequenced.command.timestamp_ns));
+      last_seq_num_.store(sequenced.seq_num,
+                          std::memory_order_relaxed);
+      processed_count_.fetch_add(1, std::memory_order_relaxed);
+      return true;
+    }
+
+    if (sequenced.kind == SequencerCommandKind::kCallAuction) {
+      ProcessCallAuction(sequenced);
+      last_seq_num_.store(sequenced.seq_num,
+                          std::memory_order_relaxed);
+      processed_count_.fetch_add(1, std::memory_order_relaxed);
+      return true;
+    }
+
     if (persistence_sink_ != nullptr &&
         !persistence_sink_->PublishJournal(
             sequenced.command.symbol_id, sequenced.seq_num,
@@ -119,8 +155,7 @@ class MatchingShard {
     }
 
     sink_.SetSequence(sequenced.seq_num);
-    BookFor(sequenced.command.symbol_id)
-        .Process(sequenced.command, sequenced.seq_num, sink_);
+    ProcessOrderCommand(sequenced);
     last_seq_num_.store(sequenced.seq_num, std::memory_order_relaxed);
     processed_count_.fetch_add(1, std::memory_order_relaxed);
     ++commands_since_snapshot_;
@@ -230,6 +265,51 @@ class MatchingShard {
                 .first->second;
   }
 
+  void ProcessOrderCommand(const SequencedCommand& sequenced) {
+    Book& book = BookFor(sequenced.command.symbol_id);
+    const trading::OrderCommand& command = sequenced.command;
+    if (command.cmd_type == trading::CmdType::kNewOrder) {
+      if (!session_fsm_.CanAcceptOrder(command.order_type)) {
+        sink_.OnMatchEvent(detail::MakeRejectedEvent(
+            command, trading::RejectReason::kInvalidOrder));
+        return;
+      }
+      if (session_fsm_.phase() == trading::SessionPhase::kPreOpen ||
+          session_fsm_.phase() ==
+              trading::SessionPhase::kOpeningAuction ||
+          session_fsm_.phase() ==
+              trading::SessionPhase::kClosingAuction) {
+        static_cast<void>(book.StageCallAuctionOrder(
+            command, sequenced.seq_num, sink_));
+        return;
+      }
+    } else if (command.cmd_type ==
+               trading::CmdType::kCancelOrder) {
+      if (!session_fsm_.CanCancelOrder()) {
+        sink_.OnMatchEvent(detail::MakeRejectedEvent(
+            command, trading::RejectReason::kInvalidOrder));
+        return;
+      }
+    }
+    static_cast<void>(
+        book.Process(command, sequenced.seq_num, sink_));
+  }
+
+  void ProcessCallAuction(const SequencedCommand& sequenced) {
+    sink_.SetSequence(sequenced.seq_num);
+    CallAuctionResult result;
+    const trading::OrderCommand& command = sequenced.command;
+    const auto book = books_.find(command.symbol_id);
+    if (book != books_.end()) {
+      result = ExecuteCallAuction(
+          *book->second, command.price, sink_,
+          command.timestamp_ns);
+    }
+    if (call_auction_completion_) {
+      call_auction_completion_(command.req_id, result);
+    }
+  }
+
   struct SnapshotCapture {
     trading::SymbolId symbol_id{0};
     std::uint64_t snap_id{0};
@@ -323,6 +403,8 @@ class MatchingShard {
   InputQueue& input_;
   OutputQueue output_;
   OutputSink sink_;
+  TradingSessionFSM session_fsm_;
+  CallAuctionCompletionSink call_auction_completion_;
   std::unordered_map<trading::SymbolId, std::unique_ptr<Book>> books_;
   std::unordered_map<trading::SymbolId, std::uint64_t>
       snapshot_generations_;

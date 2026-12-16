@@ -33,11 +33,18 @@
 - `RecoveryCursor()`：读取恢复后的下一订单定序号和下一行情序号。
 - `Start()`：一次性启动全部线程；失败或重复启动返回 `false`。
 - `UpdateRiskConfig()`：原子更新 RiskGate 内存配置并写入配置 KV。
+- `TransitionSession()`：按相邻顺序切换撮合时段，并向全部 MatchingShard
+  广播控制命令。
+- `ExecuteCallAuction()`：仅在开盘或收盘竞价阶段执行指定标的竞价，同步等待
+  目标分片返回平衡价和成交量。
+- `session_phase()`：读取运行时当前交易时段。
 - `Submit()`：提交新单或撤单，返回 `std::future<OrderPipelineResult>`。
 - `Shutdown()`：停止接单、排空链路并回收线程；重复调用安全。
 - `Stats()`：读取各环节累计事件数和行情连续性指标。
 - `GetL2Snapshot()`：读取 FeedHub 当前 Top-N 盘口副本。
 - `CaptureAuditSnapshot()`：Runtime 停机后导出账户、两套 L2 和两路成交量。
+- `TradingRuntimeOptions::initial_session_phase`：指定撮合初始时段，默认
+  `kContinuous` 保持普通接单兼容；完整交易日回放必须设为 `kPreOpen`。
 - `TradingRuntimeOptions::feed_transport`：选择行情桥接模式，默认进程内运行。
 
 ## 调用关系
@@ -75,6 +82,10 @@ F1.1 端到端测试执行 100 笔限价、市价、IOC、FOK 和撤单指令，
 - 修改队列容量时同步检查背压、Egress 队列类型和停机排空逻辑。
 - `ReportDispatcher` 的订单注册与派发由同一把运行时锁串行化，不能绕过。
 - FeedHub 消费线程依赖 Egress 的全局连续 `feed_seq_num`，不能重新编号。
+- 时段切换和集合竞价控制命令与订单共用 Sequencer 队列，保证盘前挂单先于
+  开盘竞价、连续订单先于收盘竞价。
+- 本地 Egress 的集合竞价帧允许短暂交叉，FeedHub 消费必须使用权威增量入口；
+  外部不可信帧仍走严格非交叉校验。
 - 网络回放只承载 Egress 当前的 L2 更新和成交帧，`snapshot_id` 非零的恢复
   快照不能在回环协议中静默丢失。
 - 新增外部线程时必须纳入 `Shutdown()`，并保证先停止生产者再停止消费者。

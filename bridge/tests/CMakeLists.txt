@@ -142,6 +142,40 @@ set_tests_properties(
 )
 
 add_executable(
+  session_auction_integration_test
+  session_auction_integration_test.cc
+)
+
+target_link_libraries(
+  session_auction_integration_test
+  PRIVATE
+    tradebridge::replay
+    tradebridge::audit
+    GTest::gtest_main
+)
+
+target_compile_options(
+  session_auction_integration_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_test(
+  NAME session_auction_integration_test
+  COMMAND session_auction_integration_test
+)
+set_tests_properties(
+  session_auction_integration_test
+  PROPERTIES
+    ENVIRONMENT
+      "TRADEBRIDGE_F3_4_RESULT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../results/20261216-f34.json"
+    TIMEOUT 180
+)
+
+add_executable(
   system_invariant_auditor_test
   audit/system_invariant_auditor_test.cc
 )

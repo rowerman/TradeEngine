@@ -20,7 +20,7 @@
 
 * **四阶段启动恢复屏障（`RecoveryOrchestrator`）**：强制执行“Raft 集群健康检查 → OMS 权威账本恢复并灌入 RiskGate → MatchCore 快照重放并同步初始 L2 至 FeedHub → 打开接单闸门”。
 
-* **A 股日线合成订单流驱动器（`AShareReplayDriver`）**：通过公共日线端口读取本地 DuckDB `md.daily_bar`，按昨收价自动注入 `RiskGate` 涨跌停配置，按日内 `Open/High/Low/Close/Volume` 生成含限价/市价/IOC/FOK/撤单的逼真委托流。
+* **A 股完整交易日驱动器（`AShareReplayDriver`）**：通过公共日线端口读取本地 DuckDB `md.daily_bar`，按昨收价注入 `RiskGate` 涨跌停和价格笼子配置；先提交盘前/开盘竞价限价单并以日线 `Open` 执行集合竞价，再运行限价/市价/IOC/FOK/撤单连续流，最后以日线 `Close` 执行收盘集合竞价并进入闭市审计。
 
 * **跨模块混沌与不变量审计器（`SystemInvariantAuditor`）**：联动 `RaftProxy` 与 `KV-store` 真实集群，在高压交易期间注入 Leader `kill -9` 与交易进程重启，结束后执行全系统三方交叉对账。
 

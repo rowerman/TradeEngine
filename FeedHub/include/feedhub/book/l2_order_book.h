@@ -65,6 +65,12 @@ class L2OrderBook {
       trading::SeqNum feed_seq_num,
       std::uint64_t timestamp_ns);
 
+  // 应用本地撮合器发出的权威增量，允许集合竞价帧序列短暂跨价。
+  [[nodiscard]] bool ApplyDeltaAuthoritative(
+      const trading::L2LevelDelta& delta,
+      trading::SeqNum feed_seq_num,
+      std::uint64_t timestamp_ns);
+
   // 进入恢复状态；后续增量暂存，实时查询返回空盘口。
   void BeginRecovery();
 
@@ -117,7 +123,12 @@ class L2OrderBook {
   [[nodiscard]] static bool ApplyDeltaToLevels(
       const trading::L2LevelDelta& delta,
       BidLevels* bids,
-      AskLevels* asks);
+      AskLevels* asks, bool reject_crossed);
+  [[nodiscard]] bool ApplyDeltaInternal(
+      const trading::L2LevelDelta& delta,
+      trading::SeqNum feed_seq_num,
+      std::uint64_t timestamp_ns,
+      bool reject_crossed);
   [[nodiscard]] bool DeltaAffectsTopN(
       const trading::L2LevelDelta& delta) const;
   [[nodiscard]] L2Snapshot BuildSnapshotLocked() const;

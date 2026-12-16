@@ -17,15 +17,60 @@
 
 namespace matchcore {
 
-// 带全局定序号的订单命令，作为 Sequencer 到 MatchingShard 的传输单元。
+enum class SequencerCommandKind : std::uint8_t {
+  kOrder = 0,
+  kSessionTransition = 1,
+  kCallAuction = 2,
+};
+
+// Sequencer 入口同时承载订单和内部生命周期控制命令。
+struct alignas(8) SequencerInput {
+  SequencerCommandKind kind{SequencerCommandKind::kOrder};
+  std::array<std::uint8_t, 7> reserved{};
+  trading::OrderCommand command{};
+};
+
+static_assert(std::is_trivially_copyable_v<SequencerInput>);
+static_assert(sizeof(SequencerInput) == 192);
+static_assert(alignof(SequencerInput) == 64);
+
+// 带全局定序号的命令，作为 Sequencer 到 MatchingShard 的传输单元。
 struct alignas(8) SequencedCommand {
   trading::SeqNum seq_num{0};
+  SequencerCommandKind kind{SequencerCommandKind::kOrder};
+  std::array<std::uint8_t, 7> reserved{};
   trading::OrderCommand command{};
 };
 
 static_assert(std::is_trivially_copyable_v<SequencedCommand>);
 static_assert(sizeof(SequencedCommand) == 192);
 static_assert(alignof(SequencedCommand) == 64);
+
+// 订单入口适配器保持 Push(OrderCommand) 契约，同时允许运行时提交控制命令。
+template <std::size_t Capacity>
+class SequencerInputQueue {
+ public:
+  [[nodiscard]] bool Push(
+      const trading::OrderCommand& command) noexcept {
+    return queue_.Push({
+        .kind = SequencerCommandKind::kOrder,
+        .reserved = {},
+        .command = command,
+    });
+  }
+
+  [[nodiscard]] bool Push(const SequencerInput& input) noexcept {
+    return queue_.Push(input);
+  }
+
+  std::size_t PopBatch(std::vector<SequencerInput>& output,
+                       std::size_t max_items) {
+    return queue_.PopBatch(output, max_items);
+  }
+
+ private:
+  MpscQueue<SequencerInput, Capacity> queue_;
+};
 
 // N 个 shard 共用的单生产者单消费者命令通道。
 template <std::size_t Capacity>
@@ -38,7 +83,7 @@ template <std::size_t ShardCount, std::size_t InputCapacity = 4096,
   requires(ShardCount > 0) && (BatchSize > 0)
 class Sequencer {
  public:
-  using InputQueue = MpscQueue<trading::OrderCommand, InputCapacity>;
+  using InputQueue = SequencerInputQueue<InputCapacity>;
   using OutputQueue = SequencerChannel<ShardQueueCapacity>;
   using size_type = std::size_t;
 
@@ -67,21 +112,64 @@ class Sequencer {
     return input_.Push(command);
   }
 
+  // 广播交易时段切换；返回 false 表示入口队列已满。
+  [[nodiscard]] bool SubmitSessionTransition(
+      trading::SessionPhase next_phase,
+      std::uint64_t timestamp_ns) noexcept {
+    trading::OrderCommand control;
+    control.timestamp_ns = timestamp_ns;
+    control.meta.session_phase =
+        static_cast<std::uint8_t>(next_phase);
+    return input_.Push({
+        .kind = SequencerCommandKind::kSessionTransition,
+        .reserved = {},
+        .command = control,
+    });
+  }
+
+  // 向目标标的分片提交一次集合竞价控制；返回 false 表示入口队列已满。
+  [[nodiscard]] bool SubmitCallAuction(
+      std::uint64_t control_id, trading::SymbolId symbol_id,
+      trading::Price reference_price,
+      std::uint64_t timestamp_ns) noexcept {
+    trading::OrderCommand control;
+    control.req_id = control_id;
+    control.symbol_id = symbol_id;
+    control.price = reference_price;
+    control.timestamp_ns = timestamp_ns;
+    return input_.Push({
+        .kind = SequencerCommandKind::kCallAuction,
+        .reserved = {},
+        .command = control,
+    });
+  }
+
   // 单线程批量定序和路由；目标 shard 队列满时等待消费者释放空间。
   size_type DispatchBatch(size_type max_commands = BatchSize) {
     const size_type batch_limit =
         std::min(max_commands, input_batch_.capacity());
     const size_type received = input_.PopBatch(input_batch_, batch_limit);
 
-    for (const auto& command : input_batch_) {
+    for (const SequencerInput& input : input_batch_) {
       const trading::SeqNum seq_num = next_seq_num_++;
       const SequencedCommand sequenced{
           .seq_num = seq_num,
-          .command = command,
+          .kind = input.kind,
+          .reserved = {},
+          .command = input.command,
       };
-      OutputQueue& target = shard_queues_[command.symbol_id % ShardCount];
-      while (!target.TryPush(sequenced)) {
-        wait_.Wait();
+      if (input.kind == SequencerCommandKind::kSessionTransition) {
+        for (OutputQueue& target : shard_queues_) {
+          while (!target.TryPush(sequenced)) {
+            wait_.Wait();
+          }
+        }
+      } else {
+        OutputQueue& target =
+            shard_queues_[input.command.symbol_id % ShardCount];
+        while (!target.TryPush(sequenced)) {
+          wait_.Wait();
+        }
       }
       wait_.Reset();
       last_dispatched_seq_num_.store(seq_num, std::memory_order_relaxed);
@@ -126,7 +214,7 @@ class Sequencer {
   std::array<OutputQueue, ShardCount> shard_queues_{};
   trading::SeqNum next_seq_num_;
   std::atomic<trading::SeqNum> last_dispatched_seq_num_{0};
-  std::vector<trading::OrderCommand> input_batch_;
+  std::vector<SequencerInput> input_batch_;
   trading::SpinWait wait_;
 };
 

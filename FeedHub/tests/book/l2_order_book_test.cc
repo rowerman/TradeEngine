@@ -176,6 +176,27 @@ TEST(L2OrderBookTest, RejectsInvalidAndCrossingDeltasAtomically) {
   EXPECT_EQ(snapshot.asks[0].price, 110);
 }
 
+TEST(L2OrderBookTest, AuthoritativeDeltaAllowsAuctionCrossingState) {
+  feedhub::L2OrderBook book{1};
+  ASSERT_TRUE(book.ApplyDeltaAuthoritative(
+      MakeLevel(trading::Side::kBuy, 100, 10, 1), 1, 1));
+  ASSERT_TRUE(book.ApplyDeltaAuthoritative(
+      MakeLevel(trading::Side::kSell, 100, 10, 1), 2, 2));
+
+  const feedhub::L2Snapshot crossed = book.GetTopN();
+  EXPECT_EQ(crossed.bid_count, 1U);
+  EXPECT_EQ(crossed.ask_count, 1U);
+  EXPECT_EQ(crossed.bids[0].price, 100);
+  EXPECT_EQ(crossed.asks[0].price, 100);
+
+  ASSERT_TRUE(book.ApplyDeltaAuthoritative(
+      MakeLevel(trading::Side::kSell, 100, 0, 0), 3, 3));
+  const feedhub::L2Snapshot settled = book.GetTopN();
+  EXPECT_EQ(settled.bid_count, 1U);
+  EXPECT_EQ(settled.ask_count, 0U);
+  EXPECT_EQ(settled.last_feed_seq_num, 3U);
+}
+
 TEST(L2OrderBookTest, SamplesByMarketTimeWithoutDuplicatePeriods) {
   feedhub::L2OrderBook book{1};
   std::vector<feedhub::L2Snapshot> samples;

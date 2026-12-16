@@ -43,6 +43,10 @@
 通过。TSan 使用 2,000 笔订单验证 Runtime 快照采集与审计并发路径，四项全部
 通过。结果保存在 `results/20261210-4-*`。
 
+F3.4 完整交易日回放进一步覆盖盘前、开收盘集合竞价、连续竞价和闭市，资金
+守恒、持仓守恒、L2 镜像及 OMS/FeedHub/MatchCore 成交量一致性全部通过。
+结果保存在 `results/20261216-f34.json`。
+
 ## 修改注意
 
 - `CaptureAuditSnapshot()` 不能在 Runtime 运行中调用。

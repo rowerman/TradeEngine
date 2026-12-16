@@ -42,6 +42,22 @@ bool L2OrderBook::ApplyDelta(
     const trading::L2LevelDelta& delta,
     trading::SeqNum feed_seq_num,
     std::uint64_t timestamp_ns) {
+  return ApplyDeltaInternal(
+      delta, feed_seq_num, timestamp_ns, true);
+}
+
+bool L2OrderBook::ApplyDeltaAuthoritative(
+    const trading::L2LevelDelta& delta,
+    trading::SeqNum feed_seq_num,
+    std::uint64_t timestamp_ns) {
+  return ApplyDeltaInternal(
+      delta, feed_seq_num, timestamp_ns, false);
+}
+
+bool L2OrderBook::ApplyDeltaInternal(
+    const trading::L2LevelDelta& delta,
+    trading::SeqNum feed_seq_num,
+    std::uint64_t timestamp_ns, bool reject_crossed) {
   if (delta.symbol_id != symbol_id_ || !IsValidDeltaShape(delta)) {
     return false;
   }
@@ -69,7 +85,8 @@ bool L2OrderBook::ApplyDelta(
 
     const bool affects_top =
         DeltaAffectsTopN(delta);
-    if (!ApplyDeltaToLevels(delta, &bids_, &asks_)) {
+    if (!ApplyDeltaToLevels(
+            delta, &bids_, &asks_, reject_crossed)) {
       return false;
     }
 
@@ -177,7 +194,8 @@ bool L2OrderBook::CompleteRecovery(
   std::uint64_t last_timestamp = timestamp_ns;
   for (const L2RecoveryDelta& event : merged) {
     if (event.feed_seq_num <= last_seq ||
-        !ApplyDeltaToLevels(event.delta, &rebuilt_bids, &rebuilt_asks)) {
+        !ApplyDeltaToLevels(
+            event.delta, &rebuilt_bids, &rebuilt_asks, true)) {
       return false;
     }
     last_seq = event.feed_seq_num;
@@ -332,8 +350,8 @@ bool L2OrderBook::BuildLevelsFromSnapshot(
 bool L2OrderBook::ApplyDeltaToLevels(
     const trading::L2LevelDelta& delta,
     BidLevels* bids,
-    AskLevels* asks) {
-  if (delta.new_total_qty > 0) {
+    AskLevels* asks, bool reject_crossed) {
+  if (reject_crossed && delta.new_total_qty > 0) {
     if (delta.side == trading::Side::kBuy && !asks->empty() &&
         delta.price >= asks->begin()->first) {
       return false;

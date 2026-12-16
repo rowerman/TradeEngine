@@ -207,6 +207,7 @@ concept EventOutputChannel = requires(Ch& ch, const T& item) {
 - **交易时段状态机（`TradingSessionFSM`）**：维护 `kPreOpen → kOpeningAuction → kContinuous → kBreak → kClosingAuction → kClosed` 的单向相邻迁移；盘前和两类集合竞价只允许限价单，连续竞价允许全部订单类型，休市和闭市拒绝新单，只有盘前与连续竞价允许撤单。合法迁移生成公共 `SessionTransitionEvent`，携带前后状态、定序号、时间戳和 `meta`，同步广播给当前监听器。
 - **集合竞价撮合算法（`CallAuctionEngine`）**：集合竞价阶段通过只挂不撮入口接收带全局序号的限价单；以盘口实际限价为候选价，按“最大成交量 → 最小未成交量 → 最接近参考价”选择平衡价，前三项仍并列时选择较低价格。撮合时买卖双方分别按价格优先、时间优先配对，所有成交统一使用平衡价；逐笔成交前先发布双方 L2 增量，未成交和部分成交订单保留原节点、原定序直接进入连续竞价。
 - **风控规则扩展**：直接基于批次 2 定型后的零拷贝 `RiskRule` Concept，在 `RiskPipeline` 中新增 `PriceCageRule` 与 `CancelRatioRule`。价格笼子使用配置快照中的标的昨收价和全局比例（默认 200 BPS），以 `__int128` 做闭区间精确整数比较；撤单比复用账户滑动窗口，将本次撤单计入后按最小样本和 BPS 阈值判断。两条规则通过时不写入 `RiskDecision`，并接入 `RiskShard` 静态规则链。
+- **完整交易日联调（`AShareReplayDriver`）**：通过 `TradingRuntime` 控制接口按相邻顺序驱动六个交易时段；时段切换与集合竞价控制命令复用 Sequencer 定序通道，MatchingShard 根据当前时段执行只挂不撮、连续撮合或统一价批量撮合。开盘与收盘竞价分别以日线 Open、Close 为参考价，结束后停机采账，由 `SystemInvariantAuditor` 校验资金、盘口和成交/K 线成交量一致性。
 
 ### 4.4 批次 4：基于 SHM `mmap` 的低延迟定序事件总线与确定性回放（Sequenced Event Bus）
 

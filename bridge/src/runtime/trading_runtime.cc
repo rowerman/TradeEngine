@@ -25,6 +25,7 @@
 #include "feedhub/protocol/gap_detector.h"
 #include "matchcore/engine/matching_shard.h"
 #include "matchcore/engine/sequencer.h"
+#include "matchcore/session/trading_session_fsm.h"
 #include "omsledger/integration/matchcore_event_adapter.h"
 #include "raftpd/metadata/id_allocator.h"
 #include "riskgate/gateway/matchcore_event_adapter.h"
@@ -151,6 +152,42 @@ class RuntimeWorkingStore final : public oms::OrderWorkingStore {
   std::mutex& report_mutex_;
 };
 
+class CallAuctionWaiter {
+ public:
+  std::uint64_t Allocate() {
+    std::lock_guard lock(mutex_);
+    return next_id_++;
+  }
+
+  void Complete(std::uint64_t control_id,
+                const matchcore::CallAuctionResult& result) {
+    {
+      std::lock_guard lock(mutex_);
+      results_.insert_or_assign(control_id, result);
+    }
+    completed_.notify_all();
+  }
+
+  matchcore::CallAuctionResult Wait(std::uint64_t control_id) {
+    std::unique_lock lock(mutex_);
+    completed_.wait(lock, [this, control_id] {
+      return results_.contains(control_id);
+    });
+    const auto result = results_.find(control_id);
+    matchcore::CallAuctionResult value = result->second;
+    results_.erase(result);
+    return value;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable completed_;
+  std::unordered_map<std::uint64_t,
+                     matchcore::CallAuctionResult>
+      results_;
+  std::uint64_t next_id_{1};
+};
+
 }  // namespace
 
 struct TradingRuntime::Impl {
@@ -165,7 +202,9 @@ struct TradingRuntime::Impl {
          trading::SeqNum first_order_seq_num,
          trading::SeqNum first_feed_seq_num,
          matchcore::SnapshotPersistenceSink* persistence,
-         std::size_t snapshot_interval)
+         std::size_t snapshot_interval,
+         trading::SessionPhase initial_session_phase,
+         CallAuctionWaiter& call_auction_waiter)
         : sequencer(first_order_seq_num),
           risk_gateway(config_store, sequencer.input_queue()),
           matchcore_sink(risk_gateway),
@@ -178,8 +217,16 @@ struct TradingRuntime::Impl {
           risk_event_sink(risk_gateway) {
       queues.fill(nullptr);
       for (std::size_t index = 0; index < kMatchShardCount; ++index) {
-        shards[index] =
-            std::make_unique<MatchShard>(sequencer.ShardQueue(index));
+        shards[index] = std::make_unique<MatchShard>(
+            sequencer.ShardQueue(index),
+            trading::SpinWaitPolicy::kTiered,
+            initial_session_phase);
+        shards[index]->SetCallAuctionCompletionSink(
+            [&call_auction_waiter](
+                std::uint64_t control_id,
+                const matchcore::CallAuctionResult& result) {
+              call_auction_waiter.Complete(control_id, result);
+            });
         queues[index] = &shards[index]->output_queue();
       }
       egress = std::make_unique<matchcore::EgressRouter>(
@@ -236,12 +283,15 @@ struct TradingRuntime::Impl {
         snapshot_writer(MakeSnapshotWriter(
             options.match_snapshot_backend,
             options.match_snapshot_interval)),
+        call_auction_waiter(),
+        session_fsm(options.initial_session_phase),
         core(std::make_unique<Core>(
             config_store, idempotency, pending_risk, fee_terms,
             working_store_bridge, feed_bridge, oms_event_sink,
             trade_id_allocator, options.first_order_seq_num,
             options.first_feed_seq_num, snapshot_writer.get(),
-            options.match_snapshot_interval)),
+            options.match_snapshot_interval,
+            options.initial_session_phase, call_auction_waiter)),
         gap_detector(std::make_unique<feedhub::GapDetector>(
             options.first_feed_seq_num)),
         initial_order_seq_num(options.first_order_seq_num),
@@ -493,7 +543,7 @@ struct TradingRuntime::Impl {
           (frame.flags & trading::kMarketFeedFlagDelete) != 0
               ? 0
               : frame.qty;
-      static_cast<void>(book->ApplyDelta(
+      static_cast<void>(book->ApplyDeltaAuthoritative(
           {
               .symbol_id = frame.symbol_id,
               .side = frame.side,
@@ -685,7 +735,8 @@ struct TradingRuntime::Impl {
           working_store_bridge, feed_bridge, oms_event_sink,
           trade_id_allocator_, next_order_seq_num,
           next_feed_seq_num, snapshot_writer.get(),
-          match_snapshot_interval);
+          match_snapshot_interval, session_fsm.phase(),
+          call_auction_waiter);
     } catch (...) {
       return false;
     }
@@ -757,6 +808,48 @@ struct TradingRuntime::Impl {
   TradingRuntimeRecoveryCursor RecoveryCursor() const {
     std::lock_guard lock(lifecycle_mutex);
     return cursor;
+  }
+
+  bool TransitionSession(trading::SessionPhase next_phase,
+                         std::uint64_t timestamp_ns) {
+    std::lock_guard lock(lifecycle_mutex);
+    if (!accepting.load(std::memory_order_acquire) || stopped ||
+        !session_fsm.TransitionTo(
+            next_phase, ++session_transition_seq_, timestamp_ns)) {
+      return false;
+    }
+    while (!core->sequencer.SubmitSessionTransition(
+        next_phase, timestamp_ns)) {
+      std::this_thread::yield();
+    }
+    return true;
+  }
+
+  std::optional<matchcore::CallAuctionResult> ExecuteCallAuction(
+      trading::SymbolId symbol_id, trading::Price reference_price,
+      std::uint64_t timestamp_ns) {
+    std::lock_guard lock(lifecycle_mutex);
+    if (!accepting.load(std::memory_order_acquire) || stopped ||
+        symbol_id == 0 || reference_price <= 0 ||
+        (session_fsm.phase() !=
+             trading::SessionPhase::kOpeningAuction &&
+         session_fsm.phase() !=
+             trading::SessionPhase::kClosingAuction)) {
+      return std::nullopt;
+    }
+
+    const std::uint64_t control_id =
+        call_auction_waiter.Allocate();
+    while (!core->sequencer.SubmitCallAuction(
+        control_id, symbol_id, reference_price, timestamp_ns)) {
+      std::this_thread::yield();
+    }
+    return call_auction_waiter.Wait(control_id);
+  }
+
+  trading::SessionPhase session_phase() const noexcept {
+    std::lock_guard lock(lifecycle_mutex);
+    return session_fsm.phase();
   }
 
   TradingRuntimeStats Stats() const {
@@ -932,6 +1025,8 @@ struct TradingRuntime::Impl {
   bool recovery_committed{false};
   const std::size_t match_snapshot_interval;
   std::unique_ptr<matchcore::AsyncSnapshotWriter> snapshot_writer;
+  CallAuctionWaiter call_auction_waiter;
+  matchcore::TradingSessionFSM session_fsm;
   std::unique_ptr<Core> core;
   std::unique_ptr<feedhub::GapDetector> gap_detector;
   const trading::SeqNum initial_order_seq_num;
@@ -957,6 +1052,7 @@ struct TradingRuntime::Impl {
   std::vector<std::unique_ptr<raftproxy::Task<void>>> submission_tasks;
   bool started{false};
   bool stopped{false};
+  trading::SeqNum session_transition_seq_{0};
 
   std::jthread feed_thread;
   std::jthread report_thread;
@@ -1037,6 +1133,24 @@ bool TradingRuntime::Start() { return impl_->Start(); }
 bool TradingRuntime::UpdateRiskConfig(
     const riskgate::RiskConfig& config) {
   return impl_->config_store.Update(config);
+}
+
+bool TradingRuntime::TransitionSession(
+    trading::SessionPhase next_phase,
+    std::uint64_t timestamp_ns) {
+  return impl_->TransitionSession(next_phase, timestamp_ns);
+}
+
+std::optional<matchcore::CallAuctionResult>
+TradingRuntime::ExecuteCallAuction(
+    trading::SymbolId symbol_id, trading::Price reference_price,
+    std::uint64_t timestamp_ns) {
+  return impl_->ExecuteCallAuction(
+      symbol_id, reference_price, timestamp_ns);
+}
+
+trading::SessionPhase TradingRuntime::session_phase() const noexcept {
+  return impl_->session_phase();
 }
 
 void TradingRuntime::Shutdown() { impl_->Shutdown(); }

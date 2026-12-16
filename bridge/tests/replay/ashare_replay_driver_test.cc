@@ -179,7 +179,9 @@ struct Harness {
             },
             64),
         runtime_(config_client_, risk_config_, idempotency_store_,
-                 allocator_, fees_, working_, reports_, trade_ids_) {}
+                 allocator_, fees_, working_, reports_, trade_ids_,
+                 {.initial_session_phase =
+                      trading::SessionPhase::kPreOpen}) {}
 
   MemoryConfigClient config_client_;
   riskgate::RiskConfig risk_config_;
@@ -319,6 +321,9 @@ void WriteResultFile(const tradebridge::AShareReplayReport& report,
          << ",\n"
          << "  \"unexpected_results\": "
          << report.unexpected_results << ",\n"
+         << "  \"session_transitions\": "
+         << report.session_transitions << ",\n"
+         << "  \"auctions\": " << report.auctions.size() << ",\n"
          << "  \"orders\": [\n";
   for (std::size_t index = 0; index < report.results.size(); ++index) {
     const tradebridge::AShareReplayOrderResult& result =
@@ -363,6 +368,7 @@ TEST(AShareReplayDriverTest, LoadsBarsAndBuildsTenPercentLimits) {
             trading::ToFixedPrice(11.0));
   EXPECT_EQ(limit->second.lower_limit_price,
             trading::ToFixedPrice(9.0));
+  EXPECT_EQ(config.price_cage_ratio_bps, 700U);
 }
 
 TEST(AShareReplayDriverTest, InfersTwentyPercentForChiNext) {
@@ -448,16 +454,20 @@ TEST(AShareReplayDriverTest, ReplaysMixedOrdersThroughRiskGate) {
   harness.runtime_.Shutdown();
 
   EXPECT_EQ(report.bars_loaded, 1U);
-  EXPECT_EQ(report.orders_generated, 11U);
-  EXPECT_EQ(report.orders_accepted, 8U);
+  EXPECT_EQ(report.orders_generated, 16U);
+  EXPECT_EQ(report.orders_accepted, 13U);
   EXPECT_EQ(report.orders_rejected, 3U);
   EXPECT_EQ(report.unexpected_results, 0U);
-  ASSERT_EQ(report.results.size(), 11U);
-  EXPECT_EQ(report.results[8].reject_reason,
-            trading::RejectReason::kSelfTrade);
-  EXPECT_EQ(report.results[9].reject_reason,
-            trading::RejectReason::kPriceOutsideLimit);
+  EXPECT_EQ(report.session_transitions, 5U);
+  EXPECT_EQ(report.auctions.size(), 2U);
+  EXPECT_TRUE(report.lifecycle_ok);
+  EXPECT_EQ(report.unexpected_auctions, 0U);
+  ASSERT_EQ(report.results.size(), 16U);
   EXPECT_EQ(report.results[10].reject_reason,
+            trading::RejectReason::kSelfTrade);
+  EXPECT_EQ(report.results[11].reject_reason,
+            trading::RejectReason::kPriceOutsideLimit);
+  EXPECT_EQ(report.results[12].reject_reason,
             trading::RejectReason::kInsufficientFunds);
   EXPECT_TRUE(report.ok());
   WriteResultFile(report, "memory_daily_bar_source");

@@ -8,6 +8,7 @@
 #include <span>
 
 #include "feedhub/book/l2_order_book.h"
+#include "matchcore/auction/call_auction.h"
 #include "matchcore/engine/egress_router.h"
 #include "matchcore/persist/kv_snapshot_store.h"
 #include "omsledger/coro/order_pipeline.h"
@@ -30,6 +31,8 @@ struct TradingRuntimeOptions {
   FeedBridgeMode feed_transport{FeedBridgeMode::kInProcess};
   trading::SeqNum first_order_seq_num{1};
   trading::SeqNum first_feed_seq_num{1};
+  trading::SessionPhase initial_session_phase{
+      trading::SessionPhase::kContinuous};
   // 同时设置后端和间隔后启用撮合 WAL 与周期快照。
   matchcore::SnapshotBackend* match_snapshot_backend{nullptr};
   std::size_t match_snapshot_interval{0};
@@ -102,6 +105,18 @@ class TradingRuntime {
 
   // 原子更新 RiskGate 内存配置及配置 KV。
   bool UpdateRiskConfig(const riskgate::RiskConfig& config);
+
+  // 按交易日顺序切换撮合时段，失败时保持原时段。
+  bool TransitionSession(trading::SessionPhase next_phase,
+                         std::uint64_t timestamp_ns);
+
+  // 在当前集合竞价时段执行指定标的竞价，并返回平衡价和成交量。
+  [[nodiscard]] std::optional<matchcore::CallAuctionResult>
+  ExecuteCallAuction(trading::SymbolId symbol_id,
+                     trading::Price reference_price,
+                     std::uint64_t timestamp_ns);
+
+  [[nodiscard]] trading::SessionPhase session_phase() const noexcept;
 
   // 停止接单并等待已提交协程及所有内部队列排空。
   void Shutdown();

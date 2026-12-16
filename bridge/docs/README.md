@@ -12,8 +12,8 @@
   `kill -9`、TradeBridge 进程崩溃重启和三轮联合不变量审计。
 - [FeedBridge](runtime/feed_bridge.md)：把 Egress 行情帧送入 FeedHub，支持
   进程内、本地回环 TCP 和 UDP 回放。
-- [AShareReplayDriver](replay/ashare_replay_driver.md)：从 DuckDB A 股日线生成
-  涨跌停风控配置和混合订单流。
+- [AShareReplayDriver](replay/ashare_replay_driver.md)：从 DuckDB A 股日线驱动
+  盘前、开收盘集合竞价、连续竞价和日终审计的完整交易日回放。
 - [SystemInvariantAuditor](audit/system_invariant_auditor.md)：校验资金、持仓、
   L2 镜像和三方成交量不变量。
 - [交易核心常驻服务](server/trade_core_service.md)：连接独立运行的 Raft

@@ -15,9 +15,11 @@
 ## 更新语义
 
 - `ApplyDelta` 使用增量中的“变化后总量/订单数”覆盖对应档位；
+- `ApplyDeltaAuthoritative` 用于本地撮合器直连的权威帧，除字段合法性外不因
+  集合竞价短暂交叉拒绝更新；
 - 总量为 0 表示删除，目标档位不存在时删除操作按幂等处理；
 - 标的不一致、方向非法、价格为非正、数量为负、数量与订单数矛盾或造成交叉
-  盘口的增量会被拒绝；
+  盘口的增量会被普通 `ApplyDelta` 拒绝；
 - `ResetFromSnapshot` 先校验全部档位和盘口关系，再原子替换现有状态。
 
 ## 并发与回调
@@ -46,6 +48,8 @@
 ## 调用关系
 
 - 消费 MatchCore Egress 转换后的 L2 增量。
+- `TradingRuntime` 使用 `ApplyDeltaAuthoritative` 消费本地 Egress；外部网络
+  或测试数据继续使用 `ApplyDelta` 的严格盘口校验。
 - 向策略和风控提供 `GetTopN`、`BestBid`、`BestAsk`、`MidPrice`、`Spread`。
 - 向存储层提供周期 `L2Snapshot` 回调。
 - `RecoveryManager` 提供快照和 WAL，调用侧通过 MatchCore 订单簿重放出 L2

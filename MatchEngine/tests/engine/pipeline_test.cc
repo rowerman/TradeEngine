@@ -2,6 +2,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <optional>
 #include <stop_token>
 #include <thread>
 #include <type_traits>
@@ -134,6 +135,46 @@ TEST(SequencerTest, AssignsContiguousSequenceNumbersAndRoutesBySymbol) {
   }
 }
 
+TEST(SequencerTest, BroadcastsSessionChangesAndRoutesCallAuction) {
+  matchcore::Sequencer<2, 8, 8> sequencer;
+
+  ASSERT_TRUE(sequencer.Submit(
+      MakeOrder(0, 1, trading::Side::kBuy, 100, 1)));
+  ASSERT_TRUE(sequencer.SubmitSessionTransition(
+      trading::SessionPhase::kOpeningAuction, 200));
+  ASSERT_TRUE(sequencer.SubmitCallAuction(77, 5, 101, 300));
+  ASSERT_TRUE(sequencer.Submit(
+      MakeOrder(0, 2, trading::Side::kBuy, 102, 1)));
+  ASSERT_EQ(sequencer.DispatchBatch(4), 4U);
+
+  matchcore::SequencedCommand command;
+  ASSERT_TRUE(sequencer.ShardQueue(0).TryPop(command));
+  EXPECT_EQ(command.kind, matchcore::SequencerCommandKind::kOrder);
+  EXPECT_EQ(command.seq_num, 1U);
+  ASSERT_TRUE(sequencer.ShardQueue(0).TryPop(command));
+  EXPECT_EQ(command.kind,
+            matchcore::SequencerCommandKind::kSessionTransition);
+  EXPECT_EQ(command.seq_num, 2U);
+  EXPECT_EQ(command.command.meta.session_phase,
+            static_cast<std::uint8_t>(
+                trading::SessionPhase::kOpeningAuction));
+  ASSERT_TRUE(sequencer.ShardQueue(0).TryPop(command));
+  EXPECT_EQ(command.kind, matchcore::SequencerCommandKind::kOrder);
+  EXPECT_EQ(command.seq_num, 4U);
+
+  ASSERT_TRUE(sequencer.ShardQueue(1).TryPop(command));
+  EXPECT_EQ(command.kind,
+            matchcore::SequencerCommandKind::kSessionTransition);
+  EXPECT_EQ(command.seq_num, 2U);
+  ASSERT_TRUE(sequencer.ShardQueue(1).TryPop(command));
+  EXPECT_EQ(command.kind,
+            matchcore::SequencerCommandKind::kCallAuction);
+  EXPECT_EQ(command.seq_num, 3U);
+  EXPECT_EQ(command.command.req_id, 77U);
+  EXPECT_EQ(command.command.symbol_id, 5U);
+  EXPECT_EQ(command.command.price, 101);
+}
+
 TEST(SequencerTest, AppliesBackpressureWithoutDroppingCommands) {
   matchcore::Sequencer<1, 4, 2> sequencer(
       1, trading::SpinWaitPolicy::kPinnedBusyWait);
@@ -246,6 +287,54 @@ TEST(MatchingShardTest, PassesGlobalSequenceNumbersIntoOrderState) {
   ASSERT_NE(book, nullptr);
   EXPECT_EQ(book->OrderSequence(10), 1U);
   EXPECT_EQ(book->OrderSequence(20), 2U);
+}
+
+TEST(MatchingShardTest, StagesThenExecutesCallAuctionBySessionPhase) {
+  matchcore::Sequencer<1, 8, 8> sequencer;
+  matchcore::MatchingShard<16, 8, 32> shard(
+      sequencer.ShardQueue(0),
+      trading::SpinWaitPolicy::kTiered,
+      trading::SessionPhase::kPreOpen);
+  shard.RegisterSymbol(7);
+  std::optional<matchcore::CallAuctionResult> completed;
+  shard.SetCallAuctionCompletionSink(
+      [&completed](std::uint64_t control_id,
+                   const matchcore::CallAuctionResult& result) {
+        EXPECT_EQ(control_id, 99U);
+        completed = result;
+      });
+
+  ASSERT_TRUE(sequencer.Submit(
+      MakeOrder(7, 1, trading::Side::kBuy, 100, 10)));
+  ASSERT_TRUE(sequencer.Submit(
+      MakeOrder(7, 2, trading::Side::kSell, 100, 10)));
+  ASSERT_EQ(sequencer.DispatchBatch(2), 2U);
+  ASSERT_EQ(shard.ProcessAvailable(2), 2U);
+  const auto* book = shard.FindBook(7);
+  ASSERT_NE(book, nullptr);
+  EXPECT_EQ(book->ActiveOrderCount(), 2U);
+
+  ASSERT_TRUE(sequencer.SubmitSessionTransition(
+      trading::SessionPhase::kOpeningAuction, 100));
+  ASSERT_EQ(sequencer.DispatchBatch(1), 1U);
+  ASSERT_EQ(shard.ProcessAvailable(1), 1U);
+  ASSERT_TRUE(sequencer.SubmitCallAuction(99, 7, 100, 200));
+  ASSERT_EQ(sequencer.DispatchBatch(1), 1U);
+  ASSERT_EQ(shard.ProcessAvailable(1), 1U);
+
+  ASSERT_TRUE(completed.has_value());
+  EXPECT_EQ(completed->equilibrium_price, 100);
+  EXPECT_EQ(completed->executed_qty, 10);
+  EXPECT_EQ(book->ActiveOrderCount(), 0U);
+
+  ASSERT_TRUE(sequencer.SubmitSessionTransition(
+      trading::SessionPhase::kContinuous, 300));
+  ASSERT_TRUE(sequencer.Submit(
+      MakeOrder(7, 3, trading::Side::kBuy, 101, 5)));
+  ASSERT_EQ(sequencer.DispatchBatch(2), 2U);
+  ASSERT_EQ(shard.ProcessAvailable(2), 2U);
+  EXPECT_EQ(book->ActiveOrderCount(), 1U);
+  EXPECT_TRUE(book->ContainsOrder(3));
 }
 
 TEST(MatchingShardTest, ExportsSnapshotsInBoundedConsistentBatches) {

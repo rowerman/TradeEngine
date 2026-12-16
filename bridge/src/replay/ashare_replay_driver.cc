@@ -20,9 +20,13 @@ namespace {
 
 using trading::Price;
 using trading::Qty;
+__extension__ typedef __int128 WideInt;
 
 constexpr Qty kMinimumLot = 100;
 constexpr Qty kMaximumSimulationLot = 10'000;
+constexpr std::uint64_t kNanosecondsPerSecond = 1'000'000'000ULL;
+constexpr std::uint64_t kNanosecondsPerDay = 86'400ULL *
+                                             kNanosecondsPerSecond;
 
 trading::PriceLimitRate InferLimitRate(std::string_view stock_code) {
   if (stock_code.starts_with("SH688") ||
@@ -44,17 +48,88 @@ Qty SimulationQuantity(Qty volume) {
   return std::min(kMaximumSimulationLot, lots * kMinimumLot);
 }
 
+std::uint32_t RequiredPriceCageBps(const AShareDailyBar& bar) {
+  const Price values[] = {bar.open, bar.high, bar.low, bar.close};
+  Price max_distance = 0;
+  for (const Price value : values) {
+    const WideInt distance =
+        value >= bar.prev_close
+            ? static_cast<WideInt>(value) - bar.prev_close
+            : static_cast<WideInt>(bar.prev_close) - value;
+    if (distance >
+        static_cast<WideInt>(std::numeric_limits<Price>::max())) {
+      return 10'000;
+    }
+    max_distance =
+        std::max(max_distance, static_cast<Price>(distance));
+  }
+  const WideInt scaled =
+      (static_cast<WideInt>(max_distance) * 10'000 +
+       bar.prev_close - 1) /
+      bar.prev_close;
+  return scaled > 10'000 ? 10'000U
+                         : static_cast<std::uint32_t>(scaled);
+}
+
+std::pair<Price, Price> EffectivePriceBounds(
+    const riskgate::SymbolLimitConfig& limit,
+    std::uint32_t price_cage_ratio_bps) {
+  const Price lower_floor = static_cast<Price>(
+      (static_cast<WideInt>(limit.prev_close_price) *
+           (10'000 - price_cage_ratio_bps) +
+       9'999) /
+      10'000);
+  const Price upper_floor = static_cast<Price>(
+      (static_cast<WideInt>(limit.prev_close_price) *
+           (10'000 + price_cage_ratio_bps)) /
+      10'000);
+  const Price lower = static_cast<Price>(
+      ((static_cast<WideInt>(lower_floor) + limit.tick_size - 1) /
+       limit.tick_size) *
+      limit.tick_size);
+  const Price upper = static_cast<Price>(
+      (static_cast<WideInt>(upper_floor) / limit.tick_size) *
+      limit.tick_size);
+  return {
+      std::max(limit.lower_limit_price, lower),
+      std::min(limit.upper_limit_price, upper),
+  };
+}
+
+std::uint64_t SessionOffsetSeconds(trading::SessionPhase phase) {
+  switch (phase) {
+    case trading::SessionPhase::kPreOpen:
+      return 9ULL * 3600ULL + 15ULL * 60ULL;
+    case trading::SessionPhase::kOpeningAuction:
+      return 9ULL * 3600ULL + 25ULL * 60ULL;
+    case trading::SessionPhase::kContinuous:
+      return 9ULL * 3600ULL + 30ULL * 60ULL;
+    case trading::SessionPhase::kBreak:
+      return 11ULL * 3600ULL + 30ULL * 60ULL;
+    case trading::SessionPhase::kClosingAuction:
+      return 14ULL * 3600ULL + 57ULL * 60ULL;
+    case trading::SessionPhase::kClosed:
+      return 15ULL * 3600ULL + 1ULL * 60ULL;
+  }
+  return 0;
+}
+
+std::uint64_t SessionTimestamp(
+    const AShareDailyBar& bar, trading::SessionPhase phase,
+    std::uint64_t sequence = 0) {
+  const auto day_count =
+      std::chrono::sys_days(bar.trade_date).time_since_epoch().count();
+  return static_cast<std::uint64_t>(day_count) *
+             kNanosecondsPerDay +
+         SessionOffsetSeconds(phase) * kNanosecondsPerSecond +
+         (sequence % 1'000ULL) * 1'000'000ULL;
+}
+
 trading::OrderCommand MakeCommand(
     std::uint64_t req_id, const AShareDailyBar& bar,
     trading::SymbolId symbol_id, trading::AccountId account_id,
     trading::Side side, trading::OrderType order_type, Price price,
-    Qty qty) {
-  constexpr std::uint64_t kNanosecondsPerDay = 86'400'000'000'000ULL;
-  const auto day_count =
-      std::chrono::sys_days(bar.trade_date).time_since_epoch().count();
-  const std::uint64_t timestamp =
-      static_cast<std::uint64_t>(day_count) * kNanosecondsPerDay +
-      req_id * 1'000U;
+    Qty qty, trading::SessionPhase phase) {
   return {
       .req_id = req_id,
       .cmd_type = trading::CmdType::kNewOrder,
@@ -65,7 +140,8 @@ trading::OrderCommand MakeCommand(
       .account_id = account_id,
       .price = order_type == trading::OrderType::kMarket ? 0 : price,
       .qty = qty,
-      .timestamp_ns = timestamp,
+      .timestamp_ns = SessionTimestamp(bar, phase, req_id),
+      .meta = {.session_phase = static_cast<std::uint8_t>(phase)},
   };
 }
 
@@ -76,6 +152,73 @@ bool IsValidBar(const trading::DailyBarRecord& bar) {
          bar.high >= bar.low && bar.high >= bar.open &&
          bar.high >= bar.close && bar.low <= bar.open &&
          bar.low <= bar.close;
+}
+
+std::vector<AShareReplayOrder> BuildAuctionOrders(
+    const AShareReplayOptions& options,
+    const std::vector<AShareDailyBar>& bars,
+    const riskgate::RiskConfig& config,
+    trading::SessionPhase execution_phase) {
+  std::vector<AShareReplayOrder> orders;
+  orders.reserve(bars.size() * 2);
+  std::uint64_t req_id = options.first_req_id;
+
+  for (const AShareDailyBar& bar : bars) {
+    const auto instrument = std::find_if(
+        options.instruments.begin(), options.instruments.end(),
+        [&bar](const AShareInstrument& candidate) {
+          return candidate.stock_code == bar.stock_code;
+        });
+    if (instrument == options.instruments.end() ||
+        !config.symbol_limits.contains(instrument->symbol_id)) {
+      continue;
+    }
+
+    const bool opening =
+        execution_phase ==
+        trading::SessionPhase::kOpeningAuction;
+    const Price price = opening ? bar.open : bar.close;
+    const Qty quantity = SimulationQuantity(bar.volume);
+    const Qty buy_quantity =
+        opening
+            ? quantity
+            : (quantity > std::numeric_limits<Qty>::max() / 4
+                   ? std::numeric_limits<Qty>::max()
+                   : quantity * 4);
+    const trading::SessionPhase submission_phase =
+        opening ? trading::SessionPhase::kPreOpen
+                : trading::SessionPhase::kClosingAuction;
+
+    orders.push_back({
+        .scenario =
+            opening ? AShareReplayScenario::kOpeningAuctionBuy
+                    : AShareReplayScenario::kClosingAuctionBuy,
+        .command =
+            MakeCommand(req_id++, bar, instrument->symbol_id,
+                        options.buyer_account_id,
+                        trading::Side::kBuy,
+                        trading::OrderType::kLimit, price,
+                        buy_quantity, submission_phase),
+        .cancel_target_index = std::nullopt,
+        .expected_reject_reason = trading::RejectReason::kNone,
+        .expected_accepted = true,
+    });
+    orders.push_back({
+        .scenario =
+            opening ? AShareReplayScenario::kOpeningAuctionSell
+                    : AShareReplayScenario::kClosingAuctionSell,
+        .command =
+            MakeCommand(req_id++, bar, instrument->symbol_id,
+                        options.seller_account_id,
+                        trading::Side::kSell,
+                        trading::OrderType::kLimit, price,
+                        quantity, submission_phase),
+        .cancel_target_index = std::nullopt,
+        .expected_reject_reason = trading::RejectReason::kNone,
+        .expected_accepted = true,
+    });
+  }
+  return orders;
 }
 
 }  // namespace
@@ -208,6 +351,12 @@ riskgate::RiskConfig AShareReplayDriver::BuildRiskConfig() const {
   config.max_cancels_per_sec = 1'000;
   config.max_cancel_ratio_bps = 10'000;
   config.min_cancel_ratio_samples = 10;
+  config.price_cage_ratio_bps = 200;
+  for (const AShareDailyBar& bar : impl_->bars) {
+    config.price_cage_ratio_bps =
+        std::max(config.price_cage_ratio_bps,
+                 RequiredPriceCageBps(bar));
+  }
 
   for (const AShareDailyBar& bar : impl_->bars) {
     const auto instrument = std::find_if(
@@ -266,8 +415,11 @@ std::vector<AShareReplayOrder> AShareReplayDriver::BuildOrders() const {
     if (limits == config.symbol_limits.end()) {
       continue;
     }
-    const Price lower = limits->second.lower_limit_price;
-    const Price upper = limits->second.upper_limit_price;
+    const Price hard_upper = limits->second.upper_limit_price;
+    const auto effective_bounds = EffectivePriceBounds(
+        limits->second, config.price_cage_ratio_bps);
+    const Price lower = effective_bounds.first;
+    const Price upper = effective_bounds.second;
     const Price tick = limits->second.tick_size;
     const Price day_low =
         ClampPrice(trading::RoundPriceToTick(bar.low), lower, upper);
@@ -303,7 +455,8 @@ std::vector<AShareReplayOrder> AShareReplayDriver::BuildOrders() const {
               .command =
                   MakeCommand(req_id, bar, instrument->symbol_id,
                               account_id, side, order_type, price,
-                              order_qty),
+                              order_qty,
+                              trading::SessionPhase::kContinuous),
               .cancel_target_index = std::nullopt,
               .expected_reject_reason = expected_reason,
               .expected_accepted = expected_accepted,
@@ -345,8 +498,9 @@ std::vector<AShareReplayOrder> AShareReplayDriver::BuildOrders() const {
     add(AShareReplayScenario::kAboveUpperLimitBuy,
         impl_->options.buyer_account_id, trading::Side::kBuy,
         trading::OrderType::kLimit,
-        upper > std::numeric_limits<Price>::max() - tick ? upper
-                                                         : upper + tick,
+        hard_upper > std::numeric_limits<Price>::max() - tick
+            ? hard_upper
+            : hard_upper + tick,
         qty, false, trading::RejectReason::kPriceOutsideLimit);
     add(AShareReplayScenario::kInsufficientFundsBuy,
         impl_->options.underfunded_account_id, trading::Side::kBuy,
@@ -358,61 +512,203 @@ std::vector<AShareReplayOrder> AShareReplayDriver::BuildOrders() const {
 
 AShareReplayReport AShareReplayDriver::Replay(
     TradingRuntime& runtime) const {
-  const std::vector<AShareReplayOrder> orders = BuildOrders();
+  const riskgate::RiskConfig config = BuildRiskConfig();
+  std::vector<AShareReplayOrder> opening_orders =
+      BuildAuctionOrders(
+          impl_->options, impl_->bars, config,
+          trading::SessionPhase::kOpeningAuction);
+  std::vector<AShareReplayOrder> continuous_orders = BuildOrders();
+  const auto self_trade_sell = std::find_if(
+      continuous_orders.begin(), continuous_orders.end(),
+      [](const AShareReplayOrder& order) {
+        return order.scenario ==
+               AShareReplayScenario::kSelfTradeSell;
+      });
+  if (self_trade_sell != continuous_orders.end()) {
+    const std::size_t target_index =
+        static_cast<std::size_t>(
+            self_trade_sell - continuous_orders.begin());
+    AShareReplayOrder cleanup = *self_trade_sell;
+    cleanup.scenario =
+        AShareReplayScenario::kCancelSelfTradeSell;
+    cleanup.command.cmd_type = trading::CmdType::kCancelOrder;
+    cleanup.cancel_target_index = target_index;
+    cleanup.expected_reject_reason =
+        trading::RejectReason::kNone;
+    cleanup.expected_accepted = true;
+    continuous_orders.push_back(std::move(cleanup));
+  }
+  std::vector<AShareReplayOrder> closing_orders =
+      BuildAuctionOrders(
+          impl_->options, impl_->bars, config,
+          trading::SessionPhase::kClosingAuction);
+
   AShareReplayReport report;
   report.bars_loaded = impl_->bars.size();
-  report.orders_generated = orders.size();
-  report.results.reserve(orders.size());
-
-  for (std::size_t index = 0; index < orders.size(); ++index) {
-    const AShareReplayOrder& order = orders[index];
-    oms::OrderSubmitRequest request{
-        .client_order_id =
-            order.command.cmd_type == trading::CmdType::kNewOrder
-                ? "ashare-" + std::to_string(order.command.req_id)
-                : std::string{},
-        .command = order.command,
-    };
-    if (order.cancel_target_index.has_value() &&
-        *order.cancel_target_index < report.results.size()) {
-      request.command.order_id =
-          report.results[*order.cancel_target_index].order_id;
-    }
-
-    oms::OrderPipelineResult result = runtime.Submit(request).get();
-    AShareReplayOrderResult record{
-        .scenario = order.scenario,
-        .req_id = order.command.req_id,
-        .order_id = result.order_id,
-        .status = result.status,
-        .reject_reason = result.risk_decision.reject_reason,
-        .as_expected = false,
-    };
-    if (order.expected_accepted) {
-      record.as_expected =
-          result.status == oms::OrderPipelineStatus::kAccepted;
-    } else {
-      record.as_expected =
-          result.status == oms::OrderPipelineStatus::kRiskRejected &&
-          record.reject_reason == order.expected_reject_reason;
-    }
-    if (result.status == oms::OrderPipelineStatus::kAccepted) {
-      ++report.orders_accepted;
-    } else if (result.status ==
-               oms::OrderPipelineStatus::kRiskRejected) {
-      ++report.orders_rejected;
-    }
-    if (!record.as_expected) {
-      ++report.unexpected_results;
-    }
-    report.results.push_back(record);
+  report.orders_generated = opening_orders.size() +
+                            continuous_orders.size() +
+                            closing_orders.size();
+  report.results.reserve(report.orders_generated);
+  report.auctions.reserve(impl_->bars.size() * 2);
+  if (impl_->bars.empty()) {
+    return report;
   }
+
+  std::uint64_t next_req_id = impl_->options.first_req_id;
+  const auto submit_batch =
+      [&](std::vector<AShareReplayOrder>& batch) {
+        const std::size_t result_base = report.results.size();
+        for (AShareReplayOrder& order : batch) {
+          order.command.req_id = next_req_id++;
+          oms::OrderSubmitRequest request{
+              .client_order_id =
+                  order.command.cmd_type ==
+                          trading::CmdType::kNewOrder
+                      ? "ashare-" +
+                            std::to_string(order.command.req_id)
+                      : std::string{},
+              .command = order.command,
+          };
+          if (order.cancel_target_index.has_value()) {
+            request.command.order_id =
+                report.results[
+                    result_base +
+                    *order.cancel_target_index]
+                    .order_id;
+          }
+
+          oms::OrderPipelineResult result =
+              runtime.Submit(request).get();
+          AShareReplayOrderResult record{
+              .scenario = order.scenario,
+              .req_id = order.command.req_id,
+              .order_id = result.order_id,
+              .status = result.status,
+              .reject_reason =
+                  result.risk_decision.reject_reason,
+              .as_expected = false,
+          };
+          if (order.expected_accepted) {
+            record.as_expected =
+                result.status ==
+                oms::OrderPipelineStatus::kAccepted;
+          } else {
+            record.as_expected =
+                result.status ==
+                    oms::OrderPipelineStatus::kRiskRejected &&
+                record.reject_reason ==
+                    order.expected_reject_reason;
+          }
+          if (result.status ==
+              oms::OrderPipelineStatus::kAccepted) {
+            ++report.orders_accepted;
+          } else if (result.status ==
+                     oms::OrderPipelineStatus::kRiskRejected) {
+            ++report.orders_rejected;
+          }
+          if (!record.as_expected) {
+            ++report.unexpected_results;
+          }
+          report.results.push_back(record);
+        }
+      };
+
+  const auto transition =
+      [&](trading::SessionPhase phase) {
+        if (!runtime.TransitionSession(
+                phase,
+                SessionTimestamp(
+                    impl_->bars.front(), phase, 0))) {
+          return false;
+        }
+        ++report.session_transitions;
+        return true;
+      };
+
+  const auto run_auctions =
+      [&](trading::SessionPhase phase,
+          bool opening) {
+        for (const AShareDailyBar& bar : impl_->bars) {
+          const auto instrument = std::find_if(
+              impl_->options.instruments.begin(),
+              impl_->options.instruments.end(),
+              [&bar](const AShareInstrument& candidate) {
+                return candidate.stock_code == bar.stock_code;
+              });
+          if (instrument ==
+              impl_->options.instruments.end()) {
+            continue;
+          }
+          const Price reference =
+              opening ? bar.open : bar.close;
+          const auto result =
+              runtime.ExecuteCallAuction(
+                  instrument->symbol_id, reference,
+                  SessionTimestamp(bar, phase, 0));
+          AShareReplayAuctionResult record{
+              .phase = phase,
+              .symbol_id = instrument->symbol_id,
+              .reference_price = reference,
+              .equilibrium_price =
+                  result.has_value()
+                      ? result->equilibrium_price
+                      : std::nullopt,
+              .executed_qty =
+                  result.has_value()
+                      ? result->executed_qty
+                      : 0,
+              .as_expected = false,
+          };
+          record.as_expected =
+              record.equilibrium_price == reference &&
+              record.executed_qty > 0;
+          if (!record.as_expected) {
+            ++report.unexpected_auctions;
+          }
+          report.auctions.push_back(record);
+        }
+      };
+
+  submit_batch(opening_orders);
+  if (!transition(
+          trading::SessionPhase::kOpeningAuction)) {
+    return report;
+  }
+  run_auctions(
+      trading::SessionPhase::kOpeningAuction, true);
+  if (!transition(
+          trading::SessionPhase::kContinuous)) {
+    return report;
+  }
+  submit_batch(continuous_orders);
+  if (!transition(trading::SessionPhase::kBreak) ||
+      !transition(
+          trading::SessionPhase::kClosingAuction)) {
+    return report;
+  }
+  submit_batch(closing_orders);
+  run_auctions(
+      trading::SessionPhase::kClosingAuction, false);
+  if (!transition(trading::SessionPhase::kClosed)) {
+    return report;
+  }
+  report.lifecycle_ok = true;
   return report;
 }
 
 std::string_view AShareReplayScenarioName(
     AShareReplayScenario scenario) noexcept {
   switch (scenario) {
+    case AShareReplayScenario::kOpeningAuctionBuy:
+      return "opening_auction_buy";
+    case AShareReplayScenario::kOpeningAuctionSell:
+      return "opening_auction_sell";
+    case AShareReplayScenario::kClosingAuctionBuy:
+      return "closing_auction_buy";
+    case AShareReplayScenario::kClosingAuctionSell:
+      return "closing_auction_sell";
+    case AShareReplayScenario::kCancelSelfTradeSell:
+      return "cancel_self_trade_sell";
     case AShareReplayScenario::kLimitSell:
       return "limit_sell";
     case AShareReplayScenario::kMarketBuy:
