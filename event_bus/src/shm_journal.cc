@@ -338,10 +338,12 @@ std::optional<std::uint64_t> ShmJournal::Append(
   // 先使旧槽位失效，完整提交负载后再发布槽位和控制头序号。
   std::atomic<std::uint64_t>& commit =
       SlotCommitSequence(sequence);
-  commit.store(0, std::memory_order_release);
+  commit.store(0, std::memory_order_seq_cst);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
   const std::span<std::byte> destination =
       SlotPayload(sequence);
   StorePayloadWords(destination.data(), destination.size(), payload);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
   commit.store(sequence, std::memory_order_release);
   header_->write_seq.store(sequence, std::memory_order_release);
   return sequence;

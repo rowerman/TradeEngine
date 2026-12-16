@@ -184,7 +184,7 @@
 
 * **测试验收**：单测验证文件创建、重连打开、魔数/版本校验以及异常退出后的 `write_seq` 恢复精确无误。
 
-### \[ \] F4.2 单写多读 SHM 总线读写端与 Concept 适配器
+### \[x\] F4.2 单写多读 SHM 总线读写端与 Concept 适配器
 
 * **目标**：实现 `ShmPublisher<T>`（单写者，写负载后 `release` 提交 `commit_seq`）与 `ShmSubscriber<T>`（多进程独立游标，`acquire` 读取并乐观二次校验检测 `kOverrun`），封装为满足 Phase 0 `OrderInputChannel` / `EventOutputChannel` 的零开销适配器。
 

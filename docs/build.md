@@ -56,7 +56,8 @@ F1.3 性能基线：
 
 ### Event Bus
 
-当前已接入 F4.1 的 `ShmJournal`：
+当前已接入 F4.1 的 `ShmJournal` 和 F4.2 的 `ShmPublisher` /
+`ShmSubscriber`：
 
 ```bash
 cmake -S event_bus -B event_bus/build -G Ninja -DBUILD_TESTING=ON
@@ -64,7 +65,8 @@ cmake --build event_bus/build
 ctest --test-dir event_bus/build --output-on-failure
 ```
 
-模块说明见 `event_bus/docs/shm_journal.md`。
+模块说明见 `event_bus/docs/shm_journal.md` 和
+`event_bus/docs/shm_channel.md`。
 
 ## 修改注意
 

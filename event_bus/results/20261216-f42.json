@@ -1,0 +1,26 @@
+{
+  "feature": "F4.2",
+  "messages": 5000000,
+  "readers": 3,
+  "capacity": 65536,
+  "max_in_flight": 4096,
+  "ipc": {
+    "elapsed_ns": 2797219952,
+    "messages_per_second": 1787489.04,
+    "received": 15000000,
+    "overruns": 0,
+    "tears": 0,
+    "average_latency_ns": 1043,
+    "max_latency_ns": 55278
+  },
+  "in_process": {
+    "elapsed_ns": 385459493,
+    "messages_per_second": 12971531.62,
+    "received": 15000000,
+    "overruns": 0,
+    "tears": 0,
+    "average_latency_ns": 153231,
+    "max_latency_ns": 438036
+  },
+  "result": "PASS"
+}

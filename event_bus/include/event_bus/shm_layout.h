@@ -48,7 +48,7 @@ struct alignas(kShmSlotAlignment) ShmSlot {
   static_assert(std::is_trivially_copyable_v<Payload>);
   static_assert(alignof(Payload) <= kShmSlotAlignment);
 
-  std::atomic<std::uint64_t> commit_seq{0};
+  alignas(kShmSlotAlignment) std::atomic<std::uint64_t> commit_seq{0};
   alignas(kShmSlotAlignment) Payload data;
 };
 
