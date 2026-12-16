@@ -184,6 +184,29 @@ target_compile_options(
 gtest_discover_tests(engine_pipeline_test)
 
 add_executable(
+  trading_session_fsm_test
+  session/trading_session_fsm_test.cc
+)
+
+target_link_libraries(
+  trading_session_fsm_test
+  PRIVATE
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  trading_session_fsm_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(trading_session_fsm_test)
+
+add_executable(
   egress_router_test
   engine/egress_router_test.cc
 )

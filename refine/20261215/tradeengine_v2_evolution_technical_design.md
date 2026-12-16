@@ -204,7 +204,7 @@ concept EventOutputChannel = requires(Ch& ch, const T& item) {
 
 ### 4.3 批次 3：交易时段状态机、集合竞价与风控增强（Session FSM & Call Auction）
 
-- **交易时段状态机（`TradingSessionFSM`）**：维护 `kPreOpen → kOpeningAuction → kContinuous → kBreak → kClosingAuction → kClosed` 迁移，并按时段拦截非法报单/撤单，广播 `SessionTransitionEvent`。
+- **交易时段状态机（`TradingSessionFSM`）**：维护 `kPreOpen → kOpeningAuction → kContinuous → kBreak → kClosingAuction → kClosed` 的单向相邻迁移；盘前和两类集合竞价只允许限价单，连续竞价允许全部订单类型，休市和闭市拒绝新单，只有盘前与连续竞价允许撤单。合法迁移生成公共 `SessionTransitionEvent`，携带前后状态、定序号、时间戳和 `meta`，同步广播给当前监听器。
 - **集合竞价撮合算法（`CallAuctionEngine`）**：按“最大成交量 → 最小未成交量 → 最接近参考价”三原则确定唯一平衡价，批量撮合后将剩余限价单无缝转入连续竞价订单簿。
 - **风控规则扩展**：直接基于批次 2 定型后的零拷贝 `RiskRule` Concept，在 `RiskPipeline` 中无痛新增 **A 股价格笼子（±2% 有效申报范围）** 与 **滑动窗口异常撤单比** 两条规则。
 

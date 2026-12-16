@@ -38,6 +38,7 @@ add_library(
     src/book/order_book.cc
     src/engine/egress_router.cc
     src/persist/kv_snapshot_store.cc
+    src/session/trading_session_fsm.cc
 )
 add_library(matchcore::matchcore ALIAS matchcore)
 

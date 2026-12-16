@@ -130,7 +130,7 @@
 
 ## Phase 3（批次 3）：交易时段状态机、集合竞价与风控增强
 
-### \[ \] F3.1 交易时段状态机（`TradingSessionFSM`）与时段切换事件
+### \[x\] F3.1 交易时段状态机（`TradingSessionFSM`）与时段切换事件
 
 * **目标**：在 `MatchCore` 引入交易时段状态机（`kPreOpen → kOpeningAuction → kContinuous → kBreak → kClosingAuction → kClosed`），按时段约束允许的订单操作（如盘前只挂不撮、不可撤单窗口拒绝撤单）并向外广播 `SessionTransitionEvent`。
 

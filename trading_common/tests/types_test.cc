@@ -26,6 +26,22 @@ TEST(TypesTest, LocksWireEnumValues) {
   EXPECT_EQ(static_cast<std::uint8_t>(trading::OrderType::kFOK), 3U);
   EXPECT_EQ(static_cast<std::uint8_t>(trading::CmdType::kNewOrder), 0U);
   EXPECT_EQ(static_cast<std::uint8_t>(trading::CmdType::kCancelOrder), 1U);
+  EXPECT_EQ(static_cast<std::uint8_t>(
+                trading::SessionPhase::kPreOpen),
+            0U);
+  EXPECT_EQ(static_cast<std::uint8_t>(
+                trading::SessionPhase::kOpeningAuction),
+            1U);
+  EXPECT_EQ(static_cast<std::uint8_t>(
+                trading::SessionPhase::kContinuous),
+            2U);
+  EXPECT_EQ(static_cast<std::uint8_t>(trading::SessionPhase::kBreak),
+            3U);
+  EXPECT_EQ(static_cast<std::uint8_t>(
+                trading::SessionPhase::kClosingAuction),
+            4U);
+  EXPECT_EQ(static_cast<std::uint8_t>(trading::SessionPhase::kClosed),
+            5U);
 }
 
 }  // namespace

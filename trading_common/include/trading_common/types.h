@@ -45,6 +45,15 @@ enum class CmdType : std::uint8_t {
   kCancelOrder = 1,
 };
 
+enum class SessionPhase : std::uint8_t {
+  kPreOpen = 0,
+  kOpeningAuction = 1,
+  kContinuous = 2,
+  kBreak = 3,
+  kClosingAuction = 4,
+  kClosed = 5,
+};
+
 static_assert(sizeof(Price) == 8);
 static_assert(sizeof(Qty) == 8);
 static_assert(sizeof(OrderId) == 8);
@@ -61,5 +70,6 @@ static_assert(offsetof(TraceAndOrderMeta, reserved) == 52);
 static_assert(std::is_enum_v<Side>);
 static_assert(std::is_enum_v<OrderType>);
 static_assert(std::is_enum_v<CmdType>);
+static_assert(std::is_enum_v<SessionPhase>);
 
 }  // namespace trading

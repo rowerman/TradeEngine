@@ -200,6 +200,15 @@ struct alignas(64) MarketFeedFrame {
   TraceAndOrderMeta meta{};  // 全链路定序和阶段时间戳
 };
 
+// 交易时段迁移事件，供撮合、回放和外部状态消费者共同订阅。
+struct alignas(64) SessionTransitionEvent {
+  std::uint64_t timestamp_ns{0};  // 迁移生效时间，单位纳秒
+  SessionPhase previous_phase{SessionPhase::kPreOpen};  // 迁移前时段
+  SessionPhase next_phase{SessionPhase::kPreOpen};      // 迁移后时段
+  std::array<std::uint8_t, 6> reserved{};  // 对齐保留，必须置零
+  TraceAndOrderMeta meta{};  // 全链路定序和阶段扩展字段
+};
+
 static_assert(std::is_standard_layout_v<OrderCommand>);
 static_assert(std::is_trivially_copyable_v<OrderCommand>);
 static_assert(sizeof(OrderCommand) == 128);
@@ -260,6 +269,15 @@ static_assert(offsetof(MarketFeedFrame, symbol_id) == 40);
 static_assert(offsetof(MarketFeedFrame, frame_type) == 44);
 static_assert(offsetof(MarketFeedFrame, reserved) == 47);
 static_assert(offsetof(MarketFeedFrame, meta) == 64);
+
+static_assert(std::is_standard_layout_v<SessionTransitionEvent>);
+static_assert(std::is_trivially_copyable_v<SessionTransitionEvent>);
+static_assert(sizeof(SessionTransitionEvent) == 128);
+static_assert(alignof(SessionTransitionEvent) == 64);
+static_assert(offsetof(SessionTransitionEvent, timestamp_ns) == 0);
+static_assert(offsetof(SessionTransitionEvent, previous_phase) == 8);
+static_assert(offsetof(SessionTransitionEvent, next_phase) == 9);
+static_assert(offsetof(SessionTransitionEvent, meta) == 64);
 
 static_assert(std::variant_size_v<MatchEvent> == 4);
 static_assert(std::is_trivially_copyable_v<MatchEvent>);

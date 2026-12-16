@@ -31,6 +31,14 @@ static_assert(sizeof(trading::MarketFeedFrame) == 128);
 static_assert(alignof(trading::MarketFeedFrame) == 64);
 static_assert(offsetof(trading::MarketFeedFrame, meta) == 64);
 
+static_assert(std::is_standard_layout_v<trading::SessionTransitionEvent>);
+static_assert(std::is_trivially_copyable_v<trading::SessionTransitionEvent>);
+static_assert(sizeof(trading::SessionTransitionEvent) == 128);
+static_assert(alignof(trading::SessionTransitionEvent) == 64);
+static_assert(offsetof(trading::SessionTransitionEvent, previous_phase) == 8);
+static_assert(offsetof(trading::SessionTransitionEvent, next_phase) == 9);
+static_assert(offsetof(trading::SessionTransitionEvent, meta) == 64);
+
 TEST(LayoutTest, InitializesTraceMetaToSafeValues) {
   const trading::TraceAndOrderMeta meta{};
 
@@ -67,6 +75,18 @@ TEST(LayoutTest, PreservesMetaInOrderAndMarketContracts) {
   EXPECT_EQ(frame.meta.event_type, 3U);
   EXPECT_EQ(frame.meta.session_phase, 2U);
   EXPECT_EQ(frame.meta.flags, trading::kMarketFeedFlagSnapshot);
+}
+
+TEST(LayoutTest, InitializesSessionTransitionEventWithSafeDefaults) {
+  const trading::SessionTransitionEvent event{};
+
+  EXPECT_EQ(event.timestamp_ns, 0U);
+  EXPECT_EQ(event.previous_phase, trading::SessionPhase::kPreOpen);
+  EXPECT_EQ(event.next_phase, trading::SessionPhase::kPreOpen);
+  for (const std::uint8_t byte : event.reserved) {
+    EXPECT_EQ(byte, 0U);
+  }
+  EXPECT_EQ(event.meta.session_phase, 0U);
 }
 
 TEST(LayoutTest, CarriesMetaInEveryMatchEventAlternative) {
