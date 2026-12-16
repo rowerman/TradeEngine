@@ -35,6 +35,7 @@ endif()
 add_library(
   matchcore
   STATIC
+    src/auction/call_auction.cc
     src/book/order_book.cc
     src/engine/egress_router.cc
     src/persist/kv_snapshot_store.cc

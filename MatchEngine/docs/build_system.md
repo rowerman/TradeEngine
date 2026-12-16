@@ -14,12 +14,13 @@
 - 提供可选的 RaftKV 快照客户端适配器及 `raftkv` 预设。
 - 通过 `smoke_test` 验证公共事件契约可被正常包含和使用。
 - 编译并运行 `TradingSessionFSM` 的时段迁移、报撤单规则和事件广播单测。
+- 编译并运行集合竞价定价、统一价撮合及连续竞价衔接单测。
 
 ## 目录
 
 - `include/matchcore/`：对外头文件根目录。
-- `src/`：实现文件根目录，按 `common`、`book`、`engine`、`persist`、
-  `session` 分层。
+- `src/`：实现文件根目录，按 `auction`、`common`、`book`、`engine`、
+  `persist`、`session` 分层。
 - `tests/`：测试入口；包含公共契约冒烟测试和按模块划分的单元测试。
 - `tests/bench/`：独立的性能基准入口，默认不进入常规测试构建。
 - `tests/integration/`：跨模块适配器与外部依赖集成测试。

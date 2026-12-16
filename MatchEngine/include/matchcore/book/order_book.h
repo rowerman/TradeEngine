@@ -205,6 +205,133 @@ class OrderBook {
     return ProcessCommand(command, seq_num, sink);
   }
 
+  // 集合竞价阶段只接收限价新单并挂入盘口，不触发连续撮合。
+  template <MatchOutputSink Sink>
+  bool StageCallAuctionOrder(const trading::OrderCommand& command,
+                             trading::SeqNum seq_num, Sink& sink) {
+    if (!detail::IsValidNewOrderCommand(command, symbol_id_) ||
+        command.order_type != trading::OrderType::kLimit ||
+        orders_.contains(command.order_id)) {
+      return Reject(command, trading::RejectReason::kInvalidOrder, sink);
+    }
+
+    OrderNode* node = node_allocator_.Acquire();
+    if (node == nullptr) {
+      return Reject(command, trading::RejectReason::kSystemUnavailable, sink);
+    }
+    InitializeTaker(*node, command, seq_num);
+    sink.OnMatchEvent(detail::MakeAckEvent(command));
+    AddRestingOrder(node, node->price, sink);
+    return true;
+  }
+
+  // 以给定平衡价批量撮合交叉订单；未成交部分保留原节点进入连续竞价。
+  template <MatchOutputSink Sink>
+  trading::Qty CrossCallAuction(trading::Price clearing_price,
+                                std::uint64_t timestamp_ns, Sink& sink) {
+    if (clearing_price <= 0) {
+      return 0;
+    }
+
+    std::vector<OrderNode*> buyers;
+    std::vector<OrderNode*> sellers;
+    buyers.reserve(orders_.size());
+    sellers.reserve(orders_.size());
+    CollectCallAuctionOrders(levels_.bids(), trading::Side::kBuy,
+                             clearing_price, buyers);
+    CollectCallAuctionOrders(levels_.asks(), trading::Side::kSell,
+                             clearing_price, sellers);
+
+    trading::Qty executed_qty = 0;
+    size_type buyer_index = 0;
+    size_type seller_index = 0;
+    while (buyer_index < buyers.size() &&
+           seller_index < sellers.size()) {
+      OrderNode* buyer = buyers[buyer_index];
+      OrderNode* seller = sellers[seller_index];
+      const trading::Qty fill_qty =
+          std::min(buyer->leaves_qty, seller->leaves_qty);
+
+      orders_.PreserveBeforeMutation(buyer);
+      orders_.PreserveBeforeMutation(seller);
+      buyer->leaves_qty -= fill_qty;
+      seller->leaves_qty -= fill_qty;
+
+      PriceLevel* bid_level = buyer->level;
+      PriceLevel* ask_level = seller->level;
+      bid_level->total_qty -= fill_qty;
+      ask_level->total_qty -= fill_qty;
+
+      const bool buyer_filled = buyer->leaves_qty == 0;
+      const bool seller_filled = seller->leaves_qty == 0;
+      const bool buyer_is_maker =
+          buyer->seq_num <= seller->seq_num;
+      const trading::OrderId buyer_order_id = buyer->order_id;
+      const trading::OrderId seller_order_id = seller->order_id;
+      const trading::AccountId buyer_account_id = buyer->account_id;
+      const trading::AccountId seller_account_id = seller->account_id;
+      const trading::Qty buyer_leaves_qty = buyer->leaves_qty;
+      const trading::Qty seller_leaves_qty = seller->leaves_qty;
+
+      const trading::TradeEvent trade{
+          .trade_id = next_trade_id_++,
+          .symbol_id = symbol_id_,
+          .aggressor_side = buyer_is_maker ? trading::Side::kSell
+                                           : trading::Side::kBuy,
+          .exec_price = clearing_price,
+          .exec_qty = fill_qty,
+          .maker_order_id =
+              buyer_is_maker ? buyer_order_id : seller_order_id,
+          .maker_account_id =
+              buyer_is_maker ? buyer_account_id : seller_account_id,
+          .maker_leaves_qty =
+              buyer_is_maker ? buyer_leaves_qty : seller_leaves_qty,
+          .taker_order_id =
+              buyer_is_maker ? seller_order_id : buyer_order_id,
+          .taker_account_id =
+              buyer_is_maker ? seller_account_id : buyer_account_id,
+          .taker_leaves_qty =
+              buyer_is_maker ? seller_leaves_qty : buyer_leaves_qty,
+          .timestamp_ns = timestamp_ns,
+      };
+
+      if (buyer_filled) {
+        bid_level->Remove(buyer);
+      }
+      if (seller_filled) {
+        ask_level->Remove(seller);
+      }
+
+      const trading::L2LevelDelta bid_delta = MakeLevelDelta(
+          trading::Side::kBuy, *bid_level);
+      const trading::L2LevelDelta ask_delta = MakeLevelDelta(
+          trading::Side::kSell, *ask_level);
+      if (bid_level->Empty()) {
+        static_cast<void>(levels_.bids().Erase(bid_level->price));
+      }
+      if (ask_level->Empty()) {
+        static_cast<void>(levels_.asks().Erase(ask_level->price));
+      }
+
+      if (buyer_filled) {
+        static_cast<void>(orders_.erase(buyer_order_id));
+        node_allocator_.Release(buyer);
+        ++buyer_index;
+      }
+      if (seller_filled) {
+        static_cast<void>(orders_.erase(seller_order_id));
+        node_allocator_.Release(seller);
+        ++seller_index;
+      }
+
+      sink.OnL2Delta(bid_delta);
+      sink.OnL2Delta(ask_delta);
+      sink.OnMatchEvent(trade);
+      executed_qty += fill_qty;
+    }
+    return executed_qty;
+  }
+
   // 返回活动订单的全局定序号，订单不存在时返回空。
   [[nodiscard]] std::optional<trading::SeqNum> OrderSequence(
       trading::OrderId order_id) const noexcept {
@@ -520,6 +647,27 @@ class OrderBook {
     return available >= qty;
   }
 
+  template <typename Levels>
+  void CollectCallAuctionOrders(
+      const Levels& levels, trading::Side side,
+      trading::Price clearing_price,
+      std::vector<OrderNode*>& output) const {
+    levels.ForEachUntil([&](trading::Price price,
+                            const PriceLevel& level) {
+      const bool eligible =
+          side == trading::Side::kBuy ? price >= clearing_price
+                                      : price <= clearing_price;
+      if (!eligible) {
+        return false;
+      }
+      for (OrderNode* node = level.head; node != nullptr;
+           node = node->next) {
+        output.push_back(node);
+      }
+      return true;
+    });
+  }
+
   [[nodiscard]] const PriceLevel* FindLevel(trading::Side side,
                                             trading::Price price) const noexcept {
     if (side == trading::Side::kBuy) {
@@ -556,13 +704,18 @@ class OrderBook {
   template <MatchOutputSink Sink>
   void EmitLevelDelta(trading::Side side, const PriceLevel& level,
                       Sink& sink) const {
-    sink.OnL2Delta({
+    sink.OnL2Delta(MakeLevelDelta(side, level));
+  }
+
+  [[nodiscard]] trading::L2LevelDelta MakeLevelDelta(
+      trading::Side side, const PriceLevel& level) const noexcept {
+    return {
         .symbol_id = symbol_id_,
         .side = side,
         .price = level.price,
         .new_total_qty = level.total_qty,
         .new_order_count = level.order_count,
-    });
+    };
   }
 
   template <MatchOutputSink Sink>

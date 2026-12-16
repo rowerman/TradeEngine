@@ -161,6 +161,29 @@ target_compile_options(
 gtest_discover_tests(order_book_test)
 
 add_executable(
+  call_auction_test
+  call_auction_test.cc
+)
+
+target_link_libraries(
+  call_auction_test
+  PRIVATE
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  call_auction_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(call_auction_test)
+
+add_executable(
   engine_pipeline_test
   engine/pipeline_test.cc
 )
