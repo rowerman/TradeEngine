@@ -24,6 +24,11 @@
   冻结金额并返回 `false`。
 - 通过规则只修改自己负责的字段：`PriceLimitRule` 更新 `risk_price`，
   `BalanceRule` 更新 `frozen_amount`；其余规则不得重复写入整份决策。
+- `PriceCageRule` 只校验相对昨收价的有效申报范围；
+  `CancelRatioRule` 只校验账户滑动窗口撤单比，两者通过时均不得改写决策
+  字段。
+- `RiskShard` 的静态顺序为先撤单比、频率与涨跌停边界，再相对价格笼子、
+  自成交防范和资金持仓冻结，确保高频无关拒绝尽早短路。
 - 独立调用方或非流水线拒绝路径仍可使用 `MakeRejectDecision()`；该辅助函数
   内部复用 `RejectInPlace()`，避免两套拒绝字段语义漂移。
 - 规则顺序属于风控语义，新增规则时必须同步短路顺序测试。

@@ -50,11 +50,12 @@
 | - 维护订单冻结表 active_order_freeze_[order_id] (含 orig_price) |
 +-------------------------------------------------------------------+
  |
- +--> [分支 A: NewOrder] --> RiskPipeline<Rate, PriceLimit, STP, Balance>
++--> [分支 A: NewOrder] --> RiskPipeline<CancelRatio, Rate, PriceLimit,
+|                                PriceCage, STP, Balance>
  |     ├─ 通过 -> 内存扣减可用/增加冻结 -> 回传 RiskDecision(Pass, req_id) 给 OmsLedger 落盘冻结后再入 MatchCore
  |     └─ 拒绝 -> 立即返回 RiskDecision(Rejected) 给 OmsLedger
  |
- +--> [分支 B: CancelOrder] -> RateAndCancelRatioRule (仅统计撤单比)
+ +--> [分支 B: CancelOrder] -> CancelRatio -> RateAndCancelRatio 规则
  |     ├─ 通过 -> 回传 RiskDecision(Pass, req_id) 给 OmsLedger 转发 MatchCore
  |     └─ 拒绝 -> 返回 RiskDecision(CancelRatioExceeded) 给 OmsLedger
  |
@@ -163,6 +164,7 @@ class RiskPipeline {
   - `max_orders_per_sec`、`max_cancels_per_sec`：新单和撤单频率上限；
   - `max_cancel_ratio_bps`：撤单比上限，8000 表示 80.00%；
   - `min_cancel_ratio_samples`：启用撤单比判断前的最小样本数；
+  - `price_cage_ratio_bps`：相对昨收价的对称价格笼子比例，默认 200 BPS；
   - `symbol_limits`：按 `symbol_id` 索引的标的配置。
 - 所有价格、数量、金额和费率均使用整数；手续费率计算使用整数或
   `__int128` 中间值，禁止浮点数参与风控判断与持久化。
@@ -170,7 +172,7 @@ class RiskPipeline {
   `RiskOrderRequest` 传入；频率限制使用宽松正数，标的配置默认为空。未
   配置涨跌停价的标的由 `PriceLimitRule` Fail-Closed 拒绝。
 - 配置不变量包括：价格和限额为正、跌停价不高于昨收价、涨停价不低于
-  昨收价、tick size 为正、撤单比不超过 10000 BPS。
+  昨收价、tick size 为正、撤单比和价格笼子比例均不超过 10000 BPS。
 
 #### 3.3.2 `DoubleBuffer<T>`
 
@@ -188,7 +190,8 @@ class RiskPipeline {
 - `RiskConfigKvClient` 是可注入的同步 KV 端口，提供单 Key `Get`/`Put`；
   生产环境可适配 RaftKV，单测使用内存实现。
 - 固定配置键为 `rg/cfg/risk_rules`。
-- 当前配置格式版本为 2；版本 1 中已移除的全局费率字段不再兼容。
+- 当前配置格式版本为 3，标量字段区包含全局价格笼子比例；版本 1 的全局
+  费率字段及版本 2 的不完整字段布局均明确拒绝。
 - 编码格式为小端：
   `[Magic:4B][FormatVersion:4B][ConfigVersion:8B][标量字段区]`
   `[SymbolCount:4B][按 SymbolId 升序的标的配置][CRC32:4B]`。
@@ -212,9 +215,9 @@ class RiskPipeline {
 - 该原语不内置同步，由同一 `RiskShard` 内的账户串行路径访问。下单和撤单
   分别使用独立实例，避免共享计数器引入额外竞争。
 
-### 3.5 价格笼子规则
+### 3.5 价格边界规则
 
-- `PriceLimitRule` 以 `RiskConfig::symbol_limits` 为唯一价格边界来源，
+- `PriceLimitRule` 以 `RiskConfig::symbol_limits` 为涨跌停硬边界来源，
   `prev_close_price`、`upper_limit_price`、`lower_limit_price` 和
   `tick_size` 均为整数定点数。
 - `kLimit`、`kIOC`、`kFOK`：
@@ -227,6 +230,11 @@ class RiskPipeline {
 - 标的未出现在配置表中时 Fail-Closed，返回 `kPriceOutsideLimit`；非法价格
   或 tick 不对齐返回 `kInvalidOrder`。
 - 撤单命令不进入价格笼子分支，直接返回通过结果。
+- `PriceCageRule` 在涨跌停硬边界之后执行，读取同一标的的
+  `prev_close_price` 与全局 `price_cage_ratio_bps`。限价类订单以
+  `price * 10000` 精确比较
+  `prev_close_price * (10000 ± price_cage_ratio_bps)`，上下边界均允许；
+  市价单和撤单直接通过，缺标的或非法配置 Fail-Closed。
 
 ### 3.6 自成交防范规则
 
@@ -259,6 +267,10 @@ class RiskPipeline {
   时拒绝；恰好等于阈值允许。
 - BPS 比较使用 `__int128` 中间乘法，禁止浮点数和 64 位乘法溢出。
 - 热路径使用 `steady_clock::now()`；显式 `TimePoint` 接口用于确定性单测。
+- `CancelRatioRule` 独立执行同一撤单比公式，只读账户
+  `RateLimitState`，新单直接通过；通过时不写入 `RiskDecision`，拒绝时复用
+  `RejectInPlace()`。`RiskShard` 将其放在规则链首位，使异常撤单在进入
+  `RateLimitRule` 的频率及兼容性撤单比检查前短路。
 
 ### 3.8 资金与持仓预冻结规则
 

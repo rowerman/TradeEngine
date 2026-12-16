@@ -15,9 +15,11 @@
 - [RiskShard 账户分片](account/risk_shard.md)
 - [RiskRule 与 RiskPipeline](rules/pipeline.md)
 - [RiskPipeline 派发性能基准](rules/pipeline_benchmark.md)
-- [PriceLimitRule 价格笼子](rules/price_limit_rule.md)
+- [PriceLimitRule 涨跌停价格边界](rules/price_limit_rule.md)
+- [PriceCageRule 相对昨收价价格笼子](rules/price_cage_rule.md)
 - [SelfTradePreventionRule 自成交防范](rules/stp_rule.md)
 - [RateLimitRule 速率限制与撤单比](rules/rate_limit_rule.md)
+- [CancelRatioRule 异常撤单比](rules/cancel_ratio_rule.md)
 - [BalanceRule 资金与持仓预冻结](rules/balance_rule.md)
 
 ## 设计依据

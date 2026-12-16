@@ -13,7 +13,9 @@
 #include "riskgate/account/account_context.h"
 #include "riskgate/gateway/config_kv_store.h"
 #include "riskgate/rules/balance_rule.h"
+#include "riskgate/rules/cancel_ratio_rule.h"
 #include "riskgate/rules/pipeline.h"
+#include "riskgate/rules/price_cage_rule.h"
 #include "riskgate/rules/price_limit_rule.h"
 #include "riskgate/rules/rate_limit_rule.h"
 #include "riskgate/rules/stp_rule.h"
@@ -257,10 +259,11 @@ class RiskShard {
   DecisionQueue& decisions_;
   std::unordered_map<trading::AccountId, AccountContext> accounts_;
   std::vector<RiskShardTask> input_batch_;
-  RiskPipeline<RateLimitRule, PriceLimitRule,
-               SelfTradePreventionRule, BalanceRule>
-      pipeline_{RateLimitRule{}, PriceLimitRule{},
-                SelfTradePreventionRule{}, BalanceRule{}};
+  RiskPipeline<CancelRatioRule, RateLimitRule, PriceLimitRule,
+               PriceCageRule, SelfTradePreventionRule, BalanceRule>
+      pipeline_{CancelRatioRule{}, RateLimitRule{}, PriceLimitRule{},
+                PriceCageRule{}, SelfTradePreventionRule{},
+                BalanceRule{}};
   trading::SpinWait wait_;
 };
 

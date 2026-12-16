@@ -9,8 +9,10 @@
 #include <string_view>
 #include <vector>
 
+#include "riskgate/rules/cancel_ratio_rule.h"
 #include "riskgate/rules/concepts.h"
 #include "riskgate/rules/pipeline.h"
+#include "riskgate/rules/price_cage_rule.h"
 #include "trading_common/events.h"
 
 namespace {
@@ -20,7 +22,9 @@ constexpr std::size_t kWarmupIterations = 100'000;
 constexpr std::size_t kMeasuredIterations = 10'000'000;
 constexpr std::size_t kRounds = 5;
 
-struct BenchContext {};
+struct BenchContext {
+  riskgate::RateLimitState rate_limit;
+};
 
 class RequestIdRule {
  public:
@@ -118,7 +122,11 @@ class VirtualPipeline {
       : rules_{std::make_unique<VirtualRuleAdapter<RequestIdRule>>(),
                std::make_unique<VirtualRuleAdapter<SymbolRule>>(),
                std::make_unique<VirtualRuleAdapter<PriceRule>>(),
-               std::make_unique<VirtualRuleAdapter<QuantityRule>>()} {}
+               std::make_unique<VirtualRuleAdapter<QuantityRule>>(),
+               std::make_unique<VirtualRuleAdapter<
+                   riskgate::CancelRatioRule>>(),
+               std::make_unique<VirtualRuleAdapter<
+                   riskgate::PriceCageRule>>()} {}
 
   trading::RiskDecision Evaluate(
       const trading::RiskOrderRequest& request,
@@ -136,12 +144,13 @@ class VirtualPipeline {
   }
 
  private:
-  std::array<std::unique_ptr<VirtualRiskRule>, 4> rules_;
+  std::array<std::unique_ptr<VirtualRiskRule>, 6> rules_;
 };
 
 using StaticPipeline =
     riskgate::RiskPipeline<RequestIdRule, SymbolRule, PriceRule,
-                           QuantityRule>;
+                           QuantityRule, riskgate::CancelRatioRule,
+                           riskgate::PriceCageRule>;
 
 struct BenchmarkResult {
   double median_ns_per_operation{0.0};
@@ -181,6 +190,19 @@ std::vector<trading::RiskOrderRequest> MakeRequests() {
   return requests;
 }
 
+riskgate::RiskConfig MakeConfig() {
+  riskgate::RiskConfig config;
+  config.price_cage_ratio_bps = 200;
+  config.symbol_limits.emplace(
+      7, riskgate::SymbolLimitConfig{
+             .prev_close_price = 105'000,
+             .upper_limit_price = 115'500,
+             .lower_limit_price = 94'500,
+             .tick_size = 100,
+         });
+  return config;
+}
+
 template <typename Pipeline>
 std::uint64_t RunIterations(
     const Pipeline& pipeline, const BenchContext& context,
@@ -205,7 +227,7 @@ BenchmarkResult Measure(
     const Pipeline& pipeline,
     const std::vector<trading::RiskOrderRequest>& requests) {
   const BenchContext context;
-  const riskgate::RiskConfig config;
+  const riskgate::RiskConfig config = MakeConfig();
   static_cast<void>(
       RunIterations(pipeline, context, config, requests,
                     kWarmupIterations));
@@ -253,7 +275,7 @@ bool VerifyEquivalent(const StaticPipeline& static_pipeline,
                       const std::vector<trading::RiskOrderRequest>& requests) {
   BenchContext static_context;
   BenchContext virtual_context;
-  const riskgate::RiskConfig config;
+  const riskgate::RiskConfig config = MakeConfig();
   std::array<trading::RiskOrderRequest, 5> cases{
       requests.front(), requests.front(), requests.front(),
       requests.front(), requests.front()};
@@ -286,11 +308,16 @@ int main() {
   static_assert(riskgate::RiskRule<SymbolRule, BenchContext>);
   static_assert(riskgate::RiskRule<PriceRule, BenchContext>);
   static_assert(riskgate::RiskRule<QuantityRule, BenchContext>);
+  static_assert(
+      riskgate::RiskRule<riskgate::CancelRatioRule, BenchContext>);
+  static_assert(
+      riskgate::RiskRule<riskgate::PriceCageRule, BenchContext>);
 
   const std::vector<trading::RiskOrderRequest> requests =
       MakeRequests();
   const StaticPipeline static_pipeline{
-      RequestIdRule{}, SymbolRule{}, PriceRule{}, QuantityRule{}};
+      RequestIdRule{}, SymbolRule{}, PriceRule{}, QuantityRule{},
+      riskgate::CancelRatioRule{}, riskgate::PriceCageRule{}};
   const VirtualPipeline virtual_pipeline;
   if (!VerifyEquivalent(static_pipeline, virtual_pipeline, requests)) {
     std::cerr << "static and virtual pipelines produced different decisions\n";
@@ -311,7 +338,7 @@ int main() {
   std::cout << "RiskPipeline dispatch benchmark\n"
             << "iterations/round=" << kMeasuredIterations
             << ", rounds=" << kRounds
-            << ", warmup=" << kWarmupIterations
+            << ", rules=6, warmup=" << kWarmupIterations
             << ", requests=" << kRequestCount << '\n';
   PrintResult("compile-time pipeline", static_result);
   PrintResult("virtual rule list", virtual_result);

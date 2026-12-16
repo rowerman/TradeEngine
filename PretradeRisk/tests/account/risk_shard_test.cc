@@ -148,6 +148,33 @@ TEST(RiskShardTest, RejectedBalanceDoesNotFreezeOrChangeIdentity) {
   EXPECT_EQ(account->balance.ActiveOrderCount(), 0U);
 }
 
+TEST(RiskShardTest, RejectsOutsidePriceCageWithoutChangingAccount) {
+  MemoryConfigClient client;
+  riskgate::ConfigKvStore config(client, MakeConfig());
+  auto input = std::make_unique<
+      riskgate::RiskShard<matchcore::MpscQueue<
+          trading::RiskDecision, 16>>::InputQueue>();
+  matchcore::MpscQueue<trading::RiskDecision, 16> decisions;
+  riskgate::RiskShard shard(config, *input, decisions);
+
+  ASSERT_TRUE(shard.RegisterAccount(9, 10'000'000));
+  trading::RiskOrderRequest request = MakeRequest(5, 9);
+  request.command.price = trading::ToFixedPrice(10.3);
+  ASSERT_TRUE(input->Push(request));
+  EXPECT_EQ(shard.ProcessAvailable(1), 1U);
+
+  std::vector<trading::RiskDecision> output;
+  ASSERT_EQ(decisions.PopBatch(output, 1), 1U);
+  EXPECT_FALSE(output.front().approved);
+  EXPECT_EQ(output.front().reject_reason,
+            trading::RejectReason::kPriceOutsideLimit);
+  const riskgate::AccountContext* account = shard.FindAccount(9);
+  ASSERT_NE(account, nullptr);
+  EXPECT_EQ(account->balance.AvailableCash(), 10'000'000);
+  EXPECT_EQ(account->balance.FrozenCash(), 0);
+  EXPECT_EQ(account->balance.ActiveOrderCount(), 0U);
+}
+
 TEST(RiskShardTest, RunDrainsQueuedRequestsAfterStop) {
   MemoryConfigClient client;
   riskgate::ConfigKvStore config(client, MakeConfig());

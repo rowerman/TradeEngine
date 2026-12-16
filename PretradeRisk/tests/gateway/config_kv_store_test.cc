@@ -21,6 +21,7 @@ RiskConfig MakeConfig(std::uint64_t version = 7) {
   config.max_cancels_per_sec = 900;
   config.max_cancel_ratio_bps = 8000;
   config.min_cancel_ratio_samples = 10;
+  config.price_cage_ratio_bps = 350;
   config.symbol_limits.emplace(
       2, SymbolLimitConfig{
              .prev_close_price = 100'000,
@@ -154,6 +155,18 @@ TEST(ConfigKvStoreTest, InvalidConfigIsRejectedBeforeKvWrite) {
   EXPECT_EQ(client.put_count, 0);
 }
 
+TEST(ConfigKvStoreTest, InvalidPriceCageRatioIsRejected) {
+  FakeRiskConfigKvClient client;
+  riskgate::ConfigKvStore store(client, MakeConfig());
+
+  RiskConfig invalid = MakeConfig();
+  invalid.price_cage_ratio_bps = 10'001;
+
+  EXPECT_FALSE(invalid.IsValid());
+  EXPECT_FALSE(store.Update(invalid));
+  EXPECT_EQ(client.put_count, 0);
+}
+
 TEST(ConfigKvStoreTest, SerializationIsDeterministicAndRoundTrips) {
   RiskConfig first;
   first.version = 11;
@@ -225,7 +238,7 @@ TEST(ConfigKvStoreTest, EmptySymbolLimitsRoundTrip) {
   const RiskConfig config;
   const auto payload = riskgate::ConfigKvStore::Serialize(config);
   ASSERT_TRUE(payload.has_value());
-  EXPECT_EQ(payload->size(), 56U);
+  EXPECT_EQ(payload->size(), 60U);
 
   RiskConfig decoded = MakeConfig();
   EXPECT_TRUE(riskgate::ConfigKvStore::Deserialize(*payload, &decoded));
