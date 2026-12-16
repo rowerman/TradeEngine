@@ -170,7 +170,7 @@
 
 ## Phase 4（批次 4）：SHM `mmap` 低延迟定序事件总线与确定性回放
 
-### \[ \] F4.1 SHM `mmap` 持久化环形日志内存布局与文件管理（`ShmJournal`）
+### \[x\] F4.1 SHM `mmap` 持久化环形日志内存布局与文件管理（`ShmJournal`）
 
 * **目标**：设计并实现基于 POSIX `shm_open` / `open` + `mmap` 的固定大小持久化环形日志文件，包含 4KB 控制头与 2 的幂次缓存行对齐槽位数组，支持进程崩溃重启后恢复 `write_seq`。
 

@@ -27,7 +27,8 @@ ctest --preset asan
 - `BUILD_EVENT_BUS`：启用 `event_bus`；
 - `BUILD_GATEWAY`：启用 `gateway`。
 
-`telemetry` 已可通过顶层开关构建。其余模块未接入前开启会报告明确的配置错误。
+`telemetry` 和 `event_bus` 已可通过顶层开关构建。其余模块未接入前开启会报告
+明确的配置错误。
 
 ### Telemetry
 
@@ -52,6 +53,18 @@ F1.3 性能基线：
 
 脚本自动完成 Release 构建并运行 50 万笔 MatchCore Default/Tuned 对比，报告
 写入 `bridge/results/phase1-latency-baseline.{md,csv}`。
+
+### Event Bus
+
+当前已接入 F4.1 的 `ShmJournal`：
+
+```bash
+cmake -S event_bus -B event_bus/build -G Ninja -DBUILD_TESTING=ON
+cmake --build event_bus/build
+ctest --test-dir event_bus/build --output-on-failure
+```
+
+模块说明见 `event_bus/docs/shm_journal.md`。
 
 ## 修改注意
 
