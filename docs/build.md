@@ -27,8 +27,10 @@ ctest --preset asan
 - `BUILD_EVENT_BUS`：启用 `event_bus`；
 - `BUILD_GATEWAY`：启用 `gateway`。
 
-`telemetry` 和 `event_bus` 已可通过顶层开关构建。其余模块未接入前开启会报告
-明确的配置错误。
+`telemetry` 和 `event_bus` 已可通过顶层开关构建。F4.3 起 OmsLedger
+直接依赖 `event_bus` 库，因此即使顶层 `BUILD_EVENT_BUS=OFF`，核心运行时仍会
+以 `EXCLUDE_FROM_ALL` 引入该库；设为 `ON` 时才把事件总线自身测试纳入顶层
+测试集。
 
 ### Telemetry
 
@@ -56,8 +58,8 @@ F1.3 性能基线：
 
 ### Event Bus
 
-当前已接入 F4.1 的 `ShmJournal` 和 F4.2 的 `ShmPublisher` /
-`ShmSubscriber`：
+当前已接入 F4.1 的 `ShmJournal`、F4.2 的 `ShmPublisher` /
+`ShmSubscriber`，以及 F4.3 的 Working 订单 Fast-Journal 异步落盘：
 
 ```bash
 cmake -S event_bus -B event_bus/build -G Ninja -DBUILD_TESTING=ON
@@ -71,7 +73,8 @@ ctest --test-dir event_bus/build --output-on-failure
 ## 修改注意
 
 - 顶层开关名称属于构建契约，后续模块接入时不得改名。
-- 新模块依赖核心目标时，应在 `bridge` 之后添加子目录。
+- 可选模块若被 `bridge` 依赖，必须在 `bridge` 之前加入顶层构建，避免重复
+  定义目标。
 - 预设测试只订阅 TradeBridge 测试，避免把依赖模块中未构建的
   `EXCLUDE_FROM_ALL` 测试纳入顶层测试结果。
 - TSan 测试预设排除真实 DuckDB 日线回放用例；预编译 `libduckdb.so` 未做

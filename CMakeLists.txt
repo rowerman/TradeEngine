@@ -18,6 +18,16 @@ option(BUILD_TELEMETRY "Build the telemetry module" OFF)
 option(BUILD_EVENT_BUS "Build the shared-memory event bus module" OFF)
 option(BUILD_GATEWAY "Build the external gateway module" OFF)
 
+if(BUILD_EVENT_BUS)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/event_bus/CMakeLists.txt")
+    message(
+      FATAL_ERROR
+      "BUILD_EVENT_BUS is ON but event_bus/CMakeLists.txt does not exist"
+    )
+  endif()
+  add_subdirectory(event_bus)
+endif()
+
 add_subdirectory(bridge)
 
 if(BUILD_TELEMETRY)
@@ -28,16 +38,6 @@ if(BUILD_TELEMETRY)
     )
   endif()
   add_subdirectory(telemetry)
-endif()
-
-if(BUILD_EVENT_BUS)
-  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/event_bus/CMakeLists.txt")
-    message(
-      FATAL_ERROR
-      "BUILD_EVENT_BUS is ON but event_bus/CMakeLists.txt does not exist"
-    )
-  endif()
-  add_subdirectory(event_bus)
 endif()
 
 if(BUILD_GATEWAY)

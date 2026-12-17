@@ -36,6 +36,7 @@
 #include "omsledger/clearing/ledger_records.h"
 #include "omsledger/clearing/eod_reconciler.h"
 #include "omsledger/clearing/settlement_engine.h"
+#include "omsledger/storage/ledger_working_order_store.h"
 #include "pd.pb.h"
 #include "trade_core.pb.h"
 #include "raftkv/common/status.h"
@@ -1296,132 +1297,6 @@ class RaftTradeIdAllocator final
   trading::TradeId last_id_{0};
 };
 
-class PersistentWorkingStore final : public oms::OrderWorkingStore {
- public:
-  explicit PersistentWorkingStore(
-      oms::LedgerTransactionFactory& factory)
-      : factory_(factory) {}
-
-  raftproxy::Task<oms::OrderCommitStatus> CommitWorking(
-      const oms::WorkingOrderCommit& commit) override {
-    for (std::uint32_t attempt = 0; attempt < kLedgerAttempts;
-         ++attempt) {
-      oms::LedgerOpenResult opened = factory_.Begin();
-      if (opened.status != oms::LedgerOpenStatus::kOpened ||
-          opened.transaction == nullptr) {
-        std::this_thread::sleep_for(10ms);
-        continue;
-      }
-      oms::LedgerTransaction& transaction = *opened.transaction;
-      if (commit.command.side == trading::Side::kBuy) {
-        const oms::LedgerReadResult read =
-            transaction.Get(oms::BalanceKey(commit.command.account_id));
-        oms::AccountBalanceRecord balance;
-        if (read.status == oms::LedgerReadStatus::kRetryable ||
-            read.status == oms::LedgerReadStatus::kNotFound) {
-          SetError("卖单持仓暂不可读: " + read.message);
-          std::this_thread::sleep_for(10ms);
-          continue;
-        }
-        if (read.status != oms::LedgerReadStatus::kFound ||
-            !oms::DecodeAccountBalance(read.value, balance) ||
-            commit.frozen_cash < 0 ||
-            balance.available_cash < commit.frozen_cash) {
-          SetError("买单账户余额读取或冻结校验失败");
-          co_return oms::OrderCommitStatus::kError;
-        }
-        balance.available_cash -= commit.frozen_cash;
-        balance.frozen_cash += commit.frozen_cash;
-        ++balance.version;
-        if (!transaction.Put(
-                oms::BalanceKey(commit.command.account_id),
-                oms::EncodeAccountBalance(balance))) {
-          SetError("买单账户余额写缓冲失败");
-          co_return oms::OrderCommitStatus::kError;
-        }
-      } else {
-        const oms::LedgerReadResult read = transaction.Get(
-            oms::PositionKey(commit.command.account_id,
-                             commit.command.symbol_id));
-        oms::PositionRecord position;
-        if (read.status == oms::LedgerReadStatus::kRetryable ||
-            read.status == oms::LedgerReadStatus::kNotFound) {
-          SetError("卖单持仓暂不可读: " + read.message);
-          std::this_thread::sleep_for(10ms);
-          continue;
-        }
-        if (read.status != oms::LedgerReadStatus::kFound ||
-            !oms::DecodePosition(read.value, position) ||
-            position.available_qty < commit.command.qty) {
-          SetError("卖单持仓读取或冻结校验失败");
-          co_return oms::OrderCommitStatus::kError;
-        }
-        position.available_qty -= commit.command.qty;
-        position.frozen_qty += commit.command.qty;
-        if (!transaction.Put(
-                oms::PositionKey(commit.command.account_id,
-                                 commit.command.symbol_id),
-                oms::EncodePosition(position))) {
-          SetError("卖单持仓写缓冲失败");
-          co_return oms::OrderCommitStatus::kError;
-        }
-      }
-
-      const oms::OrderRecord order{
-          .order_id = commit.command.order_id,
-          .account_id = commit.command.account_id,
-          .symbol_id = commit.command.symbol_id,
-          .side = commit.command.side,
-          .status = oms::OrderLedgerStatus::kWorking,
-          .orig_freeze_price =
-              commit.command.side == trading::Side::kBuy
-                  ? commit.orig_freeze_price
-                  : 0,
-          .leaves_qty = commit.command.qty,
-          .cum_qty = 0,
-          .cumulative_notional = 0,
-          .avg_price = 0,
-          .total_fee = 0,
-          .fee_terms = commit.fee_terms,
-      };
-      if (!transaction.Put(oms::OrderKey(order.order_id),
-                           oms::EncodeOrder(order))) {
-        SetError("订单记录写缓冲失败");
-        co_return oms::OrderCommitStatus::kError;
-      }
-      switch (transaction.Commit()) {
-        case oms::LedgerTransaction::CommitStatus::kCommitted:
-          co_return oms::OrderCommitStatus::kCommitted;
-        case oms::LedgerTransaction::CommitStatus::kRetryable:
-          std::this_thread::sleep_for(10ms);
-          break;
-        case oms::LedgerTransaction::CommitStatus::kStorageError:
-          SetError("Working 事务提交返回存储错误");
-          co_return oms::OrderCommitStatus::kError;
-      }
-    }
-    if (Error().empty()) {
-      SetError("Working 事务重试耗尽");
-    }
-    co_return oms::OrderCommitStatus::kError;
-  }
-
-  std::string Error() const {
-    std::lock_guard lock(error_mutex_);
-    return error_;
-  }
-
- private:
-  void SetError(std::string error) {
-    std::lock_guard lock(error_mutex_);
-    error_ = std::move(error);
-  }
-
-  oms::LedgerTransactionFactory& factory_;
-  mutable std::mutex error_mutex_;
-  std::string error_;
-};
-
 class PersistentReportSink final : public oms::ReportTransactionSink {
  public:
   explicit PersistentReportSink(
@@ -1998,7 +1873,9 @@ bool Run(const Options& options, Summary* summary,
   PersistentConfigClient config_client(ledger);
   PersistentIdempotencyStore idempotency_store(ledger);
   ZeroFeeProvider fees;
-  PersistentWorkingStore working_store(ledger);
+  oms::LedgerWorkingOrderStore working_store(
+      ledger, {.max_attempts = kLedgerAttempts,
+               .retry_delay = 10ms});
   PersistentReportSink report_sink(ledger);
   std::unique_ptr<LedgerSnapshotKvClient> snapshot_client;
   std::unique_ptr<matchcore::KvSnapshotStore> snapshot_store;
@@ -2626,7 +2503,9 @@ int RunResidentService(const Options& options) {
     RaftTradeIdAllocator trade_ids(trade_ids_source);
     PersistentIdempotencyStore idempotency_store(ledger);
     ZeroFeeProvider fees;
-    PersistentWorkingStore working_store(ledger);
+    oms::LedgerWorkingOrderStore working_store(
+        ledger, {.max_attempts = kLedgerAttempts,
+                 .retry_delay = 10ms});
     PersistentReportSink report_sink(ledger);
     LedgerSnapshotKvClient snapshot_client(ledger);
     matchcore::KvSnapshotStore snapshot_store(snapshot_client);

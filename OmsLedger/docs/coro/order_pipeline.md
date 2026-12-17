@@ -10,9 +10,10 @@
 2. 通过 `IdempotencyGuard` 获取或分配全局 `order_id`；
 3. 通过 `OrderFeeTermsProvider` 固化 maker/taker 费率；
 4. 使用 `RiskAwaiter` 等待 RiskGate 决策；
-5. 风控通过后，通过一次 `OrderWorkingStore::CommitWorking()` 提交 Working
-   状态、原始冻结价和冻结资金；
-6. 落盘成功后投递 MatchCore。
+5. 风控通过后提交 Working 状态、原始冻结价和冻结资金。Strong-Sync 模式
+   等待 `CommitWorking()` 落盘；Fast-Journal 模式写入 SHM 日志后由
+   `AsyncPersistenceWorker` 异步批量落盘；
+6. Working 提交或日志发布成功后投递 MatchCore。
 
 撤单不执行新单幂等映射，使用默认零费率，不写 Working 或冻结资金；风控通过
 后直接投递目标 `order_id` 的撤单命令。
@@ -25,7 +26,7 @@
 
 ## 修改注意事项
 
-- 新单必须在风控通过并成功落盘后才能投递 MatchCore。
+- 新单必须在风控通过且 Working 提交或定序日志发布成功后才能投递 MatchCore。
 - 风控拒绝、结果字段不匹配、落盘失败时不得投递 MatchCore。
 - `OrderWorkingStore` 的单次调用必须同时完成订单 Working 状态和资金冻结；
   具体 RaftProxy 事务适配器还需按 `order_id` 实现事务幂等。

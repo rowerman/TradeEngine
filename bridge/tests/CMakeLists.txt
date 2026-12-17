@@ -29,6 +29,39 @@ set_tests_properties(
 )
 
 add_executable(
+  fast_journal_runtime_test
+  runtime/fast_journal_runtime_test.cc
+)
+
+target_link_libraries(
+  fast_journal_runtime_test
+  PRIVATE
+    tradebridge::runtime
+    GTest::gtest_main
+)
+
+target_compile_options(
+  fast_journal_runtime_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_test(
+  NAME fast_journal_runtime_test
+  COMMAND fast_journal_runtime_test
+)
+set_tests_properties(
+  fast_journal_runtime_test
+  PROPERTIES
+    ENVIRONMENT
+      "TRADEBRIDGE_F43_RESULT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/../results/20261217-f43.json"
+    TIMEOUT 180
+)
+
+add_executable(
   runtime_traits_test
   runtime/runtime_traits_test.cc
 )

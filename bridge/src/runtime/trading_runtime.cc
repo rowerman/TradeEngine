@@ -21,12 +21,15 @@
 #include <utility>
 #include <vector>
 
+#include "event_bus/shm_channel.h"
+#include "event_bus/shm_journal.h"
 #include "feedhub/aggregator/bar_aggregator.h"
 #include "feedhub/protocol/gap_detector.h"
 #include "matchcore/engine/matching_shard.h"
 #include "matchcore/engine/sequencer.h"
 #include "matchcore/session/trading_session_fsm.h"
 #include "omsledger/integration/matchcore_event_adapter.h"
+#include "omsledger/storage/async_persistence_worker.h"
 #include "raftpd/metadata/id_allocator.h"
 #include "riskgate/gateway/matchcore_event_adapter.h"
 #include "riskgate/gateway/risk_gateway.h"
@@ -71,6 +74,53 @@ std::unique_ptr<matchcore::AsyncSnapshotWriter> MakeSnapshotWriter(
   return std::make_unique<matchcore::AsyncSnapshotWriter>(*backend);
 }
 
+std::unique_ptr<event_bus::ShmJournal> MakeFastJournal(
+    PersistenceMode mode, const FastJournalRuntimeOptions& options) {
+  if (mode != PersistenceMode::kFastJournal) {
+    return nullptr;
+  }
+  if (options.name.empty()) {
+    throw std::invalid_argument("Fast-Journal 名称不能为空");
+  }
+  const std::optional<event_bus::ShmJournalLayout> layout =
+      event_bus::ShmJournalLayout::Create(
+          event_bus::kShmSlotSize<oms::WorkingOrderCommit>,
+          options.capacity);
+  if (!layout.has_value()) {
+    throw std::invalid_argument("Fast-Journal 容量或槽位布局非法");
+  }
+
+  std::string open_error;
+  if (auto journal =
+          event_bus::ShmJournal::Open(options.name, &open_error)) {
+    if (journal->layout().slot_size() != layout->slot_size()) {
+      throw std::runtime_error("Fast-Journal 现有槽位布局不兼容");
+    }
+    return journal;
+  }
+
+  std::string create_error;
+  auto journal =
+      event_bus::ShmJournal::Create(options.name, *layout, &create_error);
+  if (journal == nullptr) {
+    throw std::runtime_error(
+        "Fast-Journal 打开或创建失败: " + open_error + "; " +
+        create_error);
+  }
+  return journal;
+}
+
+std::uint64_t FastJournalInitialSequence(
+    const event_bus::ShmJournal* journal) noexcept {
+  if (journal == nullptr) {
+    return 0;
+  }
+  const std::uint64_t published = journal->write_seq();
+  const std::uint64_t capacity = journal->layout().capacity();
+  // 重启后只重放仍保留在环内的完整窗口，由幂等存储跳过已落盘订单。
+  return published > capacity ? published - capacity : 0;
+}
+
 class RuntimeMatchCoreSink final : public oms::MatchCoreCommandSink {
  public:
   explicit RuntimeMatchCoreSink(RiskGateway& risk_gateway)
@@ -112,16 +162,31 @@ class RuntimeWorkingStore final : public oms::OrderWorkingStore {
  public:
   RuntimeWorkingStore(oms::OrderWorkingStore& downstream,
                       oms::ReportDispatcher& reports,
-                      std::mutex& report_mutex)
+                      std::mutex& report_mutex,
+                      event_bus::ShmPublisher<
+                          oms::WorkingOrderCommit>* journal)
       : downstream_(downstream),
         reports_(reports),
-        report_mutex_(report_mutex) {}
+        report_mutex_(report_mutex),
+        journal_(journal) {}
 
   raftproxy::Task<oms::OrderCommitStatus> CommitWorking(
       const oms::WorkingOrderCommit& commit) override {
-    // Working 先落盘，再登记内存状态，确保回报不会先于订单进入 OMS。
-    const oms::OrderCommitStatus status =
-        co_await downstream_.CommitWorking(commit);
+    oms::OrderCommitStatus status =
+        oms::OrderCommitStatus::kCommitted;
+    if (journal_ != nullptr) {
+      // Fast-Journal 只等待本地定序日志发布，存储落盘由后台消费者推进。
+      if (!journal_->TryPush(commit)) {
+        working_journal_append_failures_.fetch_add(
+            1, std::memory_order_relaxed);
+        co_return oms::OrderCommitStatus::kError;
+      }
+      working_journal_appends_.fetch_add(
+          1, std::memory_order_relaxed);
+    } else {
+      // Strong-Sync 先完成持久化，再登记内存状态。
+      status = co_await downstream_.CommitWorking(commit);
+    }
     if (status != oms::OrderCommitStatus::kCommitted) {
       co_return status;
     }
@@ -146,10 +211,22 @@ class RuntimeWorkingStore final : public oms::OrderWorkingStore {
                   : oms::OrderCommitStatus::kError;
   }
 
+  std::uint64_t working_journal_appends() const noexcept {
+    return working_journal_appends_.load(std::memory_order_relaxed);
+  }
+
+  std::uint64_t working_journal_append_failures() const noexcept {
+    return working_journal_append_failures_.load(
+        std::memory_order_relaxed);
+  }
+
  private:
   oms::OrderWorkingStore& downstream_;
   oms::ReportDispatcher& reports_;
   std::mutex& report_mutex_;
+  event_bus::ShmPublisher<oms::WorkingOrderCommit>* journal_;
+  std::atomic<std::uint64_t> working_journal_appends_{0};
+  std::atomic<std::uint64_t> working_journal_append_failures_{0};
 };
 
 class CallAuctionWaiter {
@@ -268,8 +345,34 @@ struct TradingRuntime::Impl {
       : config_store(config_client, initial_config),
         report_dispatcher(report_transaction,
                           options.report_queue_capacity),
+        fast_journal(MakeFastJournal(options.persistence_mode,
+                                     options.fast_journal)),
+        working_order_journal(
+            fast_journal == nullptr
+                ? nullptr
+                : std::make_unique<event_bus::ShmPublisher<
+                      oms::WorkingOrderCommit>>(*fast_journal)),
+        persistence_worker(
+            fast_journal == nullptr
+                ? nullptr
+                : std::make_unique<oms::AsyncPersistenceWorker>(
+                      *fast_journal, working_store,
+                      oms::AsyncPersistenceWorkerOptions{
+                          .batch_size =
+                              options.fast_journal.batch_size,
+                          .max_batch_attempts =
+                              options.fast_journal.max_batch_attempts,
+                          .poll_interval =
+                              options.fast_journal.poll_interval,
+                          .retry_delay =
+                              options.fast_journal.retry_delay,
+                          .initial_sequence =
+                              FastJournalInitialSequence(
+                                  fast_journal.get()),
+                      })),
         working_store_bridge(working_store, report_dispatcher,
-                             report_mutex),
+                             report_mutex,
+                             working_order_journal.get()),
         idempotency(idempotency_store, order_id_allocator),
         pending_risk(),
         feed_bridge(feed_bus,
@@ -330,6 +433,13 @@ struct TradingRuntime::Impl {
       return false;
     }
 
+    if (persistence_worker != nullptr &&
+        !persistence_worker->Start()) {
+      feed_bridge.Close();
+      started = false;
+      return false;
+    }
+
     if (snapshot_writer != nullptr) {
       snapshot_thread = std::jthread(
           [this](std::stop_token stop_token) {
@@ -383,6 +493,10 @@ struct TradingRuntime::Impl {
           lock, [this] { return outstanding_submissions == 0; });
     }
 
+    if (persistence_worker != nullptr) {
+      persistence_worker->Stop();
+    }
+
     decision_thread.request_stop();
     decision_thread.join();
 
@@ -428,6 +542,12 @@ struct TradingRuntime::Impl {
 
     stopped = true;
     accepting.store(false, std::memory_order_release);
+  }
+
+  bool WaitForPersistence(std::chrono::milliseconds timeout) {
+    return persistence_worker == nullptr
+               ? true
+               : persistence_worker->WaitForDrain(timeout);
   }
 
   void RunRiskDecisions(std::stop_token stop_token) {
@@ -853,6 +973,10 @@ struct TradingRuntime::Impl {
   }
 
   TradingRuntimeStats Stats() const {
+    const oms::AsyncPersistenceWorkerStats persistence_stats =
+        persistence_worker == nullptr
+            ? oms::AsyncPersistenceWorkerStats{}
+            : persistence_worker->Stats();
     return {
         .risk_decisions =
             risk_decisions.load(std::memory_order_relaxed),
@@ -867,6 +991,19 @@ struct TradingRuntime::Impl {
         .feed_trades = feed_trades.load(std::memory_order_relaxed),
         .feed_gaps = feed_gaps.load(std::memory_order_relaxed),
         .feed_overruns = feed_overruns.load(std::memory_order_relaxed),
+        .working_journal_appends =
+            working_store_bridge.working_journal_appends(),
+        .working_journal_append_failures =
+            working_store_bridge.working_journal_append_failures(),
+        .async_persistence_batches =
+            persistence_stats.consumed_batches,
+        .async_persisted_orders =
+            persistence_stats.persisted_orders,
+        .async_persistence_failures =
+            persistence_stats.failed_batch_attempts,
+        .async_last_persisted_sequence =
+            persistence_stats.last_persisted_sequence,
+        .async_persistence_failed = persistence_stats.failed,
         .match_journals =
             snapshot_writer == nullptr
                 ? 0
@@ -1005,6 +1142,11 @@ struct TradingRuntime::Impl {
   riskgate::ConfigKvStore config_store;
   std::mutex report_mutex;
   oms::ReportDispatcher report_dispatcher;
+  std::unique_ptr<event_bus::ShmJournal> fast_journal;
+  std::unique_ptr<event_bus::ShmPublisher<
+      oms::WorkingOrderCommit>>
+      working_order_journal;
+  std::unique_ptr<oms::AsyncPersistenceWorker> persistence_worker;
   RuntimeWorkingStore working_store_bridge;
   oms::IdempotencyGuard idempotency;
   oms::PendingRiskTable pending_risk;
@@ -1154,6 +1296,11 @@ trading::SessionPhase TradingRuntime::session_phase() const noexcept {
 }
 
 void TradingRuntime::Shutdown() { impl_->Shutdown(); }
+
+bool TradingRuntime::WaitForPersistence(
+    std::chrono::milliseconds timeout) {
+  return impl_->WaitForPersistence(timeout);
+}
 
 bool TradingRuntime::IsRunning() const noexcept {
   return impl_->accepting.load(std::memory_order_acquire);

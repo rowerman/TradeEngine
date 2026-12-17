@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 
 #include "omsledger/coro/risk_awaiter.h"
@@ -66,6 +67,18 @@ class OrderWorkingStore {
   virtual ~OrderWorkingStore() = default;
   virtual raftproxy::Task<OrderCommitStatus> CommitWorking(
       const WorkingOrderCommit& commit) = 0;
+
+  // 默认逐条提交；需要单事务批量落盘的实现应覆盖此入口。
+  virtual raftproxy::Task<OrderCommitStatus> CommitWorkingBatch(
+      std::span<const WorkingOrderCommit> commits) {
+    for (const WorkingOrderCommit& commit : commits) {
+      if (co_await CommitWorking(commit) !=
+          OrderCommitStatus::kCommitted) {
+        co_return OrderCommitStatus::kError;
+      }
+    }
+    co_return OrderCommitStatus::kCommitted;
+  }
 };
 
 class MatchCoreCommandSink {

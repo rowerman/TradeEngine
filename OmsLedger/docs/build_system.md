@@ -5,6 +5,7 @@
 根 `CMakeLists.txt` 创建 `omsledger::omsledger` 目标，并接入：
 
 - 同级 `trading_common` 的公共交易契约；
+- 同级 `event_bus` 的共享内存日志和订阅通道；
 - 同级 `RaftProxy` 的 `raftproxy_txn` MVCC 客户端目标；
 - 同级 `RaftPD` 的 `raftpd_metadata` 全局号段分配实现；
 - 同级 `PretradeRisk` 的账户初始状态契约与测试用 `riskgate` 目标；
@@ -16,6 +17,7 @@
 ## 依赖关系
 
 - `TRADING_COMMON_SOURCE_DIR`：默认指向 `../trading_common`。
+- `OMSLEDGER_EVENT_BUS_SOURCE_DIR`：默认指向 `../event_bus`。
 - `OMSLEDGER_RAFTPROXY_SOURCE_DIR`：默认指向 `../RaftProxy`。
 - `OMSLEDGER_RAFTPD_SOURCE_DIR`：默认指向 `../RaftPD`。
 - `OMSLEDGER_RAFTKV_SOURCE_DIR`：默认指向 `../RaftKV`。
@@ -26,6 +28,8 @@
   OmsLedger 构建的 sanitizer 配置。
 - RiskGate 由测试目录按需引入并关闭其独立测试树，避免目标名冲突；其
   sanitizer 配置继承 OmsLedger。
+- 顶层未预先加入 `event_bus` 时，OmsLedger 以 `EXCLUDE_FROM_ALL` 引入其
+  库目标，避免与顶层 `BUILD_EVENT_BUS` 重复定义。
 
 ## 构建与测试
 

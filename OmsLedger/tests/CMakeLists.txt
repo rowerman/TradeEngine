@@ -207,6 +207,52 @@ target_compile_options(
 gtest_discover_tests(settlement_engine_test)
 
 add_executable(
+  ledger_working_order_store_test
+  storage/ledger_working_order_store_test.cc
+)
+
+target_link_libraries(
+  ledger_working_order_store_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  ledger_working_order_store_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(ledger_working_order_store_test)
+
+add_executable(
+  async_persistence_worker_test
+  storage/async_persistence_worker_test.cc
+)
+
+target_link_libraries(
+  async_persistence_worker_test
+  PRIVATE
+    omsledger::omsledger
+    GTest::gtest_main
+)
+
+target_compile_options(
+  async_persistence_worker_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(async_persistence_worker_test)
+
+add_executable(
   eod_reconciler_test
   clearing/eod_reconciler_test.cc
 )

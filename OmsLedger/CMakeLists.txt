@@ -20,6 +20,13 @@ set(
 )
 
 set(
+  OMSLEDGER_EVENT_BUS_SOURCE_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../event_bus"
+  CACHE PATH
+  "Shared-memory event bus source directory"
+)
+
+set(
   OMSLEDGER_MATCHCORE_SOURCE_DIR
   "${CMAKE_CURRENT_SOURCE_DIR}/../MatchEngine"
   CACHE PATH
@@ -44,6 +51,21 @@ if(NOT TARGET trading_common::trading_common)
   add_subdirectory(
     "${TRADING_COMMON_SOURCE_DIR}"
     "${CMAKE_BINARY_DIR}/_deps/trading_common"
+  )
+endif()
+
+if(NOT TARGET event_bus::event_bus)
+  if(NOT EXISTS "${OMSLEDGER_EVENT_BUS_SOURCE_DIR}/CMakeLists.txt")
+    message(
+      FATAL_ERROR
+      "event_bus not found at ${OMSLEDGER_EVENT_BUS_SOURCE_DIR}; "
+      "set OMSLEDGER_EVENT_BUS_SOURCE_DIR to its source directory"
+    )
+  endif()
+  add_subdirectory(
+    "${OMSLEDGER_EVENT_BUS_SOURCE_DIR}"
+    "${CMAKE_BINARY_DIR}/_deps/event_bus"
+    EXCLUDE_FROM_ALL
   )
 endif()
 
@@ -113,6 +135,14 @@ if(OMSLEDGER_ENABLE_ASAN OR OMSLEDGER_ENABLE_TSAN)
     INTERFACE
       ${omsledger_sanitizer_flags}
   )
+  if(OMSLEDGER_ENABLE_TSAN)
+    # 事件总线按设计使用显式 fence，GCC 需要关闭对应的 TSan 编译告警。
+    target_compile_options(
+      omsledger_build_options
+      INTERFACE
+        -Wno-tsan
+    )
+  endif()
 endif()
 
 set(
@@ -279,6 +309,8 @@ add_library(
     src/integration/matchcore_event_adapter.cc
     src/state/state_machine.cc
     src/state/idempotency.cc
+    src/storage/async_persistence_worker.cc
+    src/storage/ledger_working_order_store.cc
 )
 add_library(omsledger::omsledger ALIAS omsledger)
 set_source_files_properties(
@@ -299,6 +331,7 @@ target_link_libraries(
   omsledger
   PUBLIC
     trading_common::trading_common
+    event_bus::event_bus
     raftproxy_txn
     ${OMSLEDGER_RAFTPD_METADATA_TARGET}
     omsledger_build_options

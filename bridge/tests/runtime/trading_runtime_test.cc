@@ -620,9 +620,9 @@ TEST(TradingRuntimeTest, RoutesOneHundredMixedCommandsAndPersistsResult) {
 }
 
 TEST(TradingRuntimeTest, RoutesFeedThroughLoopbackTcp) {
-  Harness harness({
-      .feed_transport = tradebridge::FeedBridgeMode::kLoopbackTcp,
-  });
+  tradebridge::TradingRuntimeOptions options;
+  options.feed_transport = tradebridge::FeedBridgeMode::kLoopbackTcp;
+  Harness harness(options);
   tradebridge::TradingRuntime& runtime = harness.runtime_;
   ASSERT_TRUE(runtime.RegisterAccount(kBuyerAccount, 100'000'000'000));
   ASSERT_TRUE(runtime.Start());

@@ -1,11 +1,13 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <future>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 
 #include "feedhub/book/l2_order_book.h"
 #include "matchcore/auction/call_auction.h"
@@ -26,9 +28,25 @@ class IdAllocator;
 
 namespace tradebridge {
 
+enum class PersistenceMode {
+  kStrongSync,
+  kFastJournal,
+};
+
+struct FastJournalRuntimeOptions {
+  std::string name;
+  std::uint64_t capacity{65536};
+  std::size_t batch_size{256};
+  std::uint32_t max_batch_attempts{80};
+  std::chrono::microseconds poll_interval{50};
+  std::chrono::milliseconds retry_delay{10};
+};
+
 struct TradingRuntimeOptions {
   std::size_t report_queue_capacity{8192};
   FeedBridgeMode feed_transport{FeedBridgeMode::kInProcess};
+  PersistenceMode persistence_mode{PersistenceMode::kStrongSync};
+  FastJournalRuntimeOptions fast_journal;
   trading::SeqNum first_order_seq_num{1};
   trading::SeqNum first_feed_seq_num{1};
   trading::SessionPhase initial_session_phase{
@@ -48,6 +66,13 @@ struct TradingRuntimeStats {
   std::uint64_t feed_trades{0};
   std::uint64_t feed_gaps{0};
   std::uint64_t feed_overruns{0};
+  std::uint64_t working_journal_appends{0};
+  std::uint64_t working_journal_append_failures{0};
+  std::uint64_t async_persistence_batches{0};
+  std::uint64_t async_persisted_orders{0};
+  std::uint64_t async_persistence_failures{0};
+  std::uint64_t async_last_persisted_sequence{0};
+  bool async_persistence_failed{false};
   std::uint64_t match_journals{0};
   std::uint64_t match_snapshots{0};
   bool match_persistence_failed{false};
@@ -120,6 +145,10 @@ class TradingRuntime {
 
   // 停止接单并等待已提交协程及所有内部队列排空。
   void Shutdown();
+
+  // 等待调用时已进入日志的订单全部完成异步落盘。
+  [[nodiscard]] bool WaitForPersistence(
+      std::chrono::milliseconds timeout);
 
   [[nodiscard]] bool IsRunning() const noexcept;
 

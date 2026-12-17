@@ -43,6 +43,12 @@ target_compile_options(
     -Werror
 )
 
+if(CMAKE_CXX_FLAGS MATCHES "(^| )-fsanitize=thread")
+  # GCC 不支持在 TSan 下检查显式 fence，但原子插桩与运行时检查仍需保留。
+  target_compile_options(event_bus PRIVATE -Wno-tsan)
+  target_compile_options(event_bus INTERFACE -Wno-tsan)
+endif()
+
 if(BUILD_TESTING)
   add_subdirectory(tests)
 endif()
