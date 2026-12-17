@@ -1,5 +1,15 @@
 find_package(GTest CONFIG REQUIRED)
 
+if(NOT TARGET event_bus::event_bus)
+  set(GATEWAY_SAVED_BUILD_TESTING "${BUILD_TESTING}")
+  set(BUILD_TESTING OFF)
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../event_bus"
+    "${CMAKE_BINARY_DIR}/_deps/event_bus"
+  )
+  set(BUILD_TESTING "${GATEWAY_SAVED_BUILD_TESTING}")
+endif()
+
 add_executable(
   gateway_wire_codec_test
   wire_codec_test.cc
@@ -23,3 +33,27 @@ target_compile_options(
 
 include(GoogleTest)
 gtest_discover_tests(gateway_wire_codec_test)
+
+add_executable(
+  gateway_order_entry_test
+  order_gateway_test.cc
+)
+
+target_link_libraries(
+  gateway_order_entry_test
+  PRIVATE
+    gateway::order
+    event_bus::event_bus
+    GTest::gtest_main
+)
+
+target_compile_options(
+  gateway_order_entry_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(gateway_order_entry_test)

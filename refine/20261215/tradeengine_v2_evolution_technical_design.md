@@ -222,6 +222,7 @@ concept EventOutputChannel = requires(Ch& ch, const T& item) {
 - **报盘网关（`OrderEntryGateway`）**：基于 `epoll` 管理 TCP 连接，使用 `std::span` + `std::bit_cast` 零拷贝编解码定长二进制协议；实现 `Logon / Heartbeat / TestRequest / ResendRequest` 会话状态机、连接级令牌桶限流与 `DropCopyTap` 成交回报旁路抄送。
 - **行情发布网关（`MarketDataGateway`）**：订阅 `FeedHub` 总线，提供 **UDP Multicast 增量广播** + **TCP Snapshot & GapFill 补包服务**，并配套 Python/C++ 外部客户端与外挂条件单引擎 Demo 验证生态扩展能力。
 - **F5.1 线协议细节**：报盘与行情共用 24 字节大端帧头（独立 Magic、版本、类型、标志、固定负载长度、64 位序号、CRC32 和保留字段），消息负载按类型保持固定长度。报盘定义 Logon、Heartbeat、TestRequest、ResendRequest、NewOrder、CancelOrder、ExecReport、Reject；行情定义 SnapshotBegin、SnapshotLevel、SnapshotEnd、LevelDelta、Trade、Heartbeat。编解码通过打包 `Wire` 结构、`std::bit_cast` 和字段级大端转换避免未对齐访问；CRC32 对校验字段置零后的完整帧计算。流式解码在输入不足时返回 `kNeedMoreData` 且不消费字节，粘包只消费当前帧；非法 Magic、版本、类型、容量、校验和或枚举字段立即拒绝，调用方保留输入并关闭连接，不在无状态解码器中缓存或猜测帧边界。
+- **F5.2 报盘网关细节**：`OrderEntryGateway` 以单线程非阻塞 `epoll` 管理监听与连接读写，输入缓冲区循环调用 F5.1 解码器处理半包和粘包，输出缓冲区部分写后保留剩余字节并订阅 `EPOLLOUT`。`SessionFSM` 以 `session_id` 独立于 socket 保存，首条 `Logon` 占用输入序号 1，之后客户端请求严格递增；低于下一序号的请求在转换和提交前判定为重复，高于下一序号判定为缺口并断连。合法 `NewOrder`、`CancelOrder` 经字段与鉴权账户检查后转换为 `OrderCommand`，由部署入口直接调用 `ShmPublisher<OrderCommand>::TryPush` 写入 `ord_in`。服务端输出独立递增序号并进入有界会话缓存，登录确认、心跳测试响应、`ExecReport` 和 `Reject` 均可通过 `ResendRequest` 按闭区间原序号补发；断线重连鉴权成功后替换 socket 绑定而不清空会话序号与缓存。异步回报经线程安全队列和 `eventfd` 投递到网络线程，避免跨线程修改连接与缓存状态。
 
 ### 4.6 批次 6：撮合主备热切换与 `RaftPD` 防脑裂仲裁（Active-Standby HA）
 

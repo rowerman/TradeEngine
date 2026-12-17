@@ -24,6 +24,32 @@ target_include_directories(
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../trading_common/include>
 )
 
+add_library(
+  gateway_order
+  STATIC
+    src/order/order_gateway.cc
+    src/order/session_fsm.cc
+)
+add_library(gateway::order ALIAS gateway_order)
+
+target_compile_features(gateway_order PUBLIC cxx_std_20)
+target_include_directories(
+  gateway_order
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../trading_common/include>
+)
+target_link_libraries(gateway_order PUBLIC gateway::protocol)
+target_compile_options(
+  gateway_order
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)

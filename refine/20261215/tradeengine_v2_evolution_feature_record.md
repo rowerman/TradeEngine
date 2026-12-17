@@ -220,7 +220,7 @@
 
 * **测试验收**：构造粘包、半包、错误 Magic/Checksum 帧随机切分喂入，验证编解码无 UB，ASan/UBSan 零告警。
 
-### \[ \] F5.2 `epoll` 异步报盘网关与金融会话状态机（`OrderEntryGateway`）
+### \[x\] F5.2 `epoll` 异步报盘网关与金融会话状态机（`OrderEntryGateway`）
 
 * **目标**：实现独立进程运行的 `epoll` 异步报盘网关，为每条外部 TCP 连接维护 `SessionFSM`（鉴权、心跳超时断连、输入序号幂等校验与输出回报缓存重传 `ResendRequest`），并将合法委托写入 Phase 4 的 `ord_in` SHM 总线。
 

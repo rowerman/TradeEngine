@@ -76,7 +76,8 @@ ctest --test-dir event_bus/build --output-on-failure
 
 ### Gateway
 
-当前 Gateway 模块接入 F5.1 的报盘与行情定长线协议：
+当前 Gateway 模块接入 F5.1 的报盘与行情定长线协议，以及 F5.2 的 `epoll`
+异步报盘网关和会话状态机：
 
 ```bash
 cmake -S gateway -B gateway/build -G Ninja -DBUILD_TESTING=ON
@@ -85,7 +86,9 @@ ctest --test-dir gateway/build --output-on-failure
 ```
 
 协议字段、帧头、CRC32 和粘包/半包处理见
-[wire_codec.md](../gateway/docs/protocol/wire_codec.md)。顶层可通过
+[wire_codec.md](../gateway/docs/protocol/wire_codec.md)。会话序号、重连重传、
+回报注入和 SHM 接线见
+[order_gateway.md](../gateway/docs/order/order_gateway.md)。顶层可通过
 `-DBUILD_GATEWAY=ON` 一并构建。
 
 ## 修改注意
