@@ -51,6 +51,31 @@ target_compile_options(
     -Werror
 )
 
+add_library(
+  gateway_market
+  STATIC
+    src/market/md_gateway.cc
+)
+add_library(gateway::market ALIAS gateway_market)
+
+target_compile_features(gateway_market PUBLIC cxx_std_20)
+target_include_directories(
+  gateway_market
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../trading_common/include>
+)
+target_link_libraries(gateway_market PUBLIC gateway::protocol)
+target_compile_options(
+  gateway_market
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)

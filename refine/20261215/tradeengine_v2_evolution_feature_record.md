@@ -238,7 +238,7 @@
 
 * **测试验收**：突发高频洪峰请求触发精确限流而不影响其他正常连接；校验 Drop Copy 抄送流水与 `OmsLedger` 成交记录 100% 吻合。
 
-### \[ \] F5.4 行情发布网关（TCP Snapshot + UDP Multicast 增量与 Gap 补发）
+### \[x\] F5.4 行情发布网关（TCP Snapshot + UDP Multicast 增量与 Gap 补发）
 
 * **目标**：订阅 `FeedHub` 产出的行情总线，通过 UDP 组播对外广播带连续 `feed_seq` 的增量行情帧，同时提供 TCP 端口响应客户端冷启动全量 L2 快照请求与丢包区间 `[from_seq, to_seq]` 精准补包。
 

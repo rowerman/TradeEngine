@@ -77,7 +77,8 @@ ctest --test-dir event_bus/build --output-on-failure
 ### Gateway
 
 当前 Gateway 模块接入 F5.1 的报盘与行情定长线协议、F5.2 的 `epoll` 异步
-报盘网关和会话状态机，以及 F5.3 的会话令牌桶与 Drop Copy 旁路抄送：
+报盘网关和会话状态机、F5.3 的会话令牌桶与 Drop Copy 旁路抄送，以及 F5.4
+的 UDP 组播与 TCP 快照/补包行情网关：
 
 ```bash
 cmake -S gateway -B gateway/build -G Ninja -DBUILD_TESTING=ON
@@ -91,6 +92,8 @@ ctest --test-dir gateway/build --output-on-failure
 [order_gateway.md](../gateway/docs/order/order_gateway.md)。会话限流和
 Drop Copy 接线见
 [rate_limit_and_drop_copy.md](../gateway/docs/order/rate_limit_and_drop_copy.md)。
+行情增量、快照水位和 TCP 补包格式见
+[market_data_gateway.md](../gateway/docs/market/market_data_gateway.md)。
 顶层可通过 `-DBUILD_GATEWAY=ON` 一并构建。
 
 ## 修改注意

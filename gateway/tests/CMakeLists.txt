@@ -110,3 +110,32 @@ target_compile_options(
 )
 
 gtest_discover_tests(gateway_drop_copy_test)
+
+add_executable(
+  gateway_market_data_test
+  md_gateway_test.cc
+)
+
+target_link_libraries(
+  gateway_market_data_test
+  PRIVATE
+    gateway::market
+    GTest::gtest_main
+)
+
+target_include_directories(
+  gateway_market_data_test
+  PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../FeedHub/include"
+)
+
+target_compile_options(
+  gateway_market_data_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(gateway_market_data_test)
