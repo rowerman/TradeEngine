@@ -7,6 +7,7 @@
 #include <optional>
 #include <vector>
 
+#include "gateway/order/rate_limiter.h"
 #include "gateway/protocol/order_wire.h"
 #include "trading_common/events.h"
 
@@ -21,6 +22,7 @@ using SessionAuthenticator = std::function<std::optional<trading::AccountId>(
 struct SessionConfig {
   std::uint64_t heartbeat_timeout_ns{30'000'000'000ULL};
   std::size_t output_cache_capacity{4096};
+  TokenBucketConfig rate_limit;
 };
 
 enum class SessionStatus : std::uint8_t {
@@ -37,6 +39,7 @@ enum class SessionStatus : std::uint8_t {
   kResendRangeInvalid,
   kResendUnavailable,
   kOutputSequenceExhausted,
+  kRateLimited,
 };
 
 struct SessionOutput {
@@ -115,6 +118,7 @@ class SessionFSM final {
   SessionId session_id_;
   SessionAuthenticator authenticator_;
   SessionConfig config_;
+  TokenBucketRateLimiter rate_limiter_;
   bool authenticated_{false};
   bool has_input_sequence_{false};
   std::optional<trading::AccountId> account_id_;

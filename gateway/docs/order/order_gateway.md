@@ -82,4 +82,5 @@ ctest --test-dir gateway/build --output-on-failure
 - 输出缓存属于逻辑会话而不是 socket；修改连接生命周期时不得随断线清空。
 - `FlushOutput()` 必须保留未写完的数据并恢复 `EPOLLOUT`，不能在缓冲区内按
   帧边界重新拼接。
-- 当前实现不包含 F5.3 的连接级令牌桶和 `DropCopyTap`。
+- 会话限流和 Drop Copy 的独立消费语义见
+  [rate_limit_and_drop_copy.md](rate_limit_and_drop_copy.md)。

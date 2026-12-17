@@ -503,6 +503,7 @@ class OrderEntryGateway::Impl final {
       case SessionStatus::kHeartbeatTimeout:
       case SessionStatus::kResendRangeInvalid:
       case SessionStatus::kResendUnavailable:
+      case SessionStatus::kRateLimited:
         return false;
     }
     return true;

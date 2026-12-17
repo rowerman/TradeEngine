@@ -28,7 +28,8 @@ SessionFSM::SessionFSM(SessionId session_id,
                        SessionConfig config)
     : session_id_(session_id),
       authenticator_(std::move(authenticator)),
-      config_(config) {
+      config_(config),
+      rate_limiter_(config_.rate_limit) {
   if (config_.heartbeat_timeout_ns == 0) {
     throw std::invalid_argument("会话心跳超时时间必须大于 0");
   }
@@ -209,6 +210,18 @@ SessionResult SessionFSM::OnClientFrame(
       return result;
     }
 
+    if (!rate_limiter_.TryConsume(now_ns)) {
+      if (!QueueOutput(
+              MakeReject(command, trading::RejectReason::kRateLimited,
+                         now_ns),
+              result)) {
+        result.status = SessionStatus::kOutputSequenceExhausted;
+      } else {
+        result.status = SessionStatus::kRateLimited;
+      }
+      return result;
+    }
+
     result.command = command;
     return result;
   }
@@ -241,6 +254,18 @@ SessionResult SessionFSM::OnClientFrame(
         result.status = SessionStatus::kOutputSequenceExhausted;
       } else {
         result.status = SessionStatus::kInvalidRequest;
+      }
+      return result;
+    }
+
+    if (!rate_limiter_.TryConsume(now_ns)) {
+      if (!QueueOutput(
+              MakeReject(command, trading::RejectReason::kRateLimited,
+                         now_ns),
+              result)) {
+        result.status = SessionStatus::kOutputSequenceExhausted;
+      } else {
+        result.status = SessionStatus::kRateLimited;
       }
       return result;
     }

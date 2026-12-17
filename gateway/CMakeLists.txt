@@ -27,6 +27,7 @@ target_include_directories(
 add_library(
   gateway_order
   STATIC
+    src/order/drop_copy_tap.cc
     src/order/order_gateway.cc
     src/order/session_fsm.cc
 )

@@ -110,7 +110,7 @@ wire::ExecReportMessage MakeExecReport(std::uint64_t order_id,
 
 std::optional<trading::AccountId> Authenticate(
     std::uint64_t, const wire::LogonMessage& logon) {
-  if (logon.session_id == 7 &&
+  if ((logon.session_id == 7 || logon.session_id == 8) &&
       CredentialMatches(logon.username, "trader") &&
       CredentialMatches(logon.password, "secret")) {
     return 42;
@@ -242,6 +242,7 @@ TEST(SessionFsmTest, AuthenticatesConvertsAndDeduplicatesOrders) {
       gateway::order::SessionConfig{
           .heartbeat_timeout_ns = 5'000,
           .output_cache_capacity = 8,
+          .rate_limit = {},
       });
 
   gateway::order::SessionResult logon =
@@ -298,6 +299,7 @@ TEST(SessionFsmTest, RejectsInvalidCredentialsBeforeAccessingSession) {
       gateway::order::SessionConfig{
           .heartbeat_timeout_ns = 5'000,
           .output_cache_capacity = 8,
+          .rate_limit = {},
       });
   wire::LogonMessage logon = MakeLogon();
   logon.password = Credential("wrong");
@@ -327,6 +329,7 @@ TEST(SessionFsmTest, RejectsInvalidOrdersWithoutConsumingSubmitRole) {
       gateway::order::SessionConfig{
           .heartbeat_timeout_ns = 5'000,
           .output_cache_capacity = 8,
+          .rate_limit = {},
       });
   ASSERT_TRUE(
       session.OnClientFrame(MakeFrame(MakeLogon(), 1), 1'000).ok());
@@ -352,6 +355,7 @@ TEST(SessionFsmTest, TimesOutClientAndResendsCompleteOutputRanges) {
       gateway::order::SessionConfig{
           .heartbeat_timeout_ns = 5'000,
           .output_cache_capacity = 2,
+          .rate_limit = {},
       });
   ASSERT_TRUE(
       session.OnClientFrame(MakeFrame(MakeLogon(), 1), 1'000).ok());
@@ -576,6 +580,93 @@ TEST(OrderEntryGatewayTest, ClosesSessionAfterHeartbeatTimeout) {
   std::byte byte{};
   EXPECT_EQ(::recv(fd, &byte, 1, 0), 0);
   ::close(fd);
+}
+
+TEST(OrderEntryGatewayTest, LimitsOneSessionWithoutBlockingAnother) {
+  const std::string journal_name = UniqueJournalName();
+  const auto layout = event_bus::ShmJournalLayout::Create(
+      event_bus::kShmSlotSize<trading::OrderCommand>, 8);
+  ASSERT_TRUE(layout.has_value());
+  auto journal =
+      event_bus::ShmJournal::Create(journal_name, *layout);
+  ASSERT_NE(journal, nullptr);
+  event_bus::ShmPublisher<trading::OrderCommand> publisher(*journal);
+  event_bus::ShmSubscriber<trading::OrderCommand> subscriber(*journal);
+
+  gateway::order::OrderEntryGatewayConfig config;
+  config.port = 0;
+  config.session.rate_limit =
+      gateway::order::TokenBucketConfig{
+          .burst_tokens = 1,
+          .refill_tokens_per_second = 1,
+      };
+  gateway::order::OrderEntryGateway gateway(
+      config, Authenticate,
+      [&publisher](const trading::OrderCommand& command) {
+        return publisher.TryPush(command);
+      });
+  ASSERT_TRUE(gateway.Start());
+  RunningGateway running(gateway);
+
+  const int limited_fd = ConnectTo(gateway.local_port());
+  ASSERT_GE(limited_fd, 0);
+  ASSERT_TRUE(SendFrame(limited_fd, MakeLogon(7), 1));
+  ASSERT_EQ(ReadFrames(limited_fd, 1).size(), 1U);
+
+  const int other_fd = ConnectTo(gateway.local_port());
+  ASSERT_GE(other_fd, 0);
+  ASSERT_TRUE(SendFrame(other_fd, MakeLogon(8), 1));
+  ASSERT_EQ(ReadFrames(other_fd, 1).size(), 1U);
+
+  wire::NewOrderMessage first = MakeNewOrder();
+  first.request_id = 2001;
+  wire::NewOrderMessage other = MakeNewOrder();
+  other.request_id = 2002;
+  wire::NewOrderMessage limited = MakeNewOrder();
+  limited.request_id = 2003;
+
+  ASSERT_TRUE(SendFrame(limited_fd, first, 2));
+  ASSERT_TRUE(SendFrame(other_fd, other, 2));
+  ASSERT_TRUE(SendFrame(limited_fd, limited, 3));
+
+  const std::vector<wire::DecodedOrderFrame> reject_frame =
+      ReadFrames(limited_fd, 1);
+  ASSERT_EQ(reject_frame.size(), 1U);
+  EXPECT_EQ(reject_frame.front().header.sequence, 2U);
+  const auto* reject =
+      std::get_if<wire::RejectMessage>(&reject_frame.front().message);
+  ASSERT_NE(reject, nullptr);
+  EXPECT_EQ(reject->request_id, 2003U);
+  EXPECT_EQ(reject->reason, trading::RejectReason::kRateLimited);
+
+  std::vector<std::uint64_t> accepted_ids;
+  for (int index = 0; index < 2; ++index) {
+    trading::OrderCommand command;
+    ASSERT_TRUE(WaitForOrder(subscriber, command));
+    accepted_ids.push_back(command.req_id);
+  }
+  std::sort(accepted_ids.begin(), accepted_ids.end());
+  EXPECT_EQ(accepted_ids,
+            (std::vector<std::uint64_t>{2001, 2002}));
+
+  std::this_thread::sleep_for(50ms);
+  trading::OrderCommand blocked;
+  EXPECT_FALSE(subscriber.TryPop(blocked));
+
+  ASSERT_TRUE(SendFrame(
+      limited_fd,
+      wire::TestRequestMessage{.nonce = 1, .timestamp_ns = 10'000},
+      4));
+  const std::vector<wire::DecodedOrderFrame> test_response =
+      ReadFrames(limited_fd, 1);
+  ASSERT_EQ(test_response.size(), 1U);
+  EXPECT_EQ(test_response.front().header.sequence, 3U);
+  EXPECT_TRUE(std::holds_alternative<wire::HeartbeatMessage>(
+      test_response.front().message));
+
+  ::close(limited_fd);
+  ::close(other_fd);
+  static_cast<void>(event_bus::ShmJournal::Unlink(journal_name));
 }
 
 }  // namespace

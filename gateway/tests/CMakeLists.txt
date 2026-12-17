@@ -57,3 +57,56 @@ target_compile_options(
 )
 
 gtest_discover_tests(gateway_order_entry_test)
+
+add_executable(
+  gateway_rate_limiter_test
+  rate_limiter_test.cc
+)
+
+target_link_libraries(
+  gateway_rate_limiter_test
+  PRIVATE
+    gateway::order
+    GTest::gtest_main
+)
+
+target_compile_options(
+  gateway_rate_limiter_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(gateway_rate_limiter_test)
+
+add_executable(
+  gateway_drop_copy_test
+  drop_copy_tap_test.cc
+)
+
+target_link_libraries(
+  gateway_drop_copy_test
+  PRIVATE
+    gateway::order
+    event_bus::event_bus
+    GTest::gtest_main
+)
+
+target_include_directories(
+  gateway_drop_copy_test
+  PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../OmsLedger/include"
+)
+
+target_compile_options(
+  gateway_drop_copy_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(gateway_drop_copy_test)
