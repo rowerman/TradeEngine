@@ -74,6 +74,20 @@ ctest --test-dir event_bus/build --output-on-failure
 模块说明见 `event_bus/docs/shm_journal.md` 和
 `event_bus/docs/shm_channel.md`。
 
+### Gateway
+
+当前 Gateway 模块接入 F5.1 的报盘与行情定长线协议：
+
+```bash
+cmake -S gateway -B gateway/build -G Ninja -DBUILD_TESTING=ON
+cmake --build gateway/build
+ctest --test-dir gateway/build --output-on-failure
+```
+
+协议字段、帧头、CRC32 和粘包/半包处理见
+[wire_codec.md](../gateway/docs/protocol/wire_codec.md)。顶层可通过
+`-DBUILD_GATEWAY=ON` 一并构建。
+
 ## 修改注意
 
 - 顶层开关名称属于构建契约，后续模块接入时不得改名。

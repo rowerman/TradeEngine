@@ -221,6 +221,7 @@ concept EventOutputChannel = requires(Ch& ch, const T& item) {
 
 - **报盘网关（`OrderEntryGateway`）**：基于 `epoll` 管理 TCP 连接，使用 `std::span` + `std::bit_cast` 零拷贝编解码定长二进制协议；实现 `Logon / Heartbeat / TestRequest / ResendRequest` 会话状态机、连接级令牌桶限流与 `DropCopyTap` 成交回报旁路抄送。
 - **行情发布网关（`MarketDataGateway`）**：订阅 `FeedHub` 总线，提供 **UDP Multicast 增量广播** + **TCP Snapshot & GapFill 补包服务**，并配套 Python/C++ 外部客户端与外挂条件单引擎 Demo 验证生态扩展能力。
+- **F5.1 线协议细节**：报盘与行情共用 24 字节大端帧头（独立 Magic、版本、类型、标志、固定负载长度、64 位序号、CRC32 和保留字段），消息负载按类型保持固定长度。报盘定义 Logon、Heartbeat、TestRequest、ResendRequest、NewOrder、CancelOrder、ExecReport、Reject；行情定义 SnapshotBegin、SnapshotLevel、SnapshotEnd、LevelDelta、Trade、Heartbeat。编解码通过打包 `Wire` 结构、`std::bit_cast` 和字段级大端转换避免未对齐访问；CRC32 对校验字段置零后的完整帧计算。流式解码在输入不足时返回 `kNeedMoreData` 且不消费字节，粘包只消费当前帧；非法 Magic、版本、类型、容量、校验和或枚举字段立即拒绝，调用方保留输入并关闭连接，不在无状态解码器中缓存或猜测帧边界。
 
 ### 4.6 批次 6：撮合主备热切换与 `RaftPD` 防脑裂仲裁（Active-Standby HA）
 

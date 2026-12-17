@@ -212,7 +212,7 @@
 
 ## Phase 5（批次 5）：对外二进制报盘网关、行情发布网关与 Drop Copy
 
-### \[ \] F5.1 定长二进制报盘与行情线协议编解码器（Zero-Copy Wire Codec）
+### \[x\] F5.1 定长二进制报盘与行情线协议编解码器（Zero-Copy Wire Codec）
 
 * **目标**：定义类 OUCH/SBE 风格的紧凑二进制报盘协议（Logon / Heartbeat / TestRequest / ResendRequest / NewOrder / CancelOrder / ExecReport / Reject）与行情发布协议，使用 `std::span<const std::byte>` + `std::bit_cast` 实现零拷贝编解码与字节序转换。
 
