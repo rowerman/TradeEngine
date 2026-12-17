@@ -59,13 +59,17 @@ F1.3 性能基线：
 ### Event Bus
 
 当前已接入 F4.1 的 `ShmJournal`、F4.2 的 `ShmPublisher` /
-`ShmSubscriber`，以及 F4.3 的 Working 订单 Fast-Journal 异步落盘：
+`ShmSubscriber`、F4.3 的 Working 订单 Fast-Journal 异步落盘，以及 F4.4 的
+确定性日志回放与影子比对：
 
 ```bash
 cmake -S event_bus -B event_bus/build -G Ninja -DBUILD_TESTING=ON
 cmake --build event_bus/build
 ctest --test-dir event_bus/build --output-on-failure
 ```
+
+回放命令构建为 `event_bus_replayer`，用法见
+[deterministic_replayer.md](../event_bus/docs/deterministic_replayer.md)。
 
 模块说明见 `event_bus/docs/shm_journal.md` 和
 `event_bus/docs/shm_channel.md`。

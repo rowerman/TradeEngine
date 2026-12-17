@@ -18,18 +18,22 @@ include(CTest)
 set(TRADEBRIDGE_BUILD_TESTING "${BUILD_TESTING}")
 set(BUILD_TESTING OFF)
 
-add_subdirectory(
-  "${CMAKE_CURRENT_SOURCE_DIR}/../trading_common"
-  "${CMAKE_BINARY_DIR}/_deps/trading_common"
-)
+if(NOT TARGET trading_common::trading_common)
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../trading_common"
+    "${CMAKE_BINARY_DIR}/_deps/trading_common"
+  )
+endif()
 
-set(MATCHCORE_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
-set(MATCHCORE_BUILD_RAFTPD_ADAPTER OFF CACHE BOOL "" FORCE)
-set(MATCHCORE_BUILD_RAFTKV_SNAPSHOT OFF CACHE BOOL "" FORCE)
-add_subdirectory(
-  "${CMAKE_CURRENT_SOURCE_DIR}/../MatchEngine"
-  "${CMAKE_BINARY_DIR}/_deps/matchcore"
-)
+if(NOT TARGET matchcore::matchcore)
+  set(MATCHCORE_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+  set(MATCHCORE_BUILD_RAFTPD_ADAPTER OFF CACHE BOOL "" FORCE)
+  set(MATCHCORE_BUILD_RAFTKV_SNAPSHOT OFF CACHE BOOL "" FORCE)
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../MatchEngine"
+    "${CMAKE_BINARY_DIR}/_deps/matchcore"
+  )
+endif()
 
 set(RISKGATE_ENABLE_ASAN OFF CACHE BOOL "" FORCE)
 set(RISKGATE_ENABLE_TSAN OFF CACHE BOOL "" FORCE)

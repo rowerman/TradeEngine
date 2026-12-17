@@ -15,10 +15,21 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(CTest)
 find_package(Threads REQUIRED)
 
+if(NOT TARGET matchcore::matchcore)
+  set(EVENT_BUS_SAVED_BUILD_TESTING "${BUILD_TESTING}")
+  set(BUILD_TESTING OFF)
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../MatchEngine"
+    "${CMAKE_BINARY_DIR}/_deps/matchcore"
+  )
+  set(BUILD_TESTING "${EVENT_BUS_SAVED_BUILD_TESTING}")
+endif()
+
 add_library(
   event_bus
   STATIC
     src/shm_journal.cc
+    src/replayer.cc
 )
 add_library(event_bus::event_bus ALIAS event_bus)
 
@@ -28,6 +39,7 @@ target_include_directories(
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../trading_common/include>
 )
 target_link_libraries(
   event_bus
@@ -36,6 +48,27 @@ target_link_libraries(
 )
 target_compile_options(
   event_bus
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_executable(
+  event_bus_replayer
+  src/replayer_cli.cc
+)
+
+target_compile_features(event_bus_replayer PRIVATE cxx_std_20)
+target_link_libraries(
+  event_bus_replayer
+  PRIVATE
+    event_bus::event_bus
+    matchcore::matchcore
+)
+target_compile_options(
+  event_bus_replayer
   PRIVATE
     -Wall
     -Wextra

@@ -202,7 +202,7 @@
 
 * **测试验收**：对比 `Strong-Sync` 与 `Fast-Journal` 两种模式的 P99/P99.9 端到端延迟；验证 `Fast-Journal` 模式下批量落盘完成后 `KV-store` 账本与内存状态 100% 对齐。
 
-### \[ \] F4.4 确定性日志回放器与新老引擎影子比对工具（`DeterministicReplayer`）
+### \[x\] F4.4 确定性日志回放器与新老引擎影子比对工具（`DeterministicReplayer`）
 
 * **目标**：实现离线回放工具，只读 `mmap` 历史 `ord_in` SHM 日志文件，按 `seq_no` 驱动 `MatchCore` 重放，并支持双实例影子运行（Shadow Diff）逐笔比对输出 `MatchEvent` 哈希与字段。
 

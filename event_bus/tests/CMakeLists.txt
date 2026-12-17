@@ -60,3 +60,27 @@ target_compile_options(
 )
 
 gtest_discover_tests(event_bus_ipc_test)
+
+add_executable(
+  event_bus_deterministic_replay_test
+  deterministic_replay_test.cc
+)
+
+target_link_libraries(
+  event_bus_deterministic_replay_test
+  PRIVATE
+    event_bus::event_bus
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  event_bus_deterministic_replay_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(event_bus_deterministic_replay_test)

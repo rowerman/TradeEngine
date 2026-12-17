@@ -215,7 +215,7 @@ concept EventOutputChannel = requires(Ch& ch, const T& item) {
 - **单写多读通道（`ShmPublisher` / `ShmSubscriber`）**：发布端先失效目标槽位提交序号，再跨序号屏障原子写入负载，最后以 `release` 提交槽位和控制头；订阅端独立保存游标，在负载读取前后以 `acquire` 二次校验同一提交序号，分别返回 `kOk`、`kEmpty` 或 `kOverrun`。`TryPush` 与 `TryPop` 结构化满足 Phase 0 `EventOutputChannel`、`OrderInputChannel`；容量不足时由使用方按读取进度背压，不在共享控制头维护消费者表。
 - **双模无缝切换**：`TradeBridge::TradingRuntime` 通过模板参数在编译期切换 `TransportTag::InProc` 与 `TransportTag::ShmBus`，四大核心业务模块代码零修改。
 - **主链路事件溯源与旁路异步落盘（`Fast-Journal`）**：新单风控通过后，Strong-Sync 继续同步等待 `OrderWorkingStore::CommitWorking()`；Fast-Journal 则把可平凡复制的 `WorkingOrderCommit` 写入 SHM 定序日志、登记 OMS 内存订单后立即投递撮合。`AsyncPersistenceWorker` 用独立 `ShmSubscriber` 游标批量读取日志，仅在 `OrderWorkingStore::CommitWorkingBatch()` 成功后推进持久化序号；失败批次保留在内存重试，日志覆盖或重试耗尽标记失败且不能报告落盘完成。`LedgerWorkingOrderStore` 在一个 RaftProxy MVCC 事务中原子冻结一批订单的资金或持仓，并以 `order_id` 幂等跳过已落盘订单。运行时提供 `WaitForPersistence()` 与异步追加、批量、失败统计，停机时先排空日志再停止下游线程。
-- **确定性回放工具**：由 F4.4 提供 `DeterministicReplayer` 离线只读 `mmap` 历史日志，并执行新老引擎影子逐笔 diff。
+- **确定性回放工具**：由 F4.4 提供 `DeterministicReplayer` 离线只读 `mmap` 历史 `ord_in` 日志。固定布局记录保存 `OrderCommand` 与独立 `seq_num`，读取时校验保留窗口、连续序号和可选槽位序号；`ReplayEngine` 抽象负责驱动新老撮合实现，`BookReplayEngine` 适配真实 `OrderBook`。影子模式用两个独立引擎实例逐条比较全部 `MatchEvent` / L2 字段，结束后比较完整 L2 盘口快照，并生产输入、输出和快照三个语义摘要。`event_bus_replayer` 只读打开日志并按上述流程运行，差异结果定位到首个 `seq_no` 和输出下标，不修改共享内存控制头或业务账本。
 
 ### 4.5 批次 5：二进制报盘网关、行情发布网关与 Drop Copy（External Gateways）
 
