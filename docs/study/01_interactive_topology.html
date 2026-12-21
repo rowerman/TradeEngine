@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TradeEngine 全 12 场景动态交互式业务拓扑图</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .flow-dash { stroke-dasharray: 6 6; animation: dashmove 0.9s linear infinite; }
+    @keyframes dashmove { to { stroke-dashoffset: -12; } }
+    .pulse-ring { animation: pulsering 1.4s ease-out infinite; transform-box: fill-box; transform-origin: center; }
+    @keyframes pulsering { 0% { opacity: 0.85; transform: scale(1); } 100% { opacity: 0; transform: scale(1.1); } }
+    .node-box { transition: filter 0.2s ease, opacity 0.2s ease; cursor: pointer; }
+    .node-box:hover { filter: brightness(1.08); }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="max-w-[1440px] mx-auto p-3 sm:p-5 space-y-4">
+    <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 flex flex-col gap-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 class="text-lg font-semibold tracking-tight text-[var(--foreground)]">TradeEngine 全 12 场景动态交互式业务拓扑图</h1>
+          <p class="text-xs text-[var(--muted-foreground)] mt-0.5">
+            零合并、零遗漏：完整覆盖 12 个独立业务场景 · 发光点动态展示数据流转 · 点击任意子模块查看源码详情
+          </p>
+        </div>
+        <span class="px-2 py-1 rounded-md bg-[var(--content)] border border-[var(--border)] text-xs text-[var(--muted-foreground)]">
+          大框 = 模块 · 小框 = 子模块 · 发光点 = 当前数据包
+        </span>
+      </div>
+      <div id="scenario-tabs" class="flex gap-1.5 overflow-x-auto pb-1 whitespace-nowrap"></div>
+    </div>
+
+    <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2 flex-wrap">
+        <button id="btn-play" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition cursor-pointer">⏸ 暂停播放</button>
+        <button id="btn-prev" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)] hover:opacity-80 transition cursor-pointer">← 上一步</button>
+        <button id="btn-next" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)] hover:opacity-80 transition cursor-pointer">下一步 →</button>
+        <button id="btn-reset" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--content)] border border-[var(--border)] text-[var(--muted-foreground)] hover:opacity-80 transition cursor-pointer">重置</button>
+        <button id="btn-all" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--content)] border border-[var(--border)] text-[var(--muted-foreground)] hover:opacity-80 transition cursor-pointer">显示全部连线: 开</button>
+      </div>
+      <div class="flex items-center gap-3 text-xs">
+        <label class="flex items-center gap-2 text-[var(--muted-foreground)]">
+          流速
+          <input id="speed-range" type="range" min="0.5" max="2.5" step="0.25" value="1" class="accent-[var(--primary)] w-24" />
+          <span id="speed-label" class="font-mono tabular-nums text-[var(--foreground)] w-8">1.0x</span>
+        </label>
+        <span id="step-counter" class="font-mono tabular-nums px-2 py-1 rounded bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)]">步骤 1 / 1</span>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <div class="lg:col-span-8 bg-[var(--card)] border border-[var(--border)] rounded-xl p-2 sm:p-3 overflow-x-auto">
+        <div id="scenario-desc" class="px-2 pb-2 mb-2 border-b border-[var(--border)] text-xs text-[var(--muted-foreground)]"></div>
+        <svg id="topology-svg" viewBox="0 0 1120 660" class="w-full min-w-[780px] h-auto block select-none">
+          <defs>
+            <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" opacity="0.55" />
+            </marker>
+            <marker id="arrow-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+            </marker>
+            <marker id="arrow-done" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--success)" />
+            </marker>
+            <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur stdDeviation="3" result="blur" />
+              <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+            </filter>
+          </defs>
+          <g id="layer-groups"></g>
+          <g id="layer-edges"></g>
+          <g id="layer-nodes"></g>
+          <g id="layer-particles"></g>
+          <g id="layer-edge-labels"></g>
+        </svg>
+      </div>
+
+      <div class="lg:col-span-4 space-y-3">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">当前流动步骤</span>
+            <span id="detail-thread" class="text-xs px-2 py-0.5 rounded bg-[var(--content)] border border-[var(--border)] text-[var(--muted-foreground)] font-mono"></span>
+          </div>
+          <h2 id="detail-title" class="text-sm font-semibold text-[var(--foreground)]"></h2>
+          <div class="text-xs space-y-1.5">
+            <div class="flex gap-2"><span class="text-[var(--muted-foreground)] shrink-0">流转方向:</span><span id="detail-route" class="font-mono text-[var(--foreground)]"></span></div>
+            <div class="flex gap-2"><span class="text-[var(--muted-foreground)] shrink-0">传递数据:</span><span id="detail-payload" class="font-mono text-[var(--accent)]"></span></div>
+            <div class="flex gap-2"><span class="text-[var(--muted-foreground)] shrink-0">代码位置:</span><span id="detail-file" class="font-mono text-[var(--code-foreground)] break-all"></span></div>
+          </div>
+          <p id="detail-explain" class="text-xs leading-relaxed text-[var(--foreground)] pt-2 border-t border-[var(--border)]"></p>
+        </div>
+
+        <div id="node-card" class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2 hidden">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold text-[var(--success)]">已选子模块详情</span>
+            <button id="close-node-card" class="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">关闭</button>
+          </div>
+          <h3 id="node-title" class="text-sm font-semibold text-[var(--foreground)]"></h3>
+          <p id="node-file" class="text-xs font-mono text-[var(--code-foreground)] break-all"></p>
+          <p id="node-desc" class="text-xs leading-relaxed text-[var(--muted-foreground)]"></p>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-1.5">
+          <div class="text-xs font-semibold text-[var(--muted-foreground)] px-1 pb-1 border-b border-[var(--border)]">本场景完整步骤清单（点击跳步）</div>
+          <div id="step-list" class="space-y-1 max-h-[290px] overflow-y-auto pr-1"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const SCENARIOS = [
+      // 1. 正常新单全链路
+      {
+        id: 'new_order', name: '1. 正常新单全链路',
+        desc: '外部客户发出一笔限价/市价/IOC/FOK买单：gateway 接入解码 → OmsLedger 协程与幂等 → PretradeRisk 6规则风控冻结 → 挂单落盘 → MatchEngine 三段撮合 → 双边回报通知。',
+        groups: [
+          { id: 'ext', label: '外部客户端', x: 18, y: 20, w: 150, h: 105, color: 'var(--chart-6)' },
+          { id: 'gw', label: 'gateway (接入网关)', x: 18, y: 155, w: 220, h: 300, color: 'var(--chart-1)' },
+          { id: 'oms', label: 'OmsLedger (订单与账本)', x: 268, y: 20, w: 275, h: 435, color: 'var(--chart-2)' },
+          { id: 'risk', label: 'PretradeRisk (盘前风控)', x: 575, y: 20, w: 248, h: 245, color: 'var(--chart-3)' },
+          { id: 'match', label: 'MatchEngine (撮合引擎)', x: 575, y: 290, w: 520, h: 220, color: 'var(--chart-4)' },
+          { id: 'kv', label: 'KV 存储与控制面', x: 18, y: 530, w: 1077, h: 112, color: 'var(--chart-5)' }
+        ],
+        nodes: [
+          { id: 'cli', label: 'TCP Client', sub: '下单 / 收回报', x: 34, y: 52, w: 118, h: 56, file: '外部客户端 / trade_core_cli', desc: '通过 24B 大端二进制 TCP 连 OrderEntryGateway（或常驻服务模式下通过 RaftKV RPC 401/402 连 tradecore_server）。' },
+          { id: 'g_ep', label: 'OrderEntryGateway', sub: 'epoll + explicit_bzero', x: 34, y: 192, w: 188, h: 56, file: 'gateway/src/order/order_gateway.cc', desc: '单线程 epoll TCP 服务器，TCP_NODELAY，登录凭证消耗后立即 explicit_bzero 清零内存。' },
+          { id: 'g_wire', label: 'wire_frame / order_wire', sub: '大端解码 + CRC32', x: 34, y: 268, w: 188, h: 56, file: 'gateway/include/gateway/protocol/order_wire.h', desc: '24B 固定头(magic 0x4F52) + 64B NewOrder，std::bit_cast 零拷贝解码 + IEEE CRC32。' },
+          { id: 'g_fsm', label: 'SessionFSM', sub: 'seq校验 / 纳令牌 / 重传缓存', x: 34, y: 344, w: 188, h: 86, file: 'gateway/src/order/session_fsm.cc', desc: '无 socket 状态机，维护入站 seq 连续性、整数纳令牌限流和 4096 条 output_cache_。' },
+          { id: 'o_pipe', label: 'OrderCoroPipeline', sub: 'C++20 raftproxy::Task', x: 286, y: 52, w: 238, h: 56, file: 'OmsLedger/src/coro/order_pipeline.cc', desc: '校验 → 幂等 → 手续费条款快照 → co_await 风控 → co_await 落盘 → 投撮合。' },
+          { id: 'o_idem', label: 'IdempotencyGuard', sub: 'oms/idem/<acct>/<cid>', x: 286, y: 125, w: 238, h: 52, file: 'OmsLedger/src/state/idempotency.cc', desc: 'PutIfAbsent 防重复下单；新单向 RaftPD 领全局 order_id。' },
+          { id: 'o_wait', label: 'PendingRiskTable + RiskAwaiter', sub: '代际防 ABA + SPSC 唤醒', x: 286, y: 194, w: 238, h: 58, file: 'OmsLedger/src/coro/risk_awaiter.cc', desc: '挂起协程不堵线程；32B SBO RiskSubmitCallback 零堆分配提交。' },
+          { id: 'o_work', label: 'OrderWorkingStore', sub: 'kStrongSync / kFastJournal', x: 286, y: 270, w: 238, h: 54, file: 'OmsLedger/src/storage/ledger_working_order_store.cc', desc: '新单落盘挂单与冻结记录。' },
+          { id: 'o_rd', label: 'ReportDispatcher + StateMachine', sub: 'Vyukov MPSC 先落盘再改内存', x: 286, y: 342, w: 238, h: 90, file: 'OmsLedger/src/coro/report_dispatcher.cc', desc: '单线程消费 MatchEvent，拷贝 candidate 校验并落盘成功后再更新内存。' },
+          { id: 'r_gw', label: 'RiskGateway<M>', sub: 'account_id % M 路由', x: 594, y: 52, w: 210, h: 52, file: 'PretradeRisk/include/riskgate/gateway/risk_gateway.h', desc: '同一账户永不跨线程，资金/持仓完全无锁。' },
+          { id: 'r_sh', label: 'RiskShard + RiskPipeline', sub: '6规则静态折叠 冻结放最后', x: 594, y: 120, w: 210, h: 64, file: 'PretradeRisk/include/riskgate/account/risk_shard.h', desc: '撤单率→限频→涨跌停→价格笼子→防自成交→BalanceRule 冻结。' },
+          { id: 'r_cfg', label: 'ConfigKvStore', sub: 'DoubleBuffer 无锁读', x: 594, y: 200, w: 210, h: 48, file: 'PretradeRisk/include/riskgate/gateway/config_kv_store.h', desc: '热路径零锁读风控参数。' },
+          { id: 'm_seq', label: 'Sequencer<N>', sub: '单线程全局 seq_num', x: 594, y: 326, w: 145, h: 72, file: 'MatchEngine/include/matchcore/engine/sequencer.h', desc: '发全球唯一连续 seq_num 并按 symbol_id % N 投递 SpscRingBuffer。' },
+          { id: 'm_sh', label: 'MatchingShard + OrderBook', sub: 'OrderPool + FlatOrderIndex', x: 758, y: 326, w: 168, h: 72, file: 'MatchEngine/include/matchcore/book/order_book.h', desc: '零堆分配撮合 Limit/Market/IOC/FOK。' },
+          { id: 'm_eg', label: 'EgressRouter', sub: '分配全局 trade_id / feed_seq', x: 944, y: 326, w: 134, h: 72, file: 'MatchEngine/src/engine/egress_router.cc', desc: '轮询汇总分片输出并扇出给 OMS / Risk / FeedHub。' },
+          { id: 'm_wal', label: 'AsyncSnapshotWriter', sub: 'WAL + 双位图 COW 快照', x: 758, y: 422, w: 320, h: 64, file: 'MatchEngine/include/matchcore/persist/recovery_loader.h', desc: '后台分批导出快照并经 KvSnapshotStore 写入 RaftKV。' },
+          { id: 'kv_pd', label: 'RaftPD (IdAllocator)', sub: '预批发 1000 个 ID', x: 34, y: 564, w: 312, h: 60, file: 'RaftPD/src/metadata/id_allocator.cc', desc: '内存 CAS 发 order_id / trade_id 号段。' },
+          { id: 'kv_proxy', label: 'RaftProxy (MVCC 2PC)', sub: '幂等 / 挂单 / 成交清算', x: 394, y: 564, w: 312, h: 60, file: 'RaftProxy/src/txn/txn_coordinator.cc', desc: 'Percolator 2PC 原子写。' },
+          { id: 'kv_store', label: 'RaftKV (Raft + LSM)', sub: '快照 / WAL / 规则 / 账本', x: 754, y: 564, w: 320, h: 60, file: 'RaftKV/src/server/kv_server.cc', desc: '强一致持久化。' }
+        ],
+        steps: [
+          { from: 'cli', to: 'g_ep', label: '1. NewOrder TCP', thread: '客户端 → 网关', payload: '24B+64B NewOrder', file: 'gateway/src/order/order_gateway.cc', explain: 'epoll 非阻塞收包，explicit_bzero 抹密。' },
+          { from: 'g_ep', to: 'g_wire', label: '2. 解码校验', thread: '网关 epoll', payload: 'span<const byte>', file: 'gateway/include/gateway/protocol/order_wire.h', explain: '校验 magic(0x4F52) 与 CRC32，std::bit_cast 转宿主结构。' },
+          { from: 'g_wire', to: 'g_fsm', label: '3. 会话检查', thread: '网关 epoll', payload: 'OrderMessage', file: 'gateway/src/order/session_fsm.cc', explain: '校验入站 seq 连续性与整数纳令牌限流。' },
+          { from: 'g_fsm', to: 'o_pipe', label: '4. OrderCommand', thread: 'gateway → OMS', payload: 'OrderCommand(128B)', file: 'OmsLedger/src/coro/order_pipeline.cc', explain: '启动 C++20 协程接单流水线。' },
+          { from: 'o_pipe', to: 'o_idem', label: '5. 幂等查重', thread: 'OMS 协程', payload: 'oms/idem/...', file: 'OmsLedger/src/state/idempotency.cc', explain: '防重复下单；新单申请全局 order_id。' },
+          { from: 'o_idem', to: 'kv_pd', label: '5b. 领号', thread: 'RPC 302', payload: 'AllocId', file: 'RaftPD/src/metadata/id_allocator.cc', explain: '从 RaftPD IdAllocator 批领 order_id。' },
+          { from: 'o_pipe', to: 'o_wait', label: '6. co_await 风控', thread: '协程挂起', payload: 'RiskOrderRequest(192B)', file: 'OmsLedger/src/coro/risk_awaiter.cc', explain: '占用带 generation 的槽位挂起协程。' },
+          { from: 'o_wait', to: 'r_gw', label: '7. 入风控分片', thread: 'MpscQueue', payload: 'account_id % M', file: 'PretradeRisk/include/riskgate/gateway/risk_gateway.h', explain: '按账户哈希路由实现零锁风控。' },
+          { from: 'r_cfg', to: 'r_sh', label: '无锁读规则', thread: 'DoubleBuffer', payload: 'ReadGuard<RiskConfig>', file: 'PretradeRisk/include/riskgate/common/double_buffer.h', explain: '零锁获取最新风控配置快照。' },
+          { from: 'r_gw', to: 'r_sh', label: '8. 6规则校验冻结', thread: 'RiskShard', payload: 'RiskPipeline', file: 'PretradeRisk/include/riskgate/account/risk_shard.h', explain: '前 5 条只读校验通过后，BalanceRule 最后冻结资金/持仓。' },
+          { from: 'r_sh', to: 'o_wait', label: '9. RiskDecision', thread: 'SPSC 唤醒', payload: 'RiskDecision(56B)', file: 'OmsLedger/src/coro/risk_awaiter.cc', explain: '经 CompletionQueue 唤醒挂起协程。' },
+          { from: 'o_wait', to: 'o_work', label: '10. 挂单落盘', thread: 'OMS 协程', payload: 'WorkingOrderCommit', file: 'OmsLedger/src/storage/ledger_working_order_store.cc', explain: '新单落盘挂单与冻结记录。' },
+          { from: 'o_work', to: 'kv_proxy', label: '10b. 2PC 落盘', thread: 'RPC 207', payload: 'OrderRecord', file: 'RaftProxy/src/txn/txn_coordinator.cc', explain: '走 Percolator 2PC 原子提交。' },
+          { from: 'o_work', to: 'm_seq', label: '11. 投撮合', thread: 'OMS → Sequencer', payload: 'OrderCommand', file: 'MatchEngine/include/matchcore/engine/sequencer.h', explain: '剥离手续费参数后投递定序器。' },
+          { from: 'm_seq', to: 'm_sh', label: '12. 全局定序', thread: 'SpscRingBuffer', payload: 'SequencedCommand(192B)', file: 'MatchEngine/include/matchcore/engine/matching_shard.h', explain: '发连续 seq_num 并按标的分片。' },
+          { from: 'm_sh', to: 'm_wal', label: '12b. 异步 WAL', thread: '后台线程', payload: 'mc/wal/<sym>/<seq>', file: 'MatchEngine/include/matchcore/persist/recovery_loader.h', explain: '执行前写 WAL，周期性 COW 增量快照。' },
+          { from: 'm_wal', to: 'kv_store', label: '12c. 写 RaftKV', thread: '代际原子提交', payload: 'mc/snap/... + meta', file: 'MatchEngine/src/persist/kv_snapshot_store.cc', explain: '最后原子提交 meta 记录。' },
+          { from: 'm_sh', to: 'm_eg', label: '13. 输出成交/回报', thread: 'SpscRingBuffer', payload: 'ShardOutput', file: 'MatchEngine/src/engine/egress_router.cc', explain: '撮合完成把结果推给出口路由。' },
+          { from: 'm_eg', to: 'kv_pd', label: '13b. 批领 TradeId', thread: 'RPC 302', payload: 'TradeIdRange(1024)', file: 'MatchEngine/src/integration/raft_trade_id_adapter.cc', explain: '按批申请全局递增成交号。' },
+          { from: 'm_eg', to: 'o_rd', label: '14. MatchEvent', thread: 'Vyukov MPSC', payload: 'MatchEvent(256B)', file: 'OmsLedger/src/coro/report_dispatcher.cc', explain: '单线程先落盘后更新 OrderStateMachine。' },
+          { from: 'm_eg', to: 'r_gw', label: '14b. 回推风控', thread: 'MatchCoreEventAdapter', payload: 'Maker/Taker Trade', file: 'PretradeRisk/src/gateway/matchcore_event_adapter.cc', explain: '解冻核销并退回买方差价/多余手续费。' },
+          { from: 'o_rd', to: 'g_fsm', label: '15. ExecReport', thread: 'eventfd 唤醒', payload: 'ExecReport(88B)', file: 'gateway/src/order/order_gateway.cc', explain: '写进 output_cache_ 并分配出站 seq。' },
+          { from: 'g_fsm', to: 'cli', label: '16. TCP 返回', thread: '网关 epoll', payload: '24B+88B ExecReport', file: 'gateway/src/order/order_gateway.cc', explain: '非阻塞 send 回客户端；断线也能重传。' }
+        ]
+      },
+      // 2. 撤单与冻结释放
+      {
+        id: 'cancel_order', name: '2. 撤单与解冻',
+        desc: 'CancelOrder 全链路：注意撤单跳过 IdempotencyGuard 与 CommitWorking，但必须过风控撤单率/撤单限频校验，撮合撤单成功后同步释放风控与账本两边冻结资源并移出 STP 表。',
+        groups: [
+          { id: 'gw', label: 'gateway', x: 25, y: 120, w: 205, h: 320, color: 'var(--chart-1)' },
+          { id: 'oms', label: 'OmsLedger', x: 265, y: 40, w: 265, h: 460, color: 'var(--chart-2)' },
+          { id: 'risk', label: 'PretradeRisk', x: 565, y: 40, w: 245, h: 460, color: 'var(--chart-3)' },
+          { id: 'match', label: 'MatchEngine', x: 845, y: 120, w: 250, h: 320, color: 'var(--chart-4)' }
+        ],
+        nodes: [
+          { id: 'c_cli', label: 'TCP Client', sub: 'CancelOrder(32B)', x: 42, y: 160, w: 170, h: 58, file: '外部客户端', desc: '发起撤单请求。' },
+          { id: 'c_gin', label: 'OrderEntryGateway + FSM', sub: 'seq校验 + 纳令牌', x: 42, y: 250, w: 170, h: 66, file: 'gateway/src/order/session_fsm.cc', desc: '校验会话与限流。' },
+          { id: 'c_gout', label: 'SessionFSM.EnqueueReport', sub: 'ExecReport(Canceled)', x: 42, y: 348, w: 170, h: 66, file: 'gateway/src/order/session_fsm.cc', desc: '写重传缓存并发回客户端。' },
+          { id: 'c_pipe', label: 'OrderCoroPipeline', sub: '识别 kCancelOrder (跳过幂等/挂单落盘)', x: 285, y: 80, w: 225, h: 72, file: 'OmsLedger/src/coro/order_pipeline.cc', desc: '撤单不走 IdempotencyGuard 和 CommitWorking。' },
+          { id: 'c_wait', label: 'RiskAwaiter', sub: '挂起等风控撤单裁决', x: 285, y: 185, w: 225, h: 66, file: 'OmsLedger/src/coro/risk_awaiter.cc', desc: '等待撤单率校验结果。' },
+          { id: 'c_disp', label: 'ReportDispatcher', sub: '消费 OrderCanceledEvent', x: 285, y: 290, w: 225, h: 70, file: 'OmsLedger/src/coro/report_dispatcher.cc', desc: '先落盘再推进订单状态。' },
+          { id: 'c_sm', label: 'OrderStateMachine', sub: 'kWorking → kCanceled', x: 285, y: 392, w: 225, h: 72, file: 'OmsLedger/src/state/state_machine.cc', desc: '流转至终态 kCanceled。' },
+          { id: 'c_rgw', label: 'RiskGateway<M>', sub: '按 account_id % M 路由', x: 584, y: 80, w: 206, h: 64, file: 'PretradeRisk/include/riskgate/gateway/risk_gateway.h', desc: '投递撤单风控与后续解冻任务。' },
+          { id: 'c_rchk', label: 'CancelRatio + RateLimit', sub: '撤单率 & 撤单限频校验', x: 584, y: 185, w: 206, h: 72, file: 'PretradeRisk/include/riskgate/rules/cancel_ratio_rule.h', desc: '用 __int128 校验 (cancels+1)*10000 > total*max_bps。' },
+          { id: 'c_rrel', label: 'RiskShard::ApplyCanceled', sub: '释放冻结资金/仓位 & 移出 STP', x: 584, y: 340, w: 206, h: 90, file: 'PretradeRisk/src/account/account_context.cc', desc: '无手续费全额退还剩余未成交冻结。' },
+          { id: 'c_seq', label: 'Sequencer', sub: '分配 seq_num 路由分片', x: 864, y: 162, w: 210, h: 62, file: 'MatchEngine/include/matchcore/engine/sequencer.h', desc: '与新单统一排队定序。' },
+          { id: 'c_book', label: 'OrderBook::CancelOrder', sub: '验 account_id → 摘链归还 Pool', x: 864, y: 252, w: 210, h: 72, file: 'MatchEngine/src/book/order_book.cc', desc: 'O(1) 从 PriceLevel 侵入式链表摘除并归还 OrderPool。' },
+          { id: 'c_eg', label: 'EgressRouter', sub: 'OrderCanceledEvent + L2Delta', x: 864, y: 352, w: 210, h: 64, file: 'MatchEngine/src/engine/egress_router.cc', desc: '同时发出回报和盘口删除/减少增量。' }
+        ],
+        steps: [
+          { from: 'c_cli', to: 'c_gin', label: '1. CancelOrder', thread: '客户端 → 网关', payload: 'CancelOrder(32B)', file: 'gateway/src/order/session_fsm.cc', explain: '校验 seq 与限流后提交给 OMS。' },
+          { from: 'c_gin', to: 'c_pipe', label: '2. 识别撤单', thread: 'OMS 协程', payload: 'kCancelOrder', file: 'OmsLedger/src/coro/order_pipeline.cc', explain: '跳过 IdempotencyGuard 和 CommitWorking。' },
+          { from: 'c_pipe', to: 'c_wait', label: '3. co_await 风控', thread: 'OMS 协程', payload: 'RiskOrderRequest', file: 'OmsLedger/src/coro/risk_awaiter.cc', explain: '挂起协程等待撤单率校验。' },
+          { from: 'c_wait', to: 'c_rgw', label: '4. 路由分片', thread: 'MpscQueue', payload: 'account_id % M', file: 'PretradeRisk/include/riskgate/gateway/risk_gateway.h', explain: '进入账户所属 RiskShard。' },
+          { from: 'c_rgw', to: 'c_rchk', label: '5. 撤单率校验', thread: 'RiskShard', payload: '__int128 交叉乘', file: 'PretradeRisk/include/riskgate/rules/cancel_ratio_rule.h', explain: '超撤单率或撤单 QPS 直接拒绝。' },
+          { from: 'c_rchk', to: 'c_wait', label: '6. 风控放行', thread: 'SPSC 唤醒', payload: 'RiskDecision(Pass)', file: 'OmsLedger/src/coro/risk_awaiter.cc', explain: '唤醒协程允许发送撮合。' },
+          { from: 'c_wait', to: 'c_seq', label: '7. 投撮合', thread: 'OMS → Sequencer', payload: 'CancelOrder', file: 'MatchEngine/include/matchcore/engine/sequencer.h', explain: '发连续 seq_num 路由到对应标的分片。' },
+          { from: 'c_seq', to: 'c_book', label: '8. 摘链归还 Pool', thread: 'MatchingShard', payload: 'OrderNode', file: 'MatchEngine/src/book/order_book.cc', explain: '校验账户归属后 O(1) 摘链归还 OrderPool。' },
+          { from: 'c_book', to: 'c_eg', label: '9. 产出撤单回报', thread: 'EgressRouter', payload: 'OrderCanceledEvent', file: 'MatchEngine/src/engine/egress_router.cc', explain: '同时产出盘口 L2 变更帧。' },
+          { from: 'c_eg', to: 'c_disp', label: '10a. 推给 OMS', thread: 'Vyukov MPSC', payload: 'OrderCanceledEvent', file: 'OmsLedger/src/coro/report_dispatcher.cc', explain: '先写账本再更新内存。' },
+          { from: 'c_disp', to: 'c_sm', label: '11. 更新终态', thread: 'report_thread', payload: 'kWorking→kCanceled', file: 'OmsLedger/src/state/state_machine.cc', explain: '切换订单状态机为已撤终态。' },
+          { from: 'c_sm', to: 'c_gout', label: '12. 发回客户端', thread: 'gateway epoll', payload: 'ExecReport(Canceled)', file: 'gateway/src/order/session_fsm.cc', explain: '通知外部客户端撤单成功。' },
+          { from: 'c_eg', to: 'c_rrel', label: '10b. 释放风控冻结', thread: 'RiskShard', payload: 'ApplyCanceled', file: 'PretradeRisk/src/account/account_context.cc', explain: '全额释放未成交冻结并移出 STP 表。' }
+        ]
+      },
+      // 3. 成交 2PC 清算与异步落盘
+      {
+        id: 'settlement', name: '3. 成交2PC清算与异步落盘',
+        desc: '双边成交经 RaftProxy Percolator 2PC 原子核销冻结、退买方差价、扣手续费、处理自成交别名；支线展示 kFastJournal 模式经 event_bus::ShmJournal 批量异步落盘。',
+        groups: [
+          { id: 'match', label: 'MatchEngine', x: 20, y: 30, w: 185, h: 115, color: 'var(--chart-4)' },
+          { id: 'bus', label: 'event_bus (POSIX 共享内存)', x: 20, y: 195, w: 255, h: 200, color: 'var(--chart-6)' },
+          { id: 'oms', label: 'OmsLedger', x: 255, y: 30, w: 280, h: 365, color: 'var(--chart-2)' },
+          { id: 'proxy', label: 'RaftProxy (Percolator 2PC)', x: 575, y: 30, w: 520, h: 315, color: 'var(--chart-1)' },
+          { id: 'pd', label: 'RaftPD', x: 575, y: 390, w: 245, h: 120, color: 'var(--chart-3)' },
+          { id: 'kv', label: 'RaftKV', x: 850, y: 390, w: 245, h: 120, color: 'var(--chart-5)' }
+        ],
+        nodes: [
+          { id: 'm_eg', label: 'EgressRouter', sub: 'TradeEvent', x: 38, y: 65, w: 148, h: 60, file: 'MatchEngine/src/engine/egress_router.cc', desc: '含买卖账户、aggressor_side。' },
+          { id: 'b_pub', label: 'ShmPublisher', sub: 'WorkingOrderCommit', x: 38, y: 230, w: 218, h: 54, file: 'event_bus/include/event_bus/shm_channel.h', desc: 'Seqlock 双检 + atomic_ref。' },
+          { id: 'b_j', label: 'ShmJournal (mmap)', sub: '4096B 头 + 64B 隔离槽', x: 38, y: 305, w: 218, h: 68, file: 'event_bus/src/shm_journal.cc', desc: '崩溃可扫描自动恢复 write_seq。' },
+          { id: 'o_rd', label: 'ReportDispatcher', sub: '拷贝 candidate + 去重', x: 274, y: 65, w: 242, h: 58, file: 'OmsLedger/src/coro/report_dispatcher.cc', desc: '事务成功后才替换内存。' },
+          { id: 'o_set', label: 'SettlementEngine', sub: '__int128 + 自成交别名', x: 274, y: 140, w: 242, h: 62, file: 'OmsLedger/src/clearing/settlement_engine.cc', desc: '退差价、扣 maker/taker 费、算加权成本。' },
+          { id: 'o_fac', label: 'RaftProxyTransactionFactory', sub: 'EventLoop + promise/future', x: 274, y: 218, w: 242, h: 58, file: 'OmsLedger/src/clearing/raftproxy_transaction_factory.cc', desc: '桥接同步事务与 C++20 协程。' },
+          { id: 'o_apw', label: 'AsyncPersistenceWorker', sub: '批量 256 条消费', x: 295, y: 305, w: 222, h: 68, file: 'OmsLedger/src/storage/async_persistence_worker.cc', desc: 'jthread 批量提交 WorkingOrderCommit。' },
+          { id: 'p_tc', label: 'TxnCoordinator', sub: 'Begin→Prewrite→Commit', x: 595, y: 68, w: 228, h: 64, file: 'RaftProxy/src/txn/txn_coordinator.cc', desc: '先提交 Primary 再 WhenAll 提交 Secondary。' },
+          { id: 'p_mvcc', label: 'MvccCodec', sub: 'L_ / D_ / W_ (ts取反)', x: 848, y: 68, w: 228, h: 64, file: 'RaftProxy/src/txn/mvcc_codec.cc', desc: '最新提交永远排最前。' },
+          { id: 'p_rc', label: 'RegionCache (Singleflight)', sub: '透明比较 + 防击穿', x: 595, y: 155, w: 228, h: 60, file: 'RaftProxy/src/route/region_cache.cc', desc: '合并并发未命中刷新。' },
+          { id: 'p_lr', label: 'LockResolver', sub: 'Roll-Forward / Back', x: 848, y: 155, w: 228, h: 60, file: 'RaftProxy/src/txn/lock_resolver.cc', desc: '遇锁查 Primary W_ 记录决策。' },
+          { id: 'p_bc', label: 'KvBackendClient + Breaker', sub: 'co_await + 熔断退避', x: 595, y: 240, w: 481, h: 72, file: 'RaftProxy/src/storage_client/kv_backend_client.cc', desc: 'Closed/Open/HalfOpen 三态熔断。' },
+          { id: 'pd_tso', label: 'TsoAllocator + RoutingTable', sub: 'RPC 301 / 305', x: 595, y: 428, w: 205, h: 62, file: 'RaftPD/src/tso/tso_allocator.cc', desc: '46位ms|18位逻辑 CAS 发号。' },
+          { id: 'kv_s', label: 'KVServer → Raft → LSM', sub: 'RPC 207 BatchWrite', x: 870, y: 428, w: 205, h: 62, file: 'RaftKV/src/storage/lsm_tree.cc', desc: '原子检查锁与写入。' }
+        ],
+        steps: [
+          { from: 'b_pub', to: 'b_j', label: '支线1: 写 SHM', thread: 'kFastJournal', payload: 'WorkingOrderCommit', file: 'event_bus/src/shm_journal.cc', explain: '挂单零拷贝写共享内存环。' },
+          { from: 'b_j', to: 'o_apw', label: '支线2: 批量拉取', thread: 'jthread', payload: 'batch <= 256', file: 'OmsLedger/src/storage/async_persistence_worker.cc', explain: '合并成一个 MVCC 事务。' },
+          { from: 'o_apw', to: 'o_fac', label: '支线3: 提交事务', thread: 'Worker', payload: 'CommitWorkingBatch', file: 'OmsLedger/src/storage/ledger_working_order_store.cc', explain: '写 OrderRecord 并冻结。' },
+          { from: 'm_eg', to: 'o_rd', label: '1. TradeEvent', thread: 'MPSC', payload: 'TradeEvent(192B)', file: 'OmsLedger/src/coro/report_dispatcher.cc', explain: '单线程拷贝 candidate 状态机。' },
+          { from: 'o_rd', to: 'o_set', label: '2. 双边清算', thread: 'report_thread', payload: 'TradeSettlementReq', file: 'OmsLedger/src/clearing/settlement_engine.cc', explain: '处理自成交别名与买方差价退款。' },
+          { from: 'o_set', to: 'o_fac', label: '3. 发起事务', thread: 'promise/future', payload: 'Begin/Get/Put', file: 'OmsLedger/src/clearing/raftproxy_transaction_factory.cc', explain: '桥接到协程 EventLoop。' },
+          { from: 'o_fac', to: 'p_tc', label: '4. TxnCoordinator', thread: 'Proxy Loop', payload: 'TxnContext', file: 'RaftProxy/src/txn/txn_coordinator.cc', explain: '启动 Percolator 2PC。' },
+          { from: 'p_tc', to: 'pd_tso', label: '5. 拿 start_ts', thread: 'RPC 301', payload: 'TSO', file: 'RaftPD/src/tso/tso_allocator.cc', explain: '拿单调递增 MVCC 时间戳。' },
+          { from: 'p_tc', to: 'p_mvcc', label: '6. MVCC 编码', thread: 'Proxy Loop', payload: 'L_/D_/W_', file: 'RaftProxy/src/txn/mvcc_codec.cc', explain: '时间戳按位取反排序。' },
+          { from: 'p_mvcc', to: 'p_rc', label: '7. 查路由', thread: 'Singleflight', payload: 'string_view key', file: 'RaftProxy/src/route/region_cache.cc', explain: '并发未命中合并刷新。' },
+          { from: 'p_rc', to: 'pd_tso', label: '7b. GetRegion', thread: 'RPC 305', payload: 'RegionEpoch', file: 'RaftPD/src/metadata/routing_table.cc', explain: '拉取最新路由。' },
+          { from: 'p_rc', to: 'p_bc', label: '8. Prewrite', thread: 'co_await', payload: 'CheckAndBatchWrite', file: 'RaftProxy/src/storage_client/kv_backend_client.cc', explain: '检查无冲突后写 L_ 锁与 D_ 数据。' },
+          { from: 'p_bc', to: 'kv_s', label: '9. 写 RaftKV', thread: 'RPC 207', payload: 'Primary+Secondary', file: 'RaftKV/src/server/kv_server.cc', explain: '多数派复制与 WAL fsync。' },
+          { from: 'p_bc', to: 'p_lr', label: '9b. 遇锁冲突', thread: 'LockResolver', payload: 'ResolveLock', file: 'RaftProxy/src/txn/lock_resolver.cc', explain: '查 Primary 决定回滚或前滚。' },
+          { from: 'p_tc', to: 'kv_s', label: '10. Commit', thread: '先Primary后WhenAll', payload: '写 W_ / 删 L_', file: 'RaftProxy/src/txn/txn_coordinator.cc', explain: '事务提交成功。' },
+          { from: 'p_tc', to: 'o_rd', label: '11. 替换内存', thread: 'Commit OK', payload: '提交 candidate', file: 'OmsLedger/src/coro/report_dispatcher.cc', explain: '绝不产生幽灵账。' }
+        ]
+      },
+      // 4. 实时行情分发与广播
+      {
+        id: 'md_live', name: '4. 实时行情分发广播',
+        desc: 'MatchEngine 增量行情经 FeedBridge → 覆写式无锁 SPMC FeedBus → FeedHub（检漏 / L2 十档 DoubleBuffer / 多周期 K 线）→ MarketDataGateway（UDP 组播 + TCP Snapshot/GapFill）。',
+        groups: [
+          { id: 'match', label: 'MatchEngine', x: 25, y: 80, w: 185, h: 120, color: 'var(--chart-4)' },
+          { id: 'br', label: 'bridge', x: 25, y: 240, w: 185, h: 205, color: 'var(--chart-6)' },
+          { id: 'fh', label: 'FeedHub (行情加工厂)', x: 250, y: 50, w: 465, h: 420, color: 'var(--chart-2)' },
+          { id: 'gw', label: 'gateway::MarketDataGateway', x: 755, y: 50, w: 340, h: 420, color: 'var(--chart-1)' }
+        ],
+        nodes: [
+          { id: 'l_eg', label: 'EgressRouter', sub: 'MarketFeedFrame(128B)', x: 42, y: 118, w: 150, h: 62, file: 'MatchEngine/src/engine/egress_router.cc', desc: '分配全局连续 feed_seq_num。' },
+          { id: 'l_fb', label: 'FeedBridge', sub: 'InProc / TCP / UDP', x: 42, y: 278, w: 150, h: 62, file: 'bridge/src/runtime/feed_bridge.cc', desc: '支持零拷贝与回环编解码。' },
+          { id: 'l_bus', label: 'FeedBus (8MB)', sub: 'BroadcastRingBuffer', x: 42, y: 362, w: 150, h: 64, file: 'FeedHub/include/feedhub/bus/broadcast_ring_buffer.h', desc: 'Seqlock 覆写式无锁 SPMC 环，慢读自检 kOverrun。' },
+          { id: 'l_dec', label: 'DecodeBatch + GapDetector', sub: '40B RawTickWire', x: 272, y: 95, w: 420, h: 64, file: 'FeedHub/include/feedhub/protocol/gap_detector.h', desc: '识别 kInOrder / kDuplicate / kGapDetected。' },
+          { id: 'l_book', label: 'L2OrderBook', sub: 'DoubleBuffer<L2Snapshot> 无锁读', x: 272, y: 192, w: 202, h: 86, file: 'FeedHub/src/book/l2_order_book.cc', desc: 'DeltaAffectsTopN 为假时跳过重建 Top-10。' },
+          { id: 'l_bar', label: 'BarAggregator', sub: '1s/1m/5m/1d + COW 观察者', x: 490, y: 192, w: 202, h: 86, file: 'FeedHub/src/aggregator/bar_aggregator.cc', desc: '溢出校验 OHLCV，闭合 K 线无锁扇出。' },
+          { id: 'l_kv', label: 'KvMarketStore (归档)', sub: 'FHL2 / FHBR / FHTK / FHCP', x: 272, y: 315, w: 420, h: 120, file: 'FeedHub/src/storage/kv_market_store.cc', desc: '冷路径定期把 L2 快照、闭合 K 线与单调 Checkpoint 写入 RaftKV。' },
+          { id: 'l_mp', label: 'PollSourceBatch', sub: '校验 seq / 缺口清簿', x: 775, y: 95, w: 300, h: 64, file: 'gateway/src/market/md_gateway.cc', desc: '遇 gap/overrun 标记 source_faulted_。' },
+          { id: 'l_mlb', label: 'LocalBook + history_(65536)', sub: '本地十档 + 滑动重传窗', x: 775, y: 192, w: 300, h: 72, file: 'gateway/src/market/md_gateway.cc', desc: '供 TCP Snapshot 与 GapFill 使用。' },
+          { id: 'l_udp', label: 'UDP Multicast', sub: '实时一对多广播', x: 775, y: 292, w: 142, h: 72, file: 'gateway/src/market/md_gateway.cc', desc: 'MSG_DONTWAIT 非阻塞组播。' },
+          { id: 'l_tcp', label: 'TCP Control Plane', sub: 'kSnapshot / kGapFill', x: 933, y: 292, w: 142, h: 72, file: 'gateway/src/market/md_gateway.cc', desc: '带水印 + CRC32 快照与补包。' },
+          { id: 'l_sub', label: '外部订阅客户端', sub: 'UDP 收流 / TCP 补包', x: 775, y: 392, w: 300, h: 56, file: '外部行情客户端', desc: '发现丢包立刻请求 GapFill。' }
+        ],
+        steps: [
+          { from: 'l_eg', to: 'l_fb', label: '1. MarketFeedFrame', thread: 'EgressRouter', payload: '128B Frame', file: 'bridge/src/runtime/feed_bridge.cc', explain: '撮合吐出增量行情帧。' },
+          { from: 'l_fb', to: 'l_bus', label: '2. 覆写广播', thread: 'Seqlock', payload: 'SPMC Ring', file: 'FeedHub/include/feedhub/bus/broadcast_ring_buffer.h', explain: '写端永不阻塞慢消费者。' },
+          { from: 'l_bus', to: 'l_dec', label: '3. 解码/检漏', thread: 'feed_thread', payload: 'seq 连续性', file: 'FeedHub/include/feedhub/protocol/gap_detector.h', explain: '检查是否重复或断序。' },
+          { from: 'l_dec', to: 'l_book', label: '4a. L2 镜像', thread: 'feed_thread', payload: 'L2LevelDelta', file: 'FeedHub/src/book/l2_order_book.cc', explain: '更新档位，影响 Top-10 才翻双缓冲。' },
+          { from: 'l_dec', to: 'l_bar', label: '4b. 聚合 K 线', thread: 'feed_thread', payload: 'TradeTick', file: 'FeedHub/src/aggregator/bar_aggregator.cc', explain: '多周期 OHLCV 聚合。' },
+          { from: 'l_bar', to: 'l_kv', label: '5. 冷路径归档', thread: '异步写', payload: 'FHL2 / FHBR', file: 'FeedHub/src/storage/kv_market_store.cc', explain: '落盘 RaftKV 保留历史。' },
+          { from: 'l_bus', to: 'l_mp', label: '6. 网关消费', thread: 'MD epoll', payload: 'FeedBus 游标', file: 'gateway/src/market/md_gateway.cc', explain: '独立游标消费实时帧。' },
+          { from: 'l_mp', to: 'l_mlb', label: '7. 存快照+历史', thread: 'MD epoll', payload: 'Top-10 + 65536窗', file: 'gateway/src/market/md_gateway.cc', explain: '为 TCP 控制面备好补包数据。' },
+          { from: 'l_mp', to: 'l_udp', label: '8a. UDP 组播', thread: 'MD epoll', payload: 'LevelDelta/Trade', file: 'gateway/src/market/md_gateway.cc', explain: '极速推向所有订阅方。' },
+          { from: 'l_udp', to: 'l_sub', label: '9. 到达客户端', thread: 'UDP 网络', payload: '实时行情', file: '外部客户端', explain: '订阅端收到连续外部 feed_seq。' },
+          { from: 'l_mlb', to: 'l_tcp', label: '8b. TCP 补包/快照', thread: 'MD TCP', payload: 'CRC32 Top-10', file: 'gateway/src/market/md_gateway.cc', explain: '新上线或丢包客户端走此通道。' }
+        ]
+      },
+      // 5. 行情断序恢复与日线导入
+      {
+        id: 'md_recovery', name: '5. 断序恢复与日线导入',
+        desc: '两条冷路径：① FeedHub 发现缺口后缓冲实时增量，后台 RecoveryManager 拉快照+WAL 合并恢复；② DuckDbDailyBarSource 读取 A 股历史日线经校验写入 RaftKV。',
+        groups: [
+          { id: 'r_box', label: '5a. FeedHub 缺口异步恢复闭环', x: 25, y: 40, w: 1070, h: 250, color: 'var(--chart-2)' },
+          { id: 'd_box', label: '5b. DuckDB 历史日线导入闭环', x: 25, y: 330, w: 1070, h: 240, color: 'var(--chart-5)' }
+        ],
+        nodes: [
+          { id: 'g1', label: 'GapDetector', sub: 'kGapDetected!', x: 50, y: 120, w: 160, h: 80, file: 'FeedHub/include/feedhub/protocol/gap_detector.h', desc: '检测到 feed_seq 跳号。' },
+          { id: 'g2', label: 'BeginRecovery()', sub: '发空快照 + 缓存 pending_*', x: 245, y: 120, w: 190, h: 80, file: 'FeedHub/src/book/l2_order_book.cc', desc: '避免策略读到残缺盘口，同时不丢实时增量。' },
+          { id: 'g3', label: 'RecoveryManager (jthread)', sub: 'RequestBookRecovery', x: 470, y: 120, w: 195, h: 80, file: 'FeedHub/src/recovery/recovery_manager.cc', desc: '复用 KvSnapshotStore 拉取快照和 WAL。' },
+          { id: 'g4', label: 'RaftKV (mc/snap + mc/wal)', sub: 'ReadIndex 强一致读', x: 700, y: 120, w: 185, h: 80, file: 'FeedHub/src/storage/raftkv_market_kv_client.cc', desc: '分页 Scan 缺失区间。' },
+          { id: 'g5', label: 'CompleteRecovery()', sub: '副本 merge + stable_sort', x: 915, y: 120, w: 160, h: 80, file: 'FeedHub/src/book/l2_order_book.cc', desc: '全校验无误后原子切回 kNormal！' },
+          { id: 'd1', label: 'DuckDB (md.daily_bar)', sub: 'A股历史日线库', x: 50, y: 410, w: 190, h: 80, file: '本地 DuckDB 数据库', desc: '只读打开查询。' },
+          { id: 'd2', label: 'DuckDbDailyBarSource', sub: 'Pimpl · 元浮点→定点数', x: 275, y: 410, w: 205, h: 80, file: 'FeedHub/src/storage/duckdb_daily_bar_source.cc', desc: '实现 trading::IDailyBarSource 接口。' },
+          { id: 'd3', label: 'DailyBarImporter', sub: '校验 OHLCV / 排序去重', x: 515, y: 410, w: 195, h: 80, file: 'FeedHub/src/storage/daily_bar_importer.cc', desc: '拒绝非法价格、成交额溢出和重复日期。' },
+          { id: 'd4', label: 'KvMarketStore', sub: '编码 FHBR (74B 大端)', x: 745, y: 410, w: 160, h: 80, file: 'FeedHub/src/storage/kv_market_store.cc', desc: 'md/bar/<sym>/k1d/<ts>。' },
+          { id: 'd5', label: 'RaftKV', sub: '顺序批量 Put', x: 935, y: 410, w: 140, h: 80, file: 'FeedHub/src/storage/raftkv_market_kv_client.cc', desc: '供回放和风控参考。' }
+        ],
+        steps: [
+          { from: 'g1', to: 'g2', label: '1. 触发恢复模式', thread: 'feed_thread', payload: 'Gap Range', file: 'FeedHub/src/book/l2_order_book.cc', explain: '发布空快照并把实时增量攒进 pending_*。' },
+          { from: 'g2', to: 'g3', label: '2. 异步请求', thread: 'jthread', payload: 'resume_seq', file: 'FeedHub/src/recovery/recovery_manager.cc', explain: '不阻塞实时收包线程。' },
+          { from: 'g3', to: 'g4', label: '3. 强一致拉取', thread: 'ReadIndex', payload: 'Snapshot + WAL', file: 'FeedHub/src/storage/raftkv_market_kv_client.cc', explain: '拉回基准快照及缺失 WAL。' },
+          { from: 'g4', to: 'g5', label: '4. 副本合并提交', thread: '原子切换', payload: 'stable_sort', file: 'FeedHub/src/book/l2_order_book.cc', explain: '合并 pending 校验通过后切回 kNormal。' },
+          { from: 'd1', to: 'd2', label: '5. 读取日线', thread: '冷路径工具', payload: 'SQL 查询', file: 'FeedHub/src/storage/duckdb_daily_bar_source.cc', explain: '只读打开并转为 4 位定点 Price。' },
+          { from: 'd2', to: 'd3', label: '6. 严格校验', thread: 'Importer', payload: 'DailyBarRecord', file: 'FeedHub/src/storage/daily_bar_importer.cc', explain: '检查 OHLCV 不变量与去重。' },
+          { from: 'd3', to: 'd4', label: '7. 二进制编码', thread: 'KvMarketStore', payload: 'FHBR k1d', file: 'FeedHub/src/storage/kv_market_store.cc', explain: '定宽字典序 key 方便区间扫描。' },
+          { from: 'd4', to: 'd5', label: '8. 写入 RaftKV', thread: 'Put', payload: 'md/bar/...', file: 'FeedHub/src/storage/raftkv_market_kv_client.cc', explain: '完成历史数据入库。' }
+        ]
+      },
+      // 6. 集合竞价与时段状态机
+      {
+        id: 'call_auction', name: '6. 集合竞价与时段切换',
+        desc: 'A 股全天 6 个交易阶段严格单向流转：Sequencer 广播 kSessionTransition 给所有分片，竞价阶段只挂不撮，到点按 4 级平局规则算出统一清算价批量撮合。',
+        groups: [
+          { id: 'fsm', label: 'TradingSessionFSM（严格单向流转）', x: 25, y: 40, w: 1070, h: 145, color: 'var(--chart-3)' },
+          { id: 'flow', label: '集合竞价广播与统一清算价撮合流转', x: 25, y: 225, w: 1070, h: 330, color: 'var(--chart-4)' }
+        ],
+        nodes: [
+          { id: 'p1', label: 'kPreOpen', sub: '仅 Limit / 可撤', x: 45, y: 85, w: 150, h: 66, file: 'MatchEngine/src/session/trading_session_fsm.cc', desc: '盘前阶段。' },
+          { id: 'p2', label: 'kOpeningAuction', sub: '仅 Limit / 不可撤', x: 218, y: 85, w: 155, h: 66, file: 'MatchEngine/src/session/trading_session_fsm.cc', desc: '开盘集合竞价。' },
+          { id: 'p3', label: 'kContinuous', sub: '4种单全支持 / 可撤', x: 398, y: 85, w: 165, h: 66, file: 'MatchEngine/src/session/trading_session_fsm.cc', desc: '连续竞价。' },
+          { id: 'p4', label: 'kBreak', sub: '禁单 / 禁撤', x: 588, y: 85, w: 140, h: 66, file: 'MatchEngine/src/session/trading_session_fsm.cc', desc: '午间休市。' },
+          { id: 'p5', label: 'kClosingAuction', sub: '仅 Limit / 不可撤', x: 752, y: 85, w: 160, h: 66, file: 'MatchEngine/src/session/trading_session_fsm.cc', desc: '收盘集合竞价。' },
+          { id: 'p6', label: 'kClosed', sub: '禁单 / 禁撤', x: 936, y: 85, w: 136, h: 66, file: 'MatchEngine/src/session/trading_session_fsm.cc', desc: '收盘终态。' },
+          { id: 'a_drv', label: 'AShareReplayDriver / 控制面', sub: '发送时段切换与竞价命令', x: 50, y: 315, w: 205, h: 86, file: 'bridge/src/replay/ashare_replay_driver.cc', desc: '驱动全天 6 阶段 16 种场景。' },
+          { id: 'a_seq', label: 'Sequencer<N>', sub: '广播 kSessionTransition', x: 290, y: 315, w: 185, h: 86, file: 'MatchEngine/include/matchcore/engine/sequencer.h', desc: '保证所有分片在同一 seq_num 切换。' },
+          { id: 'a_stg', label: 'StageCallAuctionOrder', sub: '盘前/竞价只挂不撮', x: 510, y: 315, w: 175, h: 86, file: 'MatchEngine/src/book/order_book.cc', desc: '允许短暂盘口交叉。' },
+          { id: 'a_cal', label: 'CalculateCallAuctionPricing', sub: 'O(L log L) 4级平局规则', x: 718, y: 315, w: 185, h: 86, file: 'MatchEngine/src/auction/call_auction.cc', desc: '①最大成交量 ②最小不平衡 ③最接近参考价 ④最低价。' },
+          { id: 'a_crs', label: 'CrossCallAuction → Egress', sub: '统一清算价批量撮合', x: 935, y: 315, w: 140, h: 86, file: 'MatchEngine/src/book/order_book.cc', desc: '先挂单为 Maker，剩余单留簿。' }
+        ],
+        steps: [
+          { from: 'p1', to: 'p2', label: '盘前→开盘竞价', thread: 'FSM', payload: 'Transition', file: 'MatchEngine/src/session/trading_session_fsm.cc', explain: '严格单向不可逆。' },
+          { from: 'p2', to: 'p3', label: '开盘→连续竞价', thread: 'FSM', payload: 'Transition', file: 'MatchEngine/src/session/trading_session_fsm.cc', explain: '放开市价/IOC/FOK 和撤单。' },
+          { from: 'p3', to: 'p4', label: '连续→午休', thread: 'FSM', payload: 'Transition', file: 'MatchEngine/src/session/trading_session_fsm.cc', explain: '禁止一切新单与撤单。' },
+          { from: 'p4', to: 'p5', label: '午休→收盘竞价', thread: 'FSM', payload: 'Transition', file: 'MatchEngine/src/session/trading_session_fsm.cc', explain: '仅限价不可撤。' },
+          { from: 'p5', to: 'p6', label: '收盘竞价→收盘', thread: 'FSM', payload: 'Transition', file: 'MatchEngine/src/session/trading_session_fsm.cc', explain: '全天交易结束。' },
+          { from: 'a_drv', to: 'a_seq', label: '1. 发切换/竞价令', thread: '控制面', payload: 'Session/Auction Cmd', file: 'bridge/src/replay/ashare_replay_driver.cc', explain: '投递进定序器。' },
+          { from: 'a_seq', to: 'a_stg', label: '2. 广播到分片', thread: 'Sequencer', payload: '所有分片同 seq', file: 'MatchEngine/include/matchcore/engine/sequencer.h', explain: '确保确定性状态切换。' },
+          { from: 'a_stg', to: 'a_cal', label: '3. 算统一清算价', thread: 'MatchingShard', payload: '4级规则扫描', file: 'MatchEngine/src/auction/call_auction.cc', explain: '最大成交量→最小不平衡→最接近参考价→最低价。' },
+          { from: 'a_cal', to: 'a_crs', label: '4. 批量撮合输出', thread: 'OrderBook', payload: '统一价成交通知', file: 'MatchEngine/src/book/order_book.cc', explain: '先到为 Maker，未成部分留在订单簿进入连续竞价。' }
+        ]
+      },
+      // 7a. RaftKV 写/读/快照
+      {
+        id: 'raftkv_flow', name: '7a. RaftKV 写/读/快照',
+        desc: 'RaftKV 内部全景：epoll ET 收包 → 单线程 Raft Actor（GroupCommit / ReadIndex）→ 分段 RaftLog → SessionTable 幂等 → WAL + 无锁 SkipList MemTable → SSTable / 硬链接快照。',
+        groups: [
+          { id: 'rk_net', label: '网络与 RPC 层 (epoll ET)', x: 25, y: 35, w: 290, h: 485, color: 'var(--chart-1)' },
+          { id: 'rk_raft', label: 'RaftNode 单线程 Actor 层', x: 350, y: 35, w: 345, h: 485, color: 'var(--chart-5)' },
+          { id: 'rk_st', label: 'KVStateMachine + LSM-Tree 存储层', x: 730, y: 35, w: 365, h: 485, color: 'var(--chart-2)' }
+        ],
+        nodes: [
+          { id: 'rk_cli', label: 'KVClient SDK', sub: 'Leader Hint + 幂等 seq', x: 48, y: 80, w: 244, h: 66, file: 'RaftKV/src/client/kv_client.cc', desc: '最多重试 3 次，支持 kLocal/kRaftLog/kReadIndex。' },
+          { id: 'rk_rpc', label: 'RpcServer + FrameCodec', sub: 'magic 0x524B / CRC32', x: 48, y: 180, w: 244, h: 72, file: 'RaftKV/src/rpc/rpc_server.cc', desc: '单连接多路复用 request_id，处理 201~207 与 101~103。' },
+          { id: 'rk_loop', label: 'EventLoop + TimerQueue', sub: 'eventfd + timerfd + readv', x: 48, y: 290, w: 244, h: 72, file: 'RaftKV/src/net/event_loop.cc', desc: 'Channel::Tie(weak_ptr) 防回调析构悬垂。' },
+          { id: 'rk_q', label: 'MpscQueue<RaftEvent>', sub: '14种事件 variant (mutex)', x: 374, y: 80, w: 296, h: 64, file: 'RaftKV/include/raftkv/raft/raft_node.h', desc: '所有 Raft 变更收敛到单条 Actor 线程。' },
+          { id: 'rk_act', label: 'RaftNode Actor', sub: 'Pre-Vote / GroupCommit(64/200μs)', x: 374, y: 175, w: 296, h: 76, file: 'RaftKV/src/raft/raft_node.cc', desc: '批量合并 fsync 提高吞吐。' },
+          { id: 'rk_log', label: 'RaftLog + RealRaftTransport', sub: '64MiB 分段日志 + RPC 102', x: 374, y: 282, w: 296, h: 76, file: 'RaftKV/src/raft/raft_log.cc', desc: 'pread 随机读，多数派确认推进 commit_index。' },
+          { id: 'rk_ri', label: 'ReadIndex / RaftLogRead', sub: '心跳确认 Leader 零写盘强一致读', x: 374, y: 390, w: 296, h: 80, file: 'RaftKV/src/raft/raft_node.cc', desc: '等 last_applied >= read_index 后直读本地 LSM。' },
+          { id: 'rk_sm', label: 'KVStateMachine + SessionTable', sub: 'RFTSESS1 幂等去重', x: 752, y: 80, w: 320, h: 68, file: 'RaftKV/src/server/kv_state_machine.cc', desc: '防止重试和切主后重复执行写操作。' },
+          { id: 'rk_mem', label: 'WAL + MemTable (SkipList)', sub: '12层单写多读无锁跳跃表', x: 752, y: 180, w: 320, h: 76, file: 'RaftKV/src/storage/skiplist.cc', desc: 'InternalKey(user_key升, seq降)。' },
+          { id: 'rk_sst', label: 'L0~L3 SSTable + Compaction', sub: 'Bloom(10bit/7hash) + LRU(8MiB)', x: 752, y: 288, w: 320, h: 78, file: 'RaftKV/src/storage/sstable.cc', desc: '4KiB 前缀压缩块 + MergingIterator 多路归并。' },
+          { id: 'rk_snp', label: 'TakeSnapshot (::link 硬链接)', sub: '满 10000 条零拷贝 Checkpoint', x: 752, y: 396, w: 320, h: 74, file: 'RaftKV/src/storage/lsm_tree.cc', desc: '打包分块 InstallSnapshot (RPC 103) 给落后节点。' }
+        ],
+        steps: [
+          { from: 'rk_cli', to: 'rk_rpc', label: '1. 发 KV RPC', thread: 'TCP 多路复用', payload: '201~207', file: 'RaftKV/src/client/kv_client.cc', explain: '带 client_id+seq_num 幂等标记。' },
+          { from: 'rk_rpc', to: 'rk_q', label: '2. 投递 Actor', thread: 'EventLoop → Actor', payload: 'ProposeEvent', file: 'RaftKV/src/rpc/rpc_server.cc', explain: '放进单线程 Actor 事件队列。' },
+          { from: 'rk_q', to: 'rk_act', label: '3. 群提交处理', thread: 'Raft Actor', payload: 'PopBatch <= 64', file: 'RaftKV/src/raft/raft_node.cc', explain: '合并最多 64 条/200μs 提议。' },
+          { from: 'rk_act', to: 'rk_log', label: '4. 写日志并复制', thread: 'fsync + RPC 102', payload: 'AppendEntries', file: 'RaftKV/src/raft/raft_log.cc', explain: '多数派确认后推进 commit_index。' },
+          { from: 'rk_act', to: 'rk_sm', label: '5. 幂等应用', thread: 'Apply', payload: 'SessionTable 检查', file: 'RaftKV/src/server/kv_state_machine.cc', explain: '已执行过的 seq 直接返回缓存结果。' },
+          { from: 'rk_sm', to: 'rk_mem', label: '6. 写 WAL+跳表', thread: 'LSMTree', payload: 'InternalKey', file: 'RaftKV/src/storage/skiplist.cc', explain: '先顺序写 WAL 再自底向上 release 发布跳表。' },
+          { from: 'rk_mem', to: 'rk_sst', label: '7. Flush/合并', thread: '后台线程', payload: 'SSTable + Version', file: 'RaftKV/src/storage/compaction.cc', explain: '通过 shared_ptr<const Version> 无锁换代。' },
+          { from: 'rk_sm', to: 'rk_snp', label: '8. 硬链接快照', thread: '满 10000 条', payload: '::link Checkpoint', file: 'RaftKV/src/storage/lsm_tree.cc', explain: '零拷贝生成快照供 InstallSnapshot。' },
+          { from: 'rk_rpc', to: 'rk_ri', label: '支线: ReadIndex 读', thread: '心跳确认 Leader', payload: 'kReadIndex', file: 'RaftKV/src/raft/raft_node.cc', explain: '确认仍为 Leader 后免写盘直读 LSM。' }
+        ]
+      },
+      // 7b. RaftProxy RESP2 / ScatterGather / 锁解析
+      {
+        id: 'proxy_flow', name: '7b. RaftProxy RESP2/锁解析',
+        desc: 'RESP2 客户端请求经限流、非递归栈式解析、路由分发：多键走 WhenAll ScatterGather，事务走 MULTI/EXEC，遇冲突锁走 LockResolver 查 Primary 前滚/回滚，后端加熔断器保护。',
+        groups: [
+          { id: 'px', label: 'RaftProxy (C++20 协程网关)', x: 25, y: 35, w: 770, h: 490, color: 'var(--chart-1)' },
+          { id: 'ext', label: '外部依赖 (RaftPD / RaftKV)', x: 830, y: 35, w: 265, h: 490, color: 'var(--chart-5)' }
+        ],
+        nodes: [
+          { id: 'px_cli', label: 'RESP2 Client', sub: 'GET/MGET/MSET/MULTI', x: 50, y: 80, w: 210, h: 66, file: 'Redis CLI / 业务', desc: '兼容 RESP2 协议。' },
+          { id: 'px_srv', label: 'ProxyServer + RateLimiter', sub: '全局 10万/s 令牌桶', x: 50, y: 182, w: 210, h: 68, file: 'RaftProxy/src/server/proxy_server.cc', desc: '单 EventLoop 接收连接并限流。' },
+          { id: 'px_par', label: 'RespParser (显式栈)', sub: '限深 128 + from_chars', x: 50, y: 286, w: 210, h: 68, file: 'RaftProxy/src/protocol/resp_parser.cc', desc: '非递归防栈溢出攻击。' },
+          { id: 'px_dis', label: 'CommandDispatcher', sub: '单键 / 多键 / 事务路由', x: 300, y: 182, w: 215, h: 68, file: 'RaftProxy/src/server/command_dispatcher.cc', desc: '分流不同执行路径。' },
+          { id: 'px_sg', label: 'ScatterGather', sub: 'WhenAll 并发保序扇出', x: 300, y: 80, w: 215, h: 66, file: 'RaftProxy/src/server/scatter_gather.cc', desc: 'MGET/MSET/SCAN 并发打向多 Region 并保持输入顺序。' },
+          { id: 'px_cs', label: 'ClientSession (MULTI/EXEC)', sub: 'TxnContext 写缓冲', x: 300, y: 286, w: 215, h: 68, file: 'RaftProxy/src/server/client_session.cc', desc: '把 Redis 事务映射到 TxnCoordinator。' },
+          { id: 'px_rc', label: 'RegionCache (Singleflight)', sub: '透明比较零分配查表', x: 550, y: 80, w: 220, h: 72, file: 'RaftProxy/src/route/region_cache.cc', desc: '防缓存失效惊群。' },
+          { id: 'px_lr', label: 'LockResolver', sub: 'Roll-Forward / Roll-Back', x: 550, y: 186, w: 220, h: 72, file: 'RaftProxy/src/txn/lock_resolver.cc', desc: '遇他人 L_ 锁时查 Primary W_ 记录决策。' },
+          { id: 'px_bc', label: 'KvBackendClient + Breaker', sub: 'RpcAwaiter + 指数退避', x: 550, y: 292, w: 220, h: 86, file: 'RaftProxy/src/storage_client/kv_backend_client.cc', desc: '三态熔断器防雪崩，遇 kNotLeader 刷新缓存重试。' },
+          { id: 'px_pd', label: 'RaftPD', sub: 'GetRegion(305) / TSO(301)', x: 855, y: 120, w: 215, h: 100, file: 'RaftPD', desc: '控制面路由与时间戳。' },
+          { id: 'px_kv', label: 'RaftKV', sub: 'RPC 201~207', x: 855, y: 280, w: 215, h: 100, file: 'RaftKV', desc: '实际存储节点。' }
+        ],
+        steps: [
+          { from: 'px_cli', to: 'px_srv', label: '1. RESP2 请求', thread: 'TCP', payload: 'RESP2 Bytes', file: 'RaftProxy/src/server/proxy_server.cc', explain: '令牌桶全局限流。' },
+          { from: 'px_srv', to: 'px_par', label: '2. 栈式解析', thread: 'EventLoop', payload: 'RespValue', file: 'RaftProxy/src/protocol/resp_parser.cc', explain: '显式栈防超深递归攻击。' },
+          { from: 'px_par', to: 'px_dis', label: '3. 命令分发', thread: 'EventLoop', payload: 'Command', file: 'RaftProxy/src/server/command_dispatcher.cc', explain: '按单键/多键/事务分流。' },
+          { from: 'px_dis', to: 'px_sg', label: '4a. 多键并发', thread: 'WhenAll', payload: 'MGET/MSET/SCAN', file: 'RaftProxy/src/server/scatter_gather.cc', explain: '并发扇出保持返回顺序。' },
+          { from: 'px_dis', to: 'px_cs', label: '4b. 事务缓冲', thread: 'ClientSession', payload: 'MULTI/EXEC', file: 'RaftProxy/src/server/client_session.cc', explain: '走 TxnCoordinator 2PC。' },
+          { from: 'px_sg', to: 'px_rc', label: '5. 查路由', thread: 'Singleflight', payload: 'string_view', file: 'RaftProxy/src/route/region_cache.cc', explain: '零分配查 Region。' },
+          { from: 'px_rc', to: 'px_pd', label: '5b. 刷新路由', thread: 'RPC 305', payload: 'GetRegion', file: 'RaftPD/src/metadata/routing_table.cc', explain: '千个并发未命中只发 1 次请求。' },
+          { from: 'px_rc', to: 'px_bc', label: '6. 熔断+RPC', thread: 'co_await', payload: 'RpcAwaiter', file: 'RaftProxy/src/storage_client/kv_backend_client.cc', explain: '遇 kNotLeader 清缓存退避重试。' },
+          { from: 'px_bc', to: 'px_kv', label: '7. 请求 RaftKV', thread: 'RPC 201~207', payload: 'KV 操作', file: 'RaftKV/src/server/kv_server.cc', explain: '读写存储节点。' },
+          { from: 'px_bc', to: 'px_lr', label: '7b. 遇锁解析', thread: 'LockResolver', payload: 'ResolveLock', file: 'RaftProxy/src/txn/lock_resolver.cc', explain: '查 Primary 决定前滚或回滚。' }
+        ]
+      },
+      // 7c. RaftPD 心跳 / 发号 / 调度
+      {
+        id: 'pd_flow', name: '7c. RaftPD 心跳/发号/调度',
+        desc: '控制面独立闭环：pd_kv_agent 每 200ms 采集 RaftKV 状态上报心跳，MetadataStateMachine 持久化元数据，Checkers/Schedulers 产出多步 Operator 下发执行，同时高速发放 TSO 与 ID。',
+        groups: [
+          { id: 'pd_k', label: 'RaftKV & Sidecar', x: 25, y: 80, w: 300, h: 360, color: 'var(--chart-5)' },
+          { id: 'pd_m', label: 'RaftPD 控制面', x: 370, y: 35, w: 725, h: 485, color: 'var(--chart-3)' }
+        ],
+        nodes: [
+          { id: 'pd_kv', label: 'RaftKV 节点', sub: '205 Status / 206 Admin', x: 50, y: 130, w: 250, h: 86, file: 'RaftKV/src/server/kv_server.cc', desc: '提供状态查询与调度管理指令。' },
+          { id: 'pd_ag', label: 'pd_kv_agent (200ms)', sub: 'StoreHB(303) / RegionHB(304)', x: 50, y: 295, w: 250, h: 86, file: 'RaftPD/src/integration/kv_agent.cc', desc: '把 PD 的 schedule_cmd 转成 KvAdmin 执行。' },
+          { id: 'pd_rpc', label: 'RpcServer + TaskExecutor(4)', sub: 'RPC 301~308', x: 400, y: 80, w: 290, h: 74, file: 'RaftPD/src/server/pd_server.cc', desc: '把阻塞等 Raft 的请求卸载到 4 线程池。' },
+          { id: 'pd_sm', label: 'MetadataStateMachine (Raft)', sub: '6类命令 + leader_leases_', x: 400, y: 195, w: 290, h: 82, file: 'RaftPD/src/metadata/metadata_state_machine.cc', desc: '复用 RaftNode 保障元数据强一致。' },
+          { id: 'pd_ci', label: 'ClusterInfo (shared_mutex)', sub: 'StoreRegistry + RoutingTable', x: 400, y: 318, w: 290, h: 82, file: 'RaftPD/src/metadata/cluster_info.cc', desc: 'RegionEpoch 严格防过期心跳覆盖。' },
+          { id: 'pd_tso', label: 'TsoAllocator (3s 租约)', sub: '46位ms | 18位逻辑 CAS', x: 745, y: 80, w: 320, h: 82, file: 'RaftPD/src/tso/tso_allocator.cc', desc: '预持久化后纯内存无锁发号。' },
+          { id: 'pd_id', label: 'IdAllocator (1000 批)', sub: '双检原子 CAS', x: 745, y: 195, w: 320, h: 82, file: 'RaftPD/src/metadata/id_allocator.cc', desc: 'Raft 写入降千倍。' },
+          { id: 'pd_chk', label: 'Checkers & Schedulers', sub: '副本/Leader/Region/分裂(64MiB)', x: 745, y: 310, w: 320, h: 82, file: 'RaftPD/src/schedule/balance_schedulers.cc', desc: '发现副本缺失、倾斜或过大。' },
+          { id: 'pd_oc', label: 'OperatorController', sub: '按 Region 互斥 / 上限64 / 30s超时', x: 745, y: 416, w: 320, h: 74, file: 'RaftPD/src/schedule/operator_controller.cc', desc: '安全分步推进调度算子。' }
+        ],
+        steps: [
+          { from: 'pd_kv', to: 'pd_ag', label: '1. 采集 KvStatus', thread: '200ms 轮询', payload: 'RPC 205', file: 'RaftPD/src/integration/kv_agent.cc', explain: '收集容量、副本与 Leader 信息。' },
+          { from: 'pd_ag', to: 'pd_rpc', label: '2. 上报心跳', thread: 'RPC 303/304', payload: 'Store/RegionHB', file: 'RaftPD/src/server/pd_server.cc', explain: '由 TaskExecutor(4) 并发受理。' },
+          { from: 'pd_rpc', to: 'pd_sm', label: '3. Raft 落盘', thread: 'PD RaftNode', payload: 'MetadataCmd', file: 'RaftPD/src/metadata/metadata_state_machine.cc', explain: '保证 PD 切主元数据不丢。' },
+          { from: 'pd_sm', to: 'pd_ci', label: '4. 更新路由', thread: 'shared_mutex', payload: 'RoutingTable', file: 'RaftPD/src/metadata/routing_table.cc', explain: '校验 RegionEpoch 防倒退。' },
+          { from: 'pd_ci', to: 'pd_chk', label: '5. 定期巡检', thread: '调度循环', payload: 'Cluster Snapshot', file: 'RaftPD/src/schedule/balance_schedulers.cc', explain: '计算副本缺失/均衡/分裂建议。' },
+          { from: 'pd_chk', to: 'pd_oc', label: '6. 纳管算子', thread: 'OperatorController', payload: 'Multi-step Op', file: 'RaftPD/src/schedule/operator_controller.cc', explain: '按 Region 互斥并限流 64。' },
+          { from: 'pd_oc', to: 'pd_ag', label: '7. 下发指令', thread: '心跳响应', payload: 'schedule_cmd', file: 'RaftPD/src/integration/kv_agent.cc', explain: '返回给 Sidecar 执行。' },
+          { from: 'pd_ag', to: 'pd_kv', label: '8. KvAdmin 执行', thread: 'RPC 206', payload: '切主/增删节点', file: 'RaftKV/src/server/kv_server.cc', explain: '完成闭环调度。' },
+          { from: 'pd_rpc', to: 'pd_tso', label: '支线: 发 TSO', thread: 'RPC 301', payload: '原子 CAS', file: 'RaftPD/src/tso/tso_allocator.cc', explain: '毫秒内可发 26 万个时间戳。' },
+          { from: 'pd_rpc', to: 'pd_id', label: '支线: 发 ID', thread: 'RPC 302', payload: '1000 批预分配', file: 'RaftPD/src/metadata/id_allocator.cc', explain: '供给 OrderId 与 TradeId。' }
+        ]
+      },
+      // 8. HA 主备切换 / 防脑裂 / 冷启动恢复
+      {
+        id: 'ha_recovery', name: '8. 主备HA/防脑裂/冷启动恢复',
+        desc: '上半部：MatchEngine 主备租约切换 + Silent Egress + EpochFence 拦杀旧主；下半部：bridge::RecoveryOrchestrator 严格 5 步恢复校验后才开闸接单。',
+        groups: [
+          { id: 'ha', label: '8a. 主备租约切换与 Epoch 围栏防脑裂', x: 20, y: 25, w: 1075, h: 250, color: 'var(--chart-4)' },
+          { id: 'rec', label: '8b. RecoveryOrchestrator 严格 5 步冷启动恢复', x: 20, y: 315, w: 1075, h: 245, color: 'var(--chart-2)' }
+        ],
+        nodes: [
+          { id: 'ha_pd', label: 'RaftPD Lease', sub: 'Acquire(307) / Renew(308)', x: 42, y: 75, w: 190, h: 72, file: 'RaftPD/src/metadata/metadata_state_machine.cc', desc: '全局颁发单调递增 term_epoch。' },
+          { id: 'ha_llc', label: 'LeaderLeaseClient', sub: '自动续租 / TTL 降级', x: 270, y: 75, w: 200, h: 72, file: 'MatchEngine/src/ha/leader_lease_client.cc', desc: '到期或被拒立刻 step-down。' },
+          { id: 'ha_sr', label: 'StandbyRunner', sub: '静默回放 Sequenced 流', x: 510, y: 75, w: 185, h: 72, file: 'MatchEngine/src/ha/standby_runner.cc', desc: '订单簿与主逐比特一致。' },
+          { id: 'ha_gate', label: 'StandbyEgressGate', sub: 'Silent Egress / 升主打标', x: 730, y: 75, w: 165, h: 72, file: 'MatchEngine/include/matchcore/ha/standby_runner.h', desc: '升主时给所有 MatchEvent 打新 epoch。' },
+          { id: 'ha_ef', label: 'OmsLedger::EpochFence', sub: 'CAS 丢弃旧 epoch', x: 930, y: 75, w: 145, h: 72, file: 'OmsLedger/include/omsledger/coro/epoch_fence.h', desc: '纳秒级防脑裂。' },
+          { id: 'ha_old', label: '脑裂旧主 (Stale Leader)', sub: '持有旧 term_epoch=1', x: 510, y: 180, w: 385, h: 66, file: '异常场景', desc: '卡顿醒来的旧主回报直接被丢弃。' },
+          { id: 'r1', label: '1. 并行健康探测', sub: 'std::jthread + latch(3)', x: 42, y: 380, w: 180, h: 95, file: 'bridge/src/runtime/recovery_orchestrator.cc', desc: '并行测 PD/KV/Proxy。' },
+          { id: 'r2', label: '2. ID 号段探测', sub: 'order_id / trade_id', x: 252, y: 380, w: 180, h: 95, file: 'bridge/src/runtime/recovery_orchestrator.cc', desc: '验证发号器可用。' },
+          { id: 'r3', label: '3. StateExporter', sub: '核对全部冻结余额/持仓', x: 462, y: 380, w: 185, h: 95, file: 'OmsLedger/src/clearing/state_exporter.cc', desc: '单一 MVCC 快照导出。' },
+          { id: 'r4', label: '4. RecoveryLoader', sub: '快照 + WAL + 验未交叉', x: 678, y: 380, w: 185, h: 95, file: 'MatchEngine/include/matchcore/persist/recovery_loader.h', desc: '生成初始快照行情流。' },
+          { id: 'r5', label: '5. Commit → Start()', sub: '打开外部接单闸门', x: 892, y: 380, w: 182, h: 95, file: 'bridge/src/runtime/trading_runtime.cc', desc: '此前任一步失败保持关闭。' }
+        ],
+        steps: [
+          { from: 'ha_pd', to: 'ha_llc', label: '1. 颁发递增租约', thread: 'RPC 307/308', payload: 'term_epoch=2', file: 'MatchEngine/src/ha/leader_lease_client.cc', explain: '备节点拿到严格更大的围栏令牌。' },
+          { from: 'ha_llc', to: 'ha_gate', label: '2. 授权开闸', thread: 'atomic store', payload: 'active_epoch=2', file: 'MatchEngine/src/ha/standby_runner.cc', explain: '锁定接管 seq 与新 epoch。' },
+          { from: 'ha_sr', to: 'ha_gate', label: '3. 确定性接管', thread: 'MatchingShard', payload: '打标 MatchEvent', file: 'MatchEngine/include/matchcore/ha/standby_runner.h', explain: '无需重载订单簿直接接管。' },
+          { from: 'ha_gate', to: 'ha_ef', label: '4. 新主放行', thread: 'CAS acq_rel', payload: 'epoch=2>=1', file: 'OmsLedger/include/omsledger/coro/epoch_fence.h', explain: '推进 max_seen_epoch 至 2。' },
+          { from: 'ha_old', to: 'ha_ef', label: '5. 旧主被拦杀', thread: '防脑裂', payload: 'epoch=1<2 丢弃', file: 'OmsLedger/include/omsledger/coro/epoch_fence.h', explain: '累加 dropped_count_。' },
+          { from: 'r1', to: 'r2', label: '恢复 1→2', thread: 'latch(3)', payload: '依赖全绿', file: 'bridge/src/runtime/recovery_orchestrator.cc', explain: '探测 ID 可分配。' },
+          { from: 'r2', to: 'r3', label: '恢复 2→3', thread: 'StateExporter', payload: 'AccountInitialState', file: 'OmsLedger/src/clearing/state_exporter.cc', explain: '验证每分冻结都被挂单解释。' },
+          { from: 'r3', to: 'r4', label: '恢复 3→4', thread: 'RecoveryLoader', payload: 'Snapshot+WAL', file: 'MatchEngine/include/matchcore/persist/recovery_loader.h', explain: '验证买卖盘口未交叉。' },
+          { from: 'r4', to: 'r5', label: '恢复 4→5', thread: 'CommitRecovery', payload: '开闸接单', file: 'bridge/src/runtime/trading_runtime.cc', explain: '安全进入交易态。' }
+        ]
+      },
+      // 9. 日终对账 / 审计 / 热更新
+      {
+        id: 'eod_audit', name: '9. 日终对账/审计/规则热更新',
+        desc: '展示三大保障机制：① EodReconciler 盘后日终对账归档；② SystemInvariantAuditor 全局 4 大守恒不变量审计；③ ConfigKvStore 先落盘后切双缓冲热更新风控规则。',
+        groups: [
+          { id: 'eod', label: '9a. 日终对账 (OmsLedger::EodReconciler)', x: 25, y: 30, w: 1070, h: 150, color: 'var(--chart-2)' },
+          { id: 'aud', label: '9b. 全局 4 大不变量审计 (bridge::SystemInvariantAuditor)', x: 25, y: 215, w: 1070, h: 165, color: 'var(--chart-6)' },
+          { id: 'cfg', label: '9c. 风控规则动态热更新 (PretradeRisk::ConfigKvStore)', x: 25, y: 415, w: 1070, h: 155, color: 'var(--chart-3)' }
+        ],
+        nodes: [
+          { id: 'e1', label: '扫描当日交易与余额', sub: 'oms/trd/ + oms/acct/', x: 55, y: 75, w: 280, h: 72, file: 'OmsLedger/src/clearing/eod_reconciler.cc', desc: '从账本读取全天记录。' },
+          { id: 'e2', label: '__int128 校核不变量', sub: '对比前一日基线', x: 420, y: 75, w: 280, h: 72, file: 'OmsLedger/src/clearing/eod_reconciler.cc', desc: '核对资金、冻结与手续费。' },
+          { id: 'e3', label: '归档 oms-eod-v1 报告', sub: '写入 oms/eod/<date>', x: 785, y: 75, w: 280, h: 72, file: 'OmsLedger/src/clearing/eod_reconciler.cc', desc: '作为次日对账基线。' },
+          { id: 'a1', label: '1. 资金守恒', sub: '风控+费==初始==账本+费', x: 55, y: 265, w: 230, h: 78, file: 'bridge/src/audit/system_invariant_auditor.cc', desc: '逐账户+全局核对。' },
+          { id: 'a2', label: '2. 持仓守恒', sub: '总仓与逐账户/标的匹配', x: 315, y: 265, w: 230, h: 78, file: 'bridge/src/audit/system_invariant_auditor.cc', desc: '__int128 防溢出。' },
+          { id: 'a3', label: '3. L2 镜像一致', sub: 'MatchCore == FeedHub Top-N', x: 575, y: 265, w: 230, h: 78, file: 'bridge/src/audit/system_invariant_auditor.cc', desc: '确认行情无偏差。' },
+          { id: 'a4', label: '4. 三方成交量一致', sub: 'OMS == FeedHub == MatchCore', x: 835, y: 265, w: 230, h: 78, file: 'bridge/src/audit/system_invariant_auditor.cc', desc: '终极一致性校验。' },
+          { id: 'c1', label: '控制面提交新规则', sub: 'mutex 串行 + 版本号+1', x: 55, y: 460, w: 245, h: 76, file: 'PretradeRisk/include/riskgate/gateway/config_kv_store.h', desc: '校验合法性。' },
+          { id: 'c2', label: '先持久化到 RaftKV', sub: 'rg/cfg/risk_rules + CRC32', x: 410, y: 460, w: 280, h: 76, file: 'PretradeRisk/include/riskgate/gateway/config_kv_store.h', desc: '保证重启新规则不丢。' },
+          { id: 'c3', label: '写非活跃槽并翻转', sub: 'DoubleBuffer<RiskConfig>', x: 800, y: 460, w: 265, h: 76, file: 'PretradeRisk/include/riskgate/common/double_buffer.h', desc: '等旧槽读者归 0 后原子切换。' }
+        ],
+        steps: [
+          { from: 'e1', to: 'e2', label: '日终 1→2', thread: 'EodReconciler', payload: '当日全量流水', file: 'OmsLedger/src/clearing/eod_reconciler.cc', explain: '校验资金/冻结/手续费。' },
+          { from: 'e2', to: 'e3', label: '日终 2→3', thread: 'EodReconciler', payload: 'oms-eod-v1', file: 'OmsLedger/src/clearing/eod_reconciler.cc', explain: '归档为次日基线。' },
+          { from: 'a1', to: 'a2', label: '审计 1→2', thread: 'Auditor', payload: '资金守恒 OK', file: 'bridge/src/audit/system_invariant_auditor.cc', explain: '继续核对持仓守恒。' },
+          { from: 'a2', to: 'a3', label: '审计 2→3', thread: 'Auditor', payload: '持仓守恒 OK', file: 'bridge/src/audit/system_invariant_auditor.cc', explain: '继续核对 L2 镜像。' },
+          { from: 'a3', to: 'a4', label: '审计 3→4', thread: 'Auditor', payload: 'L2 一致 OK', file: 'bridge/src/audit/system_invariant_auditor.cc', explain: '最后确认三方成交量一致。' },
+          { from: 'c1', to: 'c2', label: '热更 1→2', thread: 'ConfigKvStore', payload: '魔数 0x46434752U', file: 'PretradeRisk/include/riskgate/gateway/config_kv_store.h', explain: '必须先写 KV 成功再动内存。' },
+          { from: 'c2', to: 'c3', label: '热更 2→3', thread: 'DoubleBuffer', payload: '原子切换 active_', file: 'PretradeRisk/include/riskgate/common/double_buffer.h', explain: '热路径零锁无缝生效。' }
+        ]
+      },
+      // 10. Drop-Copy / 影子回放 / 遥测
+      {
+        id: 'aux_tools', name: '10. Drop-Copy/影子回放/遥测',
+        desc: '三大旁路能力：① gateway::DropCopyTap 合规审计旁路；② event_bus::DeterministicReplayer 双引擎确定性影子回放；③ telemetry 独立线程 Prometheus 监控（已写好暂未接入主链路）。',
+        groups: [
+          { id: 'dc', label: '10a. Drop-Copy 合规审计旁路 (gateway)', x: 25, y: 30, w: 1070, h: 140, color: 'var(--chart-1)' },
+          { id: 'rp', label: '10b. 共享内存确定性影子回放 (event_bus)', x: 25, y: 205, w: 1070, h: 185, color: 'var(--chart-6)' },
+          { id: 'tl', label: '10c. 低开销遥测监控 (telemetry — 暂未接入主链路)', x: 25, y: 425, w: 1070, h: 155, color: 'var(--chart-3)' }
+        ],
+        nodes: [
+          { id: 'dc1', label: '回报通道 (SHM/队列)', sub: 'TryRead / TryPop 概念约束', x: 55, y: 72, w: 280, h: 68, file: 'gateway/include/gateway/order/drop_copy_tap.h', desc: '旁路消费，不阻主路。' },
+          { id: 'dc2', label: 'DropCopyTap', sub: '独立序号 + pending_ 暂存', x: 420, y: 72, w: 280, h: 68, file: 'gateway/src/order/drop_copy_tap.cc', desc: '背压时不丢单原序号重试。' },
+          { id: 'dc3', label: '合规/审计下游', sub: 'DropCopySink', x: 785, y: 72, w: 280, h: 68, file: '外部审计系统', desc: '慢下游不影响撮合。' },
+          { id: 'rp1', label: 'ord_in SHM 日志', sub: '只读打开 (OpenReadOnly)', x: 55, y: 262, w: 205, h: 80, file: 'event_bus/src/replayer_cli.cc', desc: 'SequencedOrderCommand(192B)。' },
+          { id: 'rp2', label: 'DeterministicReplayer', sub: '严格校验 seq 连续性', x: 295, y: 262, w: 215, h: 80, file: 'event_bus/src/replayer.cc', desc: '同时喂入两个独立引擎。' },
+          { id: 'rp3', label: 'OrderBook 实例 A', sub: '独立内存状态', x: 550, y: 235, w: 200, h: 58, file: 'MatchEngine/include/matchcore/book/order_book.h', desc: '对照引擎 A。' },
+          { id: 'rp4', label: 'OrderBook 实例 B', sub: '独立内存状态', x: 550, y: 310, w: 200, h: 58, file: 'MatchEngine/include/matchcore/book/order_book.h', desc: '对照引擎 B。' },
+          { id: 'rp5', label: '逐字段 + FNV-1a 校验', sub: 'output_hash / snapshot_hash', x: 790, y: 262, w: 275, h: 80, file: 'event_bus/src/replayer.cc', desc: '抓任何非确定性 Bug。' },
+          { id: 'tl1', label: 'LatencyTracker', sub: 'Q32 RDTSC / MONOTONIC_RAW', x: 55, y: 472, w: 230, h: 74, file: 'telemetry/src/clock.cc', desc: '写入 TraceAndOrderMeta 4 时间戳。' },
+          { id: 'tl2', label: 'HdrHistogram (7424桶)', sub: '常量 ~58KB 算 P99.99', x: 315, y: 472, w: 230, h: 74, file: 'telemetry/src/hdr_histogram.cc', desc: '输出 Markdown / CSV。' },
+          { id: 'tl3', label: 'MetricsRegistry', sub: '64B对齐 + 10s无锁滑窗', x: 575, y: 472, w: 230, h: 74, file: 'telemetry/src/metrics_registry.cc', desc: '高32位 epoch | 低32位 count。' },
+          { id: 'tl4', label: 'MetricsHttpServer', sub: '独立 jthread (nice=19)', x: 835, y: 472, w: 230, h: 74, file: 'telemetry/src/metrics_http_server.cc', desc: 'GET /metrics Prometheus 文本。' }
+        ],
+        steps: [
+          { from: 'dc1', to: 'dc2', label: '审计 1→2', thread: '旁路游标', payload: 'ExecReport', file: 'gateway/src/order/drop_copy_tap.cc', explain: '打上独立审计序号。' },
+          { from: 'dc2', to: 'dc3', label: '审计 2→3', thread: '背压暂存', payload: 'DropCopyRecord', file: 'gateway/src/order/drop_copy_tap.cc', explain: '慢下游不丢单。' },
+          { from: 'rp1', to: 'rp2', label: '回放 1→2', thread: 'CLI 只读', payload: 'SequencedOrderCmd', file: 'event_bus/src/replayer.cc', explain: '校验 seq 无缺口。' },
+          { from: 'rp2', to: 'rp3', label: '回放 喂A', thread: 'Shadow', payload: 'OrderCommand', file: 'event_bus/src/replayer.cc', explain: '送入引擎 A。' },
+          { from: 'rp2', to: 'rp4', label: '回放 喂B', thread: 'Shadow', payload: 'OrderCommand', file: 'event_bus/src/replayer.cc', explain: '送入引擎 B。' },
+          { from: 'rp3', to: 'rp5', label: '对比 A', thread: 'Hash', payload: 'FNV-1a 64-bit', file: 'event_bus/src/replayer.cc', explain: '输出与 L2 快照比对。' },
+          { from: 'rp4', to: 'rp5', label: '对比 B', thread: 'Hash', payload: 'FNV-1a 64-bit', file: 'event_bus/src/replayer.cc', explain: '确保逐比特一致。' },
+          { from: 'tl1', to: 'tl2', label: '遥测 离线统计', thread: 'RDTSC', payload: '4阶段纳秒差', file: 'telemetry/src/hdr_histogram.cc', explain: '计算 T_risk / T_match / T_e2e。' },
+          { from: 'tl1', to: 'tl3', label: '遥测 实时滑窗', thread: 'CAS', payload: '10s 滚动桶', file: 'telemetry/src/metrics_registry.cc', explain: '无需后台清零定时器。' },
+          { from: 'tl3', to: 'tl4', label: '遥测 导出', thread: 'nice=19', payload: 'Prometheus 文本', file: 'telemetry/src/metrics_http_server.cc', explain: '绝不抢交易线程 CPU。' }
+        ]
+      }
+    ];
+
+    let currentScenarioIdx = 0, currentStepIdx = 0, isPlaying = true, showAllEdges = true, speed = 1.0, progress = 0, lastTs = 0;
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const layerGroups = document.getElementById('layer-groups'), layerEdges = document.getElementById('layer-edges'),
+          layerNodes = document.getElementById('layer-nodes'), layerParticles = document.getElementById('layer-particles'),
+          layerEdgeLabels = document.getElementById('layer-edge-labels');
+
+    function el(tag, attrs = {}, text = null) {
+      const n = document.createElementNS(svgNS, tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+      if (text !== null) n.textContent = text;
+      return n;
+    }
+    function getCenter(n) { return { x: n.x + n.w / 2, y: n.y + n.h / 2 }; }
+    function computeEdgePoints(a, b) {
+      const ac = getCenter(a), bc = getCenter(b), dx = bc.x - ac.x, dy = bc.y - ac.y;
+      let x1, y1, x2, y2;
+      if (Math.abs(dx) / Math.max(1, a.w) > Math.abs(dy) / Math.max(1, a.h)) {
+        x1 = dx > 0 ? a.x + a.w : a.x; y1 = ac.y; x2 = dx > 0 ? b.x : b.x + b.w; y2 = bc.y;
+      } else {
+        x1 = ac.x; y1 = dy > 0 ? a.y + a.h : a.y; x2 = bc.x; y2 = dy > 0 ? b.y : b.y + b.h;
+      }
+      const len = Math.hypot(x2 - x1, y2 - y1) || 1, curve = Math.min(18, len * 0.08);
+      return { x1, y1, cx: (x1 + x2) / 2 - ((y2 - y1) / len) * curve, cy: (y1 + y2) / 2 + ((x2 - x1) / len) * curve, x2, y2 };
+    }
+    function quadBezier(p, t) { const u = 1 - t; return { x: u*u*p.x1 + 2*u*t*p.cx + t*t*p.x2, y: u*u*p.y1 + 2*u*t*p.cy + t*t*p.y2 }; }
+
+    function renderTabs() {
+      const c = document.getElementById('scenario-tabs'); c.innerHTML = '';
+      SCENARIOS.forEach((s, i) => {
+        const active = i === currentScenarioIdx;
+        const btn = document.createElement('button');
+        btn.className = `px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer border ${active ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent' : 'bg-[var(--content)] text-[var(--foreground)] border-[var(--border)] hover:opacity-80'}`;
+        btn.textContent = s.name;
+        btn.onclick = () => { currentScenarioIdx = i; currentStepIdx = 0; progress = 0; document.getElementById('node-card').classList.add('hidden'); renderScenario(); };
+        c.appendChild(btn);
+      });
+    }
+
+    function renderScenario() {
+      renderTabs();
+      const s = SCENARIOS[currentScenarioIdx];
+      document.getElementById('scenario-desc').textContent = s.desc;
+      const nodeMap = new Map(s.nodes.map(n => [n.id, n]));
+      layerGroups.innerHTML = layerEdges.innerHTML = layerNodes.innerHTML = layerParticles.innerHTML = layerEdgeLabels.innerHTML = '';
+
+      for (const g of s.groups) {
+        const grp = el('g');
+        grp.appendChild(el('rect', { x: g.x, y: g.y, width: g.w, height: g.h, rx: 12, fill: 'var(--content)', 'fill-opacity': '0.55', stroke: g.color, 'stroke-width': '1.6', 'stroke-opacity': '0.65', 'stroke-dasharray': '5 3' }));
+        grp.appendChild(el('rect', { x: g.x + 10, y: g.y - 10, width: Math.min(g.w - 20, g.label.length * 9 + 24), height: 20, rx: 6, fill: 'var(--card)', stroke: g.color, 'stroke-width': '1.2' }));
+        grp.appendChild(el('text', { x: g.x + 20, y: g.y + 4, fill: g.color, 'font-size': '12', 'font-weight': '600' }, g.label));
+        layerGroups.appendChild(grp);
+      }
+
+      const activeStep = s.steps[currentStepIdx];
+      s.steps.forEach((st, idx) => {
+        const a = nodeMap.get(st.from), b = nodeMap.get(st.to); if (!a || !b) return;
+        const pts = computeEdgePoints(a, b), isActive = idx === currentStepIdx, isDone = idx < currentStepIdx;
+        if (!showAllEdges && !isActive && !isDone) return;
+        layerEdges.appendChild(el('path', {
+          d: `M ${pts.x1} ${pts.y1} Q ${pts.cx} ${pts.cy} ${pts.x2} ${pts.y2}`, fill: 'none',
+          stroke: isActive ? 'var(--primary)' : (isDone ? 'var(--success)' : 'var(--muted-foreground)'),
+          'stroke-width': isActive ? '2.8' : (isDone ? '1.8' : '1.1'),
+          'stroke-opacity': isActive ? '1' : (isDone ? '0.65' : '0.28'),
+          'marker-end': isActive ? 'url(#arrow-active)' : (isDone ? 'url(#arrow-done)' : 'url(#arrow-muted)'),
+          class: isActive ? 'flow-dash' : ''
+        }));
+        if (isActive) {
+          const mid = quadBezier(pts, 0.5), w = Math.max(92, st.label.length * 8.5 + 18);
+          layerEdgeLabels.appendChild(el('rect', { x: mid.x - w / 2, y: mid.y - 12, width: w, height: 22, rx: 11, fill: 'var(--primary)' }));
+          layerEdgeLabels.appendChild(el('text', { x: mid.x, y: mid.y + 3, 'text-anchor': 'middle', fill: 'var(--primary-foreground)', 'font-size': '12', 'font-weight': '600' }, st.label));
+        }
+      });
+
+      for (const n of s.nodes) {
+        const isSrc = activeStep && activeStep.from === n.id, isDst = activeStep && activeStep.to === n.id, hi = isSrc || isDst;
+        const grp = el('g', { class: 'node-box' });
+        if (hi) grp.appendChild(el('rect', { x: n.x - 3, y: n.y - 3, width: n.w + 6, height: n.h + 6, rx: 11, fill: 'none', stroke: isDst ? 'var(--primary)' : 'var(--accent)', 'stroke-width': '2', class: 'pulse-ring' }));
+        grp.appendChild(el('rect', { x: n.x, y: n.y, width: n.w, height: n.h, rx: 8, fill: 'var(--card)', stroke: hi ? (isDst ? 'var(--primary)' : 'var(--accent)') : 'var(--border)', 'stroke-width': hi ? '2.4' : '1.3' }));
+        grp.appendChild(el('text', { x: n.x + n.w / 2, y: n.y + (n.sub ? n.h / 2 - 4 : n.h / 2 + 4), 'text-anchor': 'middle', fill: 'var(--foreground)', 'font-size': '12', 'font-weight': '600' }, n.label));
+        if (n.sub) {
+          const line = n.sub.length > 26 ? n.sub.slice(0, 25) + '…' : n.sub;
+          grp.appendChild(el('text', { x: n.x + n.w / 2, y: n.y + n.h / 2 + 13, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': '12' }, line));
+        }
+        grp.onclick = () => {
+          document.getElementById('node-card').classList.remove('hidden');
+          document.getElementById('node-title').textContent = n.label;
+          document.getElementById('node-file').textContent = n.file;
+          document.getElementById('node-desc').textContent = n.desc;
+        };
+        layerNodes.appendChild(grp);
+      }
+
+      document.getElementById('step-counter').textContent = `步骤 ${currentStepIdx + 1} / ${s.steps.length}`;
+      if (activeStep) {
+        const a = nodeMap.get(activeStep.from), b = nodeMap.get(activeStep.to);
+        document.getElementById('detail-title').textContent = activeStep.label;
+        document.getElementById('detail-thread').textContent = activeStep.thread;
+        document.getElementById('detail-route').textContent = `${a ? a.label : activeStep.from} → ${b ? b.label : activeStep.to}`;
+        document.getElementById('detail-payload').textContent = activeStep.payload;
+        document.getElementById('detail-file').textContent = activeStep.file;
+        document.getElementById('detail-explain').textContent = activeStep.explain;
+      }
+
+      const list = document.getElementById('step-list'); list.innerHTML = '';
+      s.steps.forEach((st, idx) => {
+        const active = idx === currentStepIdx, done = idx < currentStepIdx;
+        const btn = document.createElement('button');
+        btn.className = `w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer flex items-center gap-2 border ${active ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent font-medium' : done ? 'bg-[var(--content)] text-[var(--foreground)] border-[var(--border)] opacity-80' : 'bg-transparent text-[var(--muted-foreground)] border-transparent hover:bg-[var(--content)]'}`;
+        btn.innerHTML = `<span class="shrink-0 font-mono text-xs">${done ? '✓' : (active ? '▶' : '·')}</span><span class="truncate">${st.label}</span>`;
+        btn.onclick = () => { currentStepIdx = idx; progress = 0; renderScenario(); };
+        list.appendChild(btn);
+      });
+      updateParticle();
+    }
+
+    function updateParticle() {
+      const s = SCENARIOS[currentScenarioIdx], st = s.steps[currentStepIdx];
+      layerParticles.innerHTML = ''; if (!st) return;
+      const nm = new Map(s.nodes.map(n => [n.id, n])), a = nm.get(st.from), b = nm.get(st.to); if (!a || !b) return;
+      const pts = computeEdgePoints(a, b);
+      [0, -0.14].forEach((off, i) => {
+        const t = progress + off; if (t < 0 || t > 1) return;
+        const p = quadBezier(pts, t);
+        layerParticles.appendChild(el('circle', { cx: p.x, cy: p.y, r: i === 0 ? 7 : 4.5, fill: i === 0 ? 'var(--primary)' : 'var(--accent)', opacity: i === 0 ? '1' : '0.65', filter: 'url(#glow)' }));
+      });
+    }
+
+    function tick(ts) {
+      if (!lastTs) lastTs = ts;
+      const dt = Math.min(0.1, (ts - lastTs) / 1000); lastTs = ts;
+      if (isPlaying) {
+        progress += dt * 0.62 * speed;
+        if (progress >= 1) { progress = 0; currentStepIdx = (currentStepIdx + 1) % SCENARIOS[currentScenarioIdx].steps.length; renderScenario(); }
+        else updateParticle();
+      }
+      requestAnimationFrame(tick);
+    }
+
+    document.getElementById('btn-play').onclick = e => { isPlaying = !isPlaying; e.target.textContent = isPlaying ? '⏸ 暂停播放' : '▶ 继续播放'; };
+    document.getElementById('btn-prev').onclick = () => { const s = SCENARIOS[currentScenarioIdx]; currentStepIdx = (currentStepIdx - 1 + s.steps.length) % s.steps.length; progress = 0; renderScenario(); };
+    document.getElementById('btn-next').onclick = () => { const s = SCENARIOS[currentScenarioIdx]; currentStepIdx = (currentStepIdx + 1) % s.steps.length; progress = 0; renderScenario(); };
+    document.getElementById('btn-reset').onclick = () => { currentStepIdx = 0; progress = 0; renderScenario(); };
+    document.getElementById('btn-all').onclick = e => { showAllEdges = !showAllEdges; e.target.textContent = `显示全部连线: ${showAllEdges ? '开' : '关'}`; renderScenario(); };
+    document.getElementById('speed-range').oninput = e => { speed = parseFloat(e.target.value); document.getElementById('speed-label').textContent = `${speed.toFixed(2).replace(/\.00$/, '.0')}x`; };
+    document.getElementById('close-node-card').onclick = () => document.getElementById('node-card').classList.add('hidden');
+    window.addEventListener('themechange', () => renderScenario());
+
+    renderScenario();
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
