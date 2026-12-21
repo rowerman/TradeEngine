@@ -39,6 +39,7 @@ add_library(
     src/book/order_book.cc
     src/engine/egress_router.cc
     src/ha/leader_lease_client.cc
+    src/ha/standby_runner.cc
     src/persist/kv_snapshot_store.cc
     src/session/trading_session_fsm.cc
 )

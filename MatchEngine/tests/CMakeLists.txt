@@ -323,6 +323,30 @@ target_compile_options(
 
 gtest_discover_tests(leader_lease_client_test)
 
+add_executable(
+  standby_runner_test
+  ha/standby_runner_test.cc
+)
+
+target_link_libraries(
+  standby_runner_test
+  PRIVATE
+    matchcore::matchcore
+    Threads::Threads
+    GTest::gtest_main
+)
+
+target_compile_options(
+  standby_runner_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(standby_runner_test)
+
 if(MATCHCORE_BUILD_RAFTPD_ADAPTER)
   add_executable(
     raft_trade_id_adapter_test

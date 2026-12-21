@@ -266,7 +266,7 @@
 
 * **测试验收**：对接真实 3 节点 `RaftPD` 集群，模拟主节点网络分区或进程停止，验证备节点在租约到期后立即抢主成功且 `term_epoch` 严格递增。
 
-### \[ \] F6.2 Standby 热备撮合运行器（`StandbyRunner`）与快照卸载
+### \[x\] F6.2 Standby 热备撮合运行器（`StandbyRunner`）与快照卸载
 
 * **目标**：实现 `MatchCore` 的热备运行模式——与 Active 节点并行消费 `ord_in` 定序事件总线并实时维护内存订单簿，但在 `IsLeader() == false` 时关闭出盘闸门（Silent Egress）并可承接全量周期快照；一旦获选新主，立即给输出事件打上新 `term_epoch` 并从 `last_applied_seq + 1` 无缝接管对外出盘。
 
