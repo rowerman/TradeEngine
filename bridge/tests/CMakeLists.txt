@@ -271,3 +271,35 @@ set_tests_properties(
   PROPERTIES
     TIMEOUT 120
 )
+
+add_executable(
+  ha_failover_chaos_test
+  ha_failover_chaos_test.cc
+)
+
+target_link_libraries(
+  ha_failover_chaos_test
+  PRIVATE
+    tradebridge::runtime
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_options(
+  ha_failover_chaos_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_test(
+  NAME ha_failover_chaos_test
+  COMMAND ha_failover_chaos_test
+)
+set_tests_properties(
+  ha_failover_chaos_test
+  PROPERTIES
+    TIMEOUT 60
+)

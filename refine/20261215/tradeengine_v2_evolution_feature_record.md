@@ -276,7 +276,7 @@
 
 * **测试验收**：运行 Active + Standby 双实例处理 20 万笔指令后对比两机盘口快照，验证 100% 比特级一致。
 
-### \[ \] F6.3 下游 `EpochFence` 防脑裂拦截与亚秒级切换混沌验收
+### \[x\] F6.3 下游 `EpochFence` 防脑裂拦截与亚秒级切换混沌验收
 
 * **目标**：在 `OmsLedger` 与 `FeedHub` 入口增加 `EpochFence` 过滤器（丢弃所有 `term_epoch < max_seen_epoch` 的陈旧主节点报文），并编写自动化混沌测试脚本在高压报单期间 `kill -9` 主撮合进程或注入 `SIGSTOP` 模拟假死脑裂。
 
