@@ -388,6 +388,36 @@ raftkv::Status MetadataStateMachine::Apply(
             command.update_tso_lease().physical_ms();
       }
       break;
+    case proto::METADATA_COMMAND_TYPE_UPDATE_LEADER_LEASE: {
+      if (!command.has_leader_lease() ||
+          command.leader_lease().group_id().empty() ||
+          command.leader_lease().owner_id().empty() ||
+          command.leader_lease().term_epoch() == 0) {
+        status = raftkv::Status::InvalidArgument(
+            "leader lease command payload is invalid");
+        break;
+      }
+      const proto::LeaderLeaseState& incoming =
+          command.leader_lease();
+      const auto existing =
+          leader_leases_.find(incoming.group_id());
+      // Fencing Token 必须单调不减；切换持有者时必须严格递增。
+      if (existing != leader_leases_.end()) {
+        if (incoming.term_epoch() < existing->second.term_epoch()) {
+          status = raftkv::Status::InvalidArgument(
+              "leader lease term_epoch moves backwards");
+          break;
+        }
+        if (incoming.term_epoch() == existing->second.term_epoch() &&
+            incoming.owner_id() != existing->second.owner_id()) {
+          status = raftkv::Status::InvalidArgument(
+              "leader lease owner changed without epoch bump");
+          break;
+        }
+      }
+      leader_leases_[incoming.group_id()] = incoming;
+      break;
+    }
     case proto::METADATA_COMMAND_TYPE_UNSPECIFIED:
     default:
       status = raftkv::Status::InvalidArgument(
@@ -421,6 +451,9 @@ raftkv::Status MetadataStateMachine::TakeSnapshot(
     snapshot.set_last_applied_index(last_applied_index_);
     snapshot.set_next_alloc_id(next_alloc_id_);
     snapshot.set_last_tso_physical_ms(last_tso_physical_ms_);
+    for (const auto& entry : leader_leases_) {
+      *snapshot.add_leader_leases() = entry.second;
+    }
     const raftkv::Status copy_status =
         CopyMetadataToSnapshot(view, &snapshot);
     if (!copy_status.ok()) {
@@ -465,12 +498,24 @@ raftkv::Status MetadataStateMachine::LoadSnapshot(
     return status;
   }
 
+  std::unordered_map<std::string, proto::LeaderLeaseState> leases;
+  leases.reserve(static_cast<size_t>(snapshot.leader_leases_size()));
+  for (const proto::LeaderLeaseState& lease : snapshot.leader_leases()) {
+    if (lease.group_id().empty() || lease.owner_id().empty() ||
+        lease.term_epoch() == 0) {
+      return raftkv::Status::Corruption(
+          "metadata snapshot leader lease is invalid");
+    }
+    leases[lease.group_id()] = lease;
+  }
+
   std::unique_lock<std::shared_mutex> lock(mutex_);
   status = cluster_info_.ReplaceMetadata(
       view, std::chrono::steady_clock::now());
   if (!status.ok()) {
     return status;
   }
+  leader_leases_ = std::move(leases);
   last_applied_index_ = snapshot.last_applied_index();
   next_alloc_id_ = snapshot.next_alloc_id();
   last_tso_physical_ms_ = snapshot.last_tso_physical_ms();
@@ -525,6 +570,20 @@ raftkv::Status MetadataStateMachine::TakeMetadataView(
     MetadataView* out) const {
   std::shared_lock<std::shared_mutex> lock(mutex_);
   return cluster_info_.TakeMetadataView(out);
+}
+
+bool MetadataStateMachine::GetLeaderLease(
+    std::string_view group_id,
+    proto::LeaderLeaseState* out) const {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  const auto iterator = leader_leases_.find(std::string(group_id));
+  if (iterator == leader_leases_.end()) {
+    return false;
+  }
+  if (out != nullptr) {
+    *out = iterator->second;
+  }
+  return true;
 }
 
 }  // namespace raftpd

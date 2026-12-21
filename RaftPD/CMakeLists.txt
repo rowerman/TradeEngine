@@ -447,6 +447,19 @@ target_link_libraries(pd_sim_cluster_test PRIVATE
   GTest::gtest_main
 )
 
+add_executable(leader_lease_test
+  tests/integration/leader_lease_test.cc
+  "${CMAKE_CURRENT_SOURCE_DIR}/../MatchEngine/src/ha/leader_lease_client.cc"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../MatchEngine/src/ha/raftpd_lease_transport.cc"
+)
+target_include_directories(leader_lease_test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../MatchEngine/include"
+)
+target_link_libraries(leader_lease_test PRIVATE
+  raftpd_server
+  GTest::gtest_main
+)
+
 if(ENABLE_TSAN)
   find_program(RAFTPD_SETARCH_EXECUTABLE setarch REQUIRED)
   set_property(TARGET pd_smoke_test PROPERTY CROSSCOMPILING_EMULATOR
@@ -533,3 +546,4 @@ add_test(NAME pd_server_test COMMAND pd_server_test)
 add_test(NAME pd_bench_test COMMAND pd_bench_test)
 add_test(NAME kv_agent_test COMMAND kv_agent_test)
 add_test(NAME pd_sim_cluster_test COMMAND pd_sim_cluster_test)
+add_test(NAME leader_lease_test COMMAND leader_lease_test)

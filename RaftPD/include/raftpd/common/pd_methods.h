@@ -12,6 +12,8 @@ inline constexpr uint32_t kPdStoreHeartbeatRpcMethod = 303;
 inline constexpr uint32_t kPdRegionHeartbeatRpcMethod = 304;
 inline constexpr uint32_t kPdGetRegionRpcMethod = 305;
 inline constexpr uint32_t kPdScanRegionsRpcMethod = 306;
+inline constexpr uint32_t kPdAcquireLeaderLeaseRpcMethod = 307;
+inline constexpr uint32_t kPdRenewLeaderLeaseRpcMethod = 308;
 
 }  // namespace raftpd
 

@@ -162,6 +162,45 @@ message ScanRegionsResponse {
   string leader_hint = 4;
 }
 
+// 撮合分片组主备租约状态；term_epoch 全局严格单调递增（Fencing Token）。
+message LeaderLeaseState {
+  string group_id = 1;
+  string owner_id = 2;
+  uint64 term_epoch = 3;
+  uint64 expires_at_ms = 4;
+}
+
+message AcquireLeaderLeaseRequest {
+  string group_id = 1;
+  string owner_id = 2;
+  uint64 lease_ttl_ms = 3;
+}
+
+message AcquireLeaderLeaseResponse {
+  bool granted = 1;
+  string owner_id = 2;
+  uint64 term_epoch = 3;
+  uint64 expires_at_ms = 4;
+  string error = 5;
+  string leader_hint = 6;
+}
+
+message RenewLeaderLeaseRequest {
+  string group_id = 1;
+  string owner_id = 2;
+  uint64 term_epoch = 3;
+  uint64 lease_ttl_ms = 4;
+}
+
+message RenewLeaderLeaseResponse {
+  bool renewed = 1;
+  string owner_id = 2;
+  uint64 term_epoch = 3;
+  uint64 expires_at_ms = 4;
+  string error = 5;
+  string leader_hint = 6;
+}
+
 // Raft 元数据日志命令类型。
 enum MetadataCommandType {
   METADATA_COMMAND_TYPE_UNSPECIFIED = 0;
@@ -170,6 +209,7 @@ enum MetadataCommandType {
   METADATA_COMMAND_TYPE_SPLIT_REGION = 3;
   METADATA_COMMAND_TYPE_ALLOC_ID_BATCH = 4;
   METADATA_COMMAND_TYPE_UPDATE_TSO_LEASE = 5;
+  METADATA_COMMAND_TYPE_UPDATE_LEADER_LEASE = 6;
 }
 
 message AllocIdBatch {
@@ -195,6 +235,7 @@ message MetadataCommand {
   SplitRegionCommand split_region = 4;
   AllocIdBatch alloc_id_batch = 5;
   UpdateTsoLease update_tso_lease = 6;
+  LeaderLeaseState leader_lease = 7;
 }
 
 message MetadataStoreState {
@@ -212,4 +253,5 @@ message MetadataSnapshot {
   repeated RegionHeartbeatRequest regions = 3;
   uint64 next_alloc_id = 4;
   uint64 last_tso_physical_ms = 5;
+  repeated LeaderLeaseState leader_leases = 6;
 }

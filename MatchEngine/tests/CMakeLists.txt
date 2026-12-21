@@ -298,6 +298,31 @@ target_compile_options(
 
 gtest_discover_tests(recovery_loader_test)
 
+find_package(Threads REQUIRED)
+add_executable(
+  leader_lease_client_test
+  ha/leader_lease_client_test.cc
+)
+
+target_link_libraries(
+  leader_lease_client_test
+  PRIVATE
+    matchcore::matchcore
+    Threads::Threads
+    GTest::gtest_main
+)
+
+target_compile_options(
+  leader_lease_client_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(leader_lease_client_test)
+
 if(MATCHCORE_BUILD_RAFTPD_ADAPTER)
   add_executable(
     raft_trade_id_adapter_test

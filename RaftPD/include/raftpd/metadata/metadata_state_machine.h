@@ -5,6 +5,7 @@
 #include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include "raftpd/metadata/cluster_info.h"
 #include "raftkv/raft/state_machine.h"
@@ -56,9 +57,14 @@ class MetadataStateMachine final : public raftkv::StateMachine {
   // 导出当前完整元数据视图。
   raftkv::Status TakeMetadataView(MetadataView* out) const;
 
+  // 查询指定分片组当前的分布式主节点租约。
+  bool GetLeaderLease(std::string_view group_id,
+                      proto::LeaderLeaseState* out) const;
+
  private:
   mutable std::shared_mutex mutex_;
   ClusterInfo cluster_info_;
+  std::unordered_map<std::string, proto::LeaderLeaseState> leader_leases_;
   uint64_t last_applied_index_ = 0;
   uint64_t next_alloc_id_ = 1;
   uint64_t last_tso_physical_ms_ = 0;

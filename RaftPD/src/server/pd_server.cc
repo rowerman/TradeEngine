@@ -441,9 +441,21 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
     if (!status.ok()) {
       return status;
     }
-    return RegisterMethod<proto::ScanRegionsRequest,
-                          proto::ScanRegionsResponse>(
+    status = RegisterMethod<proto::ScanRegionsRequest,
+                            proto::ScanRegionsResponse>(
         kPdScanRegionsRpcMethod, &Impl::HandleScanRegions);
+    if (!status.ok()) {
+      return status;
+    }
+    status = RegisterMethod<proto::AcquireLeaderLeaseRequest,
+                            proto::AcquireLeaderLeaseResponse>(
+        kPdAcquireLeaderLeaseRpcMethod, &Impl::HandleAcquireLeaderLease);
+    if (!status.ok()) {
+      return status;
+    }
+    return RegisterMethod<proto::RenewLeaderLeaseRequest,
+                          proto::RenewLeaderLeaseResponse>(
+        kPdRenewLeaderLeaseRpcMethod, &Impl::HandleRenewLeaderLease);
   }
 
   bool IsLeader() const {
@@ -819,6 +831,132 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
         dispatch_status.code() != raftkv::Code::kNotFound) {
       ReplyFailure(response, dispatch_status);
     }
+  }
+
+  void HandleAcquireLeaderLease(
+      const proto::AcquireLeaderLeaseRequest& request,
+      proto::AcquireLeaderLeaseResponse* response) {
+    if (!IsLeader()) {
+      ReplyFailure(response, raftkv::Status::NotLeader(
+                                 "acquire leader lease requires the leader"));
+      return;
+    }
+    if (request.group_id().empty() || request.owner_id().empty() ||
+        request.lease_ttl_ms() == 0) {
+      ReplyFailure(response, raftkv::Status::InvalidArgument(
+                                 "acquire leader lease arguments are invalid"));
+      return;
+    }
+
+    std::lock_guard<std::mutex> proposal_lock(metadata_proposal_mutex);
+    const uint64_t now_ms = NowMs();
+    proto::LeaderLeaseState current;
+    const bool has_existing =
+        metadata->GetLeaderLease(request.group_id(), &current);
+    // 租约未过期且持有者不同时拒绝抢主，返回当前租约信息。
+    if (has_existing && current.expires_at_ms() > now_ms &&
+        current.owner_id() != request.owner_id()) {
+      response->set_granted(false);
+      response->set_owner_id(current.owner_id());
+      response->set_term_epoch(current.term_epoch());
+      response->set_expires_at_ms(current.expires_at_ms());
+      return;
+    }
+
+    const uint64_t next_epoch =
+        has_existing ? current.term_epoch() + 1 : 1;
+    if (next_epoch == 0) {
+      ReplyFailure(response, raftkv::Status::Corruption(
+                                 "leader lease term_epoch overflows"));
+      return;
+    }
+    if (now_ms > std::numeric_limits<uint64_t>::max() -
+                     request.lease_ttl_ms()) {
+      ReplyFailure(response, raftkv::Status::Corruption(
+                                 "leader lease expiration overflows"));
+      return;
+    }
+    const uint64_t expires_at_ms = now_ms + request.lease_ttl_ms();
+
+    proto::MetadataCommand command;
+    command.set_type(proto::METADATA_COMMAND_TYPE_UPDATE_LEADER_LEASE);
+    proto::LeaderLeaseState* next = command.mutable_leader_lease();
+    next->set_group_id(request.group_id());
+    next->set_owner_id(request.owner_id());
+    next->set_term_epoch(next_epoch);
+    next->set_expires_at_ms(expires_at_ms);
+
+    const raftkv::Status status = ProposeMetadata(command);
+    if (!status.ok()) {
+      ReplyFailure(response, status);
+      return;
+    }
+    response->set_granted(true);
+    response->set_owner_id(request.owner_id());
+    response->set_term_epoch(next_epoch);
+    response->set_expires_at_ms(expires_at_ms);
+  }
+
+  void HandleRenewLeaderLease(
+      const proto::RenewLeaderLeaseRequest& request,
+      proto::RenewLeaderLeaseResponse* response) {
+    if (!IsLeader()) {
+      ReplyFailure(response, raftkv::Status::NotLeader(
+                                 "renew leader lease requires the leader"));
+      return;
+    }
+    if (request.group_id().empty() || request.owner_id().empty() ||
+        request.term_epoch() == 0 || request.lease_ttl_ms() == 0) {
+      ReplyFailure(response, raftkv::Status::InvalidArgument(
+                                 "renew leader lease arguments are invalid"));
+      return;
+    }
+
+    std::lock_guard<std::mutex> proposal_lock(metadata_proposal_mutex);
+    const uint64_t now_ms = NowMs();
+    proto::LeaderLeaseState current;
+    const bool has_existing =
+        metadata->GetLeaderLease(request.group_id(), &current);
+    // 只有未过期、owner 与 term_epoch 完全匹配时才允许续约。
+    if (!has_existing ||
+        current.owner_id() != request.owner_id() ||
+        current.term_epoch() != request.term_epoch() ||
+        current.expires_at_ms() <= now_ms) {
+      response->set_renewed(false);
+      if (has_existing) {
+        response->set_owner_id(current.owner_id());
+        response->set_term_epoch(current.term_epoch());
+        response->set_expires_at_ms(current.expires_at_ms());
+      }
+      return;
+    }
+
+    if (now_ms > std::numeric_limits<uint64_t>::max() -
+                     request.lease_ttl_ms()) {
+      ReplyFailure(response, raftkv::Status::Corruption(
+                                 "leader lease expiration overflows"));
+      return;
+    }
+    const uint64_t expires_at_ms =
+        std::max(current.expires_at_ms(), now_ms + request.lease_ttl_ms());
+
+    proto::MetadataCommand command;
+    command.set_type(proto::METADATA_COMMAND_TYPE_UPDATE_LEADER_LEASE);
+    proto::LeaderLeaseState* next = command.mutable_leader_lease();
+    next->set_group_id(request.group_id());
+    next->set_owner_id(request.owner_id());
+    next->set_term_epoch(request.term_epoch());
+    next->set_expires_at_ms(expires_at_ms);
+
+    const raftkv::Status status = ProposeMetadata(command);
+    if (!status.ok()) {
+      ReplyFailure(response, status);
+      return;
+    }
+    response->set_renewed(true);
+    response->set_owner_id(request.owner_id());
+    response->set_term_epoch(request.term_epoch());
+    response->set_expires_at_ms(expires_at_ms);
   }
 
   void HandleGetRegion(const proto::GetRegionRequest& request,

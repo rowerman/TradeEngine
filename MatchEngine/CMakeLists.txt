@@ -38,6 +38,7 @@ add_library(
     src/auction/call_auction.cc
     src/book/order_book.cc
     src/engine/egress_router.cc
+    src/ha/leader_lease_client.cc
     src/persist/kv_snapshot_store.cc
     src/session/trading_session_fsm.cc
 )

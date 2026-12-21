@@ -256,7 +256,7 @@
 
 ## Phase 6（批次 6）：撮合主备热切换与 `RaftPD` 防脑裂仲裁
 
-### \[ \] F6.1 `RaftPD` 租约客户端封装与单调 Fencing Token（`LeaderLeaseClient`）
+### \[x\] F6.1 `RaftPD` 租约客户端封装与单调 Fencing Token（`LeaderLeaseClient`）
 
 * **目标**：对接现有 `RaftPD` 的 `LeaseManager` RPC 接口，为撮合分片组封装主备选主、后台自动续约、租约过期回调，并获取全局严格单调递增的 `term_epoch`（Fencing Token）。
 
