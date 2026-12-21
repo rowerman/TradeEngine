@@ -139,3 +139,54 @@ target_compile_options(
 )
 
 gtest_discover_tests(gateway_market_data_test)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+add_test(
+  NAME GatewayExternalClientSelfTest
+  COMMAND
+    "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/mock_client.py"
+    --self-test
+)
+set_tests_properties(
+  GatewayExternalClientSelfTest
+  PROPERTIES TIMEOUT 10
+)
+
+add_executable(
+  gateway_e2e_test
+  e2e_gateway_test.cc
+)
+
+target_link_libraries(
+  gateway_e2e_test
+  PRIVATE
+    gateway::order
+    gateway::market
+    event_bus::event_bus
+    matchcore::matchcore
+    GTest::gtest_main
+)
+
+target_compile_definitions(
+  gateway_e2e_test
+  PRIVATE
+    GATEWAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/.."
+    GATEWAY_TEST_PYTHON="${Python3_EXECUTABLE}"
+)
+
+target_compile_options(
+  gateway_e2e_test
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+gtest_discover_tests(
+  gateway_e2e_test
+  DISCOVERY_TIMEOUT 20
+  PROPERTIES TIMEOUT 30
+)
