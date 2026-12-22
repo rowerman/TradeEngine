@@ -4,14 +4,195 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TradeEngine 全 12 场景动态交互式业务拓扑图</title>
-  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
+    /* 默认浅色主题变量（独立打开时生效；若宿主环境内联注入同名变量会自动覆盖） */
+    :root {
+      color-scheme: light;
+      --background: #f4f6f9;
+      --foreground: #0f172a;
+      --card: #ffffff;
+      --content: #e9eef5;
+      --border: #cbd5e1;
+      --muted-foreground: #475569;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --accent: #0284c7;
+      --success: #059669;
+      --code-foreground: #7c3aed;
+      --chart-1: #2563eb;
+      --chart-2: #7c3aed;
+      --chart-3: #d97706;
+      --chart-4: #059669;
+      --chart-5: #dc2626;
+      --chart-6: #0891b2;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --background: #0b1120;
+        --foreground: #e2e8f0;
+        --card: #111827;
+        --content: #1e293b;
+        --border: #334155;
+        --muted-foreground: #94a3b8;
+        --primary: #3b82f6;
+        --primary-foreground: #ffffff;
+        --accent: #38bdf8;
+        --success: #34d399;
+        --code-foreground: #c084fc;
+        --chart-1: #60a5fa;
+        --chart-2: #a78bfa;
+        --chart-3: #fbbf24;
+        --chart-4: #34d399;
+        --chart-5: #f87171;
+        --chart-6: #22d3ee;
+      }
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.5;
+    }
+    h1, h2, h3, p { margin: 0; }
+    button {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+      background: transparent;
+      border: 0 solid transparent;
+    }
+    svg text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    /* 原有动画与节点交互 */
     .flow-dash { stroke-dasharray: 6 6; animation: dashmove 0.9s linear infinite; }
     @keyframes dashmove { to { stroke-dashoffset: -12; } }
     .pulse-ring { animation: pulsering 1.4s ease-out infinite; transform-box: fill-box; transform-origin: center; }
     @keyframes pulsering { 0% { opacity: 0.85; transform: scale(1); } 100% { opacity: 0; transform: scale(1.1); } }
     .node-box { transition: filter 0.2s ease, opacity 0.2s ease; cursor: pointer; }
     .node-box:hover { filter: brightness(1.08); }
+
+    /* 自包含工具类（替代外部 Tailwind 脚本，确保离线浏览器直接打开可用） */
+    .antialiased { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+    .block { display: block; }
+    .flex { display: flex; }
+    .flex-col { flex-direction: column; }
+    .flex-wrap { flex-wrap: wrap; }
+    .grid { display: grid; }
+    .grid-cols-1 { grid-template-columns: repeat(1, minmax(0, 1fr)); }
+    .hidden { display: none; }
+    .items-center { align-items: center; }
+    .items-start { align-items: flex-start; }
+    .justify-between { justify-content: space-between; }
+    .shrink-0 { flex-shrink: 0; }
+
+    .m-0 { margin: 0; }
+    .mx-auto { margin-left: auto; margin-right: auto; }
+    .mt-0\.5 { margin-top: 0.125rem; }
+    .mb-2 { margin-bottom: 0.5rem; }
+
+    .p-0 { padding: 0; }
+    .p-2 { padding: 0.5rem; }
+    .p-3 { padding: 0.75rem; }
+    .p-4 { padding: 1rem; }
+    .px-1 { padding-left: 0.25rem; padding-right: 0.25rem; }
+    .px-2 { padding-left: 0.5rem; padding-right: 0.5rem; }
+    .px-2\.5 { padding-left: 0.625rem; padding-right: 0.625rem; }
+    .px-3 { padding-left: 0.75rem; padding-right: 0.75rem; }
+    .px-4 { padding-left: 1rem; padding-right: 1rem; }
+    .py-0\.5 { padding-top: 0.125rem; padding-bottom: 0.125rem; }
+    .py-1 { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+    .py-1\.5 { padding-top: 0.375rem; padding-bottom: 0.375rem; }
+    .py-3 { padding-top: 0.75rem; padding-bottom: 0.75rem; }
+    .pt-2 { padding-top: 0.5rem; }
+    .pb-1 { padding-bottom: 0.25rem; }
+    .pb-2 { padding-bottom: 0.5rem; }
+    .pr-1 { padding-right: 0.25rem; }
+
+    .gap-1\.5 { gap: 0.375rem; }
+    .gap-2 { gap: 0.5rem; }
+    .gap-3 { gap: 0.75rem; }
+    .gap-4 { gap: 1rem; }
+
+    .space-y-1 > :not(:first-child) { margin-top: 0.25rem; }
+    .space-y-1\.5 > :not(:first-child) { margin-top: 0.375rem; }
+    .space-y-2 > :not(:first-child) { margin-top: 0.5rem; }
+    .space-y-2\.5 > :not(:first-child) { margin-top: 0.625rem; }
+    .space-y-3 > :not(:first-child) { margin-top: 0.75rem; }
+    .space-y-4 > :not(:first-child) { margin-top: 1rem; }
+
+    .w-8 { width: 2rem; }
+    .w-24 { width: 6rem; }
+    .w-full { width: 100%; }
+    .min-w-\[780px\] { min-width: 780px; }
+    .max-w-\[1440px\] { max-width: 1440px; }
+    .h-auto { height: auto; }
+    .max-h-\[290px\] { max-height: 290px; }
+
+    .overflow-x-auto { overflow-x: auto; }
+    .overflow-y-auto { overflow-y: auto; }
+    .whitespace-nowrap { white-space: nowrap; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .break-all { word-break: break-all; }
+    .select-none { user-select: none; }
+    .cursor-pointer { cursor: pointer; }
+
+    .text-xs { font-size: 0.75rem; line-height: 1rem; }
+    .text-sm { font-size: 0.875rem; line-height: 1.25rem; }
+    .text-lg { font-size: 1.125rem; line-height: 1.75rem; }
+    .text-left { text-align: left; }
+    .font-medium { font-weight: 500; }
+    .font-semibold { font-weight: 600; }
+    .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .leading-relaxed { line-height: 1.625; }
+    .tracking-tight { letter-spacing: -0.025em; }
+    .tracking-wider { letter-spacing: 0.05em; }
+    .uppercase { text-transform: uppercase; }
+
+    .rounded { border-radius: 0.25rem; }
+    .rounded-md { border-radius: 0.375rem; }
+    .rounded-lg { border-radius: 0.5rem; }
+    .rounded-xl { border-radius: 0.75rem; }
+    .border { border-width: 1px; border-style: solid; }
+    .border-t { border-top-width: 1px; border-top-style: solid; }
+    .border-b { border-bottom-width: 1px; border-bottom-style: solid; }
+    .border-transparent { border-color: transparent; }
+
+    .bg-transparent { background-color: transparent; }
+    .bg-\[var\(--background\)\] { background-color: var(--background); }
+    .bg-\[var\(--card\)\] { background-color: var(--card); }
+    .bg-\[var\(--content\)\] { background-color: var(--content); }
+    .bg-\[var\(--primary\)\] { background-color: var(--primary); }
+    .border-\[var\(--border\)\] { border-color: var(--border); }
+    .text-\[var\(--foreground\)\] { color: var(--foreground); }
+    .text-\[var\(--muted-foreground\)\] { color: var(--muted-foreground); }
+    .text-\[var\(--primary\)\] { color: var(--primary); }
+    .text-\[var\(--primary-foreground\)\] { color: var(--primary-foreground); }
+    .text-\[var\(--accent\)\] { color: var(--accent); }
+    .text-\[var\(--success\)\] { color: var(--success); }
+    .text-\[var\(--code-foreground\)\] { color: var(--code-foreground); }
+    .accent-\[var\(--primary\)\] { accent-color: var(--primary); }
+
+    .opacity-80 { opacity: 0.8; }
+    .transition { transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease; }
+    .hover\:opacity-80:hover { opacity: 0.8; }
+    .hover\:opacity-90:hover { opacity: 0.9; }
+    .hover\:text-\[var\(--foreground\)\]:hover { color: var(--foreground); }
+    .hover\:bg-\[var\(--content\)\]:hover { background-color: var(--content); }
+
+    @media (min-width: 640px) {
+      .sm\:p-3 { padding: 0.75rem; }
+      .sm\:p-5 { padding: 1.25rem; }
+    }
+    @media (min-width: 1024px) {
+      .lg\:grid-cols-12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+      .lg\:col-span-8 { grid-column: span 8 / span 8; }
+      .lg\:col-span-4 { grid-column: span 4 / span 4; }
+    }
   </style>
 </head>
 <body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
