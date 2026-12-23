@@ -36,7 +36,7 @@
 - **核心约束**：支持自定义 `OutputFunc` / `FlushFunc` 回调，便于挂载异步日志后端。
 - **测试验收**：单测覆盖缓冲区截断边界、所有基本类型格式化与级别过滤。
 
-### [ ] F1.4 `WeakCallback`、`Singleton`、`ThreadLocal` 与 `ThreadLocalSingleton`
+### [x] F1.4 `WeakCallback`、`Singleton`、`ThreadLocal` 与 `ThreadLocalSingleton`
 
 - **目标**：实现 `muduo/base` 常用的弱回调辅助器与线程局部/全局单例工具（零 Boost 依赖）。
 - **文件位置**：`include/te/net/base/weak_callback.h`、`singleton.h`、`thread_local.h`、`thread_local_singleton.h`
