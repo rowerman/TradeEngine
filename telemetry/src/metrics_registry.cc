@@ -33,13 +33,20 @@ constexpr std::array<std::string_view, kMetricsModuleCount>
         "riskgate",
         "matchcore",
         "feedhub",
+        "raftkv",
+        "raftpd",
+        "raftproxy",
     };
 
-constexpr std::array<std::string_view, 3> kLatencyNames{
-    "risk",
-    "match",
-    "e2e",
-};
+constexpr std::array<std::string_view, kMetricsLatencyCount>
+    kLatencyNames{
+        "risk",
+        "match",
+        "e2e",
+        "raft_commit",
+        "raft_apply",
+        "storage_txn",
+    };
 
 std::uint64_t AddSaturating(
     std::uint64_t left,
@@ -172,7 +179,7 @@ std::size_t MetricsRegistry::ModuleIndex(
 std::size_t MetricsRegistry::LatencyIndex(
     MetricsLatency metric) noexcept {
   const auto index = static_cast<std::size_t>(metric);
-  return index < kLatencyNames.size()
+  return index < kMetricsLatencyCount
              ? index
              : std::numeric_limits<std::size_t>::max();
 }
@@ -453,7 +460,7 @@ std::string MetricsRegistry::ExportPrometheus() const {
       "# TYPE tradeengine_latency_p99_nanoseconds gauge\n");
   const std::uint64_t now = NowNs();
   for (std::size_t index = 0;
-       index < kLatencyNames.size(); ++index) {
+       index < kMetricsLatencyCount; ++index) {
     output.append(
         "tradeengine_latency_p99_nanoseconds{stage=\"");
     output.append(kLatencyNames[index]);
@@ -469,7 +476,7 @@ std::string MetricsRegistry::ExportPrometheus() const {
       "Samples in the current latency sliding window.\n"
       "# TYPE tradeengine_latency_window_samples gauge\n");
   for (std::size_t index = 0;
-       index < kLatencyNames.size(); ++index) {
+       index < kMetricsLatencyCount; ++index) {
     output.append(
         "tradeengine_latency_window_samples{stage=\"");
     output.append(kLatencyNames[index]);

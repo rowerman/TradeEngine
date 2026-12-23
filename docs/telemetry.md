@@ -113,8 +113,10 @@ metrics.RecordLatency(
     telemetry::MetricsLatency::kEndToEnd, latency_ns);
 ```
 
-模块状态共用的四个标签为 `oms`、`riskgate`、`matchcore`、`feedhub`。延迟分为
-`risk`、`match`、`e2e` 三组，使用 10 个一秒分片保存最近窗口的近似 P99。
+模块状态共用的七个标签为 `oms`、`riskgate`、`matchcore`、`feedhub`、
+`raftkv`、`raftpd`、`raftproxy`。延迟分为 `risk`、`match`、`e2e`、
+`raft_commit`、`raft_apply`、`storage_txn` 六组，使用 10 个一秒分片保存
+最近窗口的近似 P99。
 分桶在低于 256ns 时精确，高位值的桶内代表值误差低于 3.2%。记录延迟时不
 分配内存、不加锁，也不调用日志或网络接口。
 

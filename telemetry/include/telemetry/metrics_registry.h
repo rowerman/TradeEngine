@@ -14,15 +14,23 @@ enum class MetricsModule : std::uint8_t {
   kRiskGate = 1,
   kMatchCore = 2,
   kFeedHub = 3,
+  kRaftKv = 4,
+  kRaftPd = 5,
+  kRaftProxy = 6,
 };
 
-inline constexpr std::size_t kMetricsModuleCount = 4;
+inline constexpr std::size_t kMetricsModuleCount = 7;
 
 enum class MetricsLatency : std::uint8_t {
   kRisk = 0,
   kMatch = 1,
   kEndToEnd = 2,
+  kRaftCommit = 3,
+  kRaftApply = 4,
+  kStorageTxn = 5,
 };
+
+inline constexpr std::size_t kMetricsLatencyCount = 6;
 
 // 供各模块热路径写入的固定槽位指标表；记录接口不加锁、不分配内存。
 class MetricsRegistry {
@@ -94,7 +102,8 @@ class MetricsRegistry {
   std::array<AtomicCounter, kMetricsModuleCount> backpressure_{};
   AtomicCounter risk_decisions_{};
   AtomicCounter risk_rejections_{};
-  std::array<std::unique_ptr<LatencyWindow>, 3> latency_windows_{};
+  std::array<std::unique_ptr<LatencyWindow>, kMetricsLatencyCount>
+      latency_windows_{};
 };
 
 }  // namespace telemetry
