@@ -30,6 +30,7 @@ set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
 add_library(te_net STATIC
+    src/base/timestamp.cc
     src/version.cc
 )
 add_library(te::net ALIAS te_net)

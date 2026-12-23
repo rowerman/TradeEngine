@@ -17,7 +17,7 @@
 
 ## Phase 1：基础工具库与异步日志（对标 `muduo/base`）
 
-### [ ] F1.1 值/对象语义基类与 `Timestamp`
+### [x] F1.1 值/对象语义基类与 `Timestamp`
 
 - **目标**：实现 `NonCopyable`、`Copyable`、`Timestamp`（微秒级 `int64_t` Unix wall-clock 时间戳、格式化字符串、比较运算）。
 - **文件位置**：`include/te/net/base/noncopyable.h`、`copyable.h`、`timestamp.h`、`src/base/timestamp.cc`

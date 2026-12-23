@@ -8,4 +8,15 @@ else()
     add_test(NAME te_net_smoke_test COMMAND te_net_smoke_test)
 endif()
 
+add_executable(te_net_timestamp_test base/timestamp_test.cc)
+set_target_properties(te_net_timestamp_test PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(te_net_timestamp_test PRIVATE te::net)
+target_compile_options(te_net_timestamp_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+if(TE_NET_ENABLE_TSAN)
+    add_test(NAME te_net_timestamp_test COMMAND setarch x86_64 -R $<TARGET_FILE:te_net_timestamp_test>)
+else()
+    add_test(NAME te_net_timestamp_test COMMAND te_net_timestamp_test)
+endif()
+
 # Future tests may use GoogleTest; smoke_test stays framework-free for standalone builds.
