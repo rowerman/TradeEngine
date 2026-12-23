@@ -6,7 +6,7 @@
 
 ## Phase 0：工程脚手架与构建规范
 
-### [ ] F0.1 初始化 `common/net` CMake 工程与独立测试入口
+### [x] F0.1 初始化 `common/net` CMake 工程与独立测试入口
 
 - **目标**：搭建 `te_net` 静态库（alias `te::net`），使用 `target_compile_features(te_net PUBLIC cxx_std_17)`，仅 `PRIVATE` 开启 `-Wall -Wextra -Wpedantic -Werror`，提供 ASan/TSan 测试支持（TSan 测试命令附加 `setarch x86_64 -R`）。
 - **文件位置**：`CMakeLists.txt`、`include/te/net/`、`src/`、`tests/`

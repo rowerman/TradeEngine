@@ -1,0 +1,57 @@
+cmake_minimum_required(VERSION 3.20)
+project(te_net VERSION 0.1.0 DESCRIPTION "Lightweight Reactor networking library" LANGUAGES CXX)
+
+option(TE_NET_ENABLE_ASAN "Enable AddressSanitizer" OFF)
+option(TE_NET_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
+option(TE_NET_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
+option(TE_NET_BUILD_TESTS "Build te_net tests when embedded in another project" OFF)
+
+if(TE_NET_ENABLE_ASAN AND TE_NET_ENABLE_TSAN)
+    message(FATAL_ERROR "TE_NET_ENABLE_ASAN and TE_NET_ENABLE_TSAN cannot be enabled together")
+endif()
+
+set(TE_NET_SANITIZER_COMPILE_OPTIONS "")
+set(TE_NET_SANITIZER_LINK_OPTIONS "")
+
+if(TE_NET_ENABLE_ASAN)
+    list(APPEND TE_NET_SANITIZER_COMPILE_OPTIONS -fsanitize=address -fno-omit-frame-pointer)
+    list(APPEND TE_NET_SANITIZER_LINK_OPTIONS -fsanitize=address)
+endif()
+if(TE_NET_ENABLE_TSAN)
+    list(APPEND TE_NET_SANITIZER_COMPILE_OPTIONS -fsanitize=thread -fno-omit-frame-pointer)
+    list(APPEND TE_NET_SANITIZER_LINK_OPTIONS -fsanitize=thread)
+endif()
+if(TE_NET_ENABLE_UBSAN)
+    list(APPEND TE_NET_SANITIZER_COMPILE_OPTIONS -fsanitize=undefined -fno-omit-frame-pointer)
+    list(APPEND TE_NET_SANITIZER_LINK_OPTIONS -fsanitize=undefined)
+endif()
+
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+
+add_library(te_net STATIC
+    src/version.cc
+)
+add_library(te::net ALIAS te_net)
+set_target_properties(te_net PROPERTIES CXX_EXTENSIONS OFF)
+
+target_compile_features(te_net PUBLIC cxx_std_17)
+target_include_directories(te_net
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(te_net PUBLIC Threads::Threads)
+target_compile_options(te_net PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+if(TE_NET_SANITIZER_COMPILE_OPTIONS)
+    target_compile_options(te_net PUBLIC ${TE_NET_SANITIZER_COMPILE_OPTIONS})
+    target_link_options(te_net INTERFACE ${TE_NET_SANITIZER_LINK_OPTIONS})
+endif()
+
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    include(CTest)
+endif()
+if((CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND BUILD_TESTING) OR TE_NET_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()
