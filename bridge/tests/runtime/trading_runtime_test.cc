@@ -682,6 +682,58 @@ TEST(TradingRuntimeTest, TelemetryOptionsAndExportLatencyReport) {
 }
 
 #if TRADEBRIDGE_ENABLE_TELEMETRY
+TEST(TradingRuntimeTest, OptionalThreadTuningDegradesGracefully) {
+  {
+    tradebridge::TradingRuntimeOptions options;
+    EXPECT_FALSE(options.telemetry.lock_memory);
+    EXPECT_FALSE(options.telemetry.pin_threads);
+    EXPECT_EQ(options.telemetry.base_core_id, -1);
+    EXPECT_EQ(options.telemetry.realtime_priority, 0);
+
+    Harness harness(options);
+    tradebridge::TradingRuntime& runtime = harness.runtime_;
+    ASSERT_TRUE(runtime.RegisterAccount(
+        kBuyerAccount, 100'000'000'000));
+    ASSERT_TRUE(runtime.Start());
+    EXPECT_EQ(
+        runtime
+            .Submit(NewOrder(
+                30'001, kBuyerAccount, trading::Side::kBuy,
+                trading::OrderType::kLimit,
+                trading::ToFixedPrice(10.0)))
+            .get()
+            .status,
+        oms::OrderPipelineStatus::kAccepted);
+    runtime.Shutdown();
+    EXPECT_FALSE(runtime.IsRunning());
+  }
+
+  {
+    tradebridge::TradingRuntimeOptions options;
+    options.telemetry.pin_threads = true;
+    options.telemetry.base_core_id = 0;
+    options.telemetry.lock_memory = true;
+    options.telemetry.realtime_priority = 20;
+
+    Harness harness(options);
+    tradebridge::TradingRuntime& runtime = harness.runtime_;
+    ASSERT_TRUE(runtime.RegisterAccount(
+        kBuyerAccount, 100'000'000'000));
+    ASSERT_TRUE(runtime.Start());
+    EXPECT_EQ(
+        runtime
+            .Submit(NewOrder(
+                30'002, kBuyerAccount, trading::Side::kBuy,
+                trading::OrderType::kLimit,
+                trading::ToFixedPrice(10.0)))
+            .get()
+            .status,
+        oms::OrderPipelineStatus::kAccepted);
+    runtime.Shutdown();
+    EXPECT_FALSE(runtime.IsRunning());
+  }
+}
+
 TEST(TradingRuntimeTest, OmsIngressEgressLatencyAndMetrics) {
   telemetry::MetricsRegistry metrics;
   tradebridge::TradingRuntimeOptions options;

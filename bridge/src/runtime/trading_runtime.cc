@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <exception>
 #include <future>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -36,10 +37,13 @@
 #include "trading_common/events.h"
 
 #if TRADEBRIDGE_ENABLE_TELEMETRY
+#include <sched.h>
+
 #include "telemetry/clock.h"
 #include "telemetry/latency_histogram_set.h"
 #include "telemetry/latency_tracker.h"
 #include "telemetry/metrics_registry.h"
+#include "telemetry/thread_affinity.h"
 #endif
 
 namespace tradebridge {
@@ -70,6 +74,88 @@ struct SubmissionState {
 };
 
 #if TRADEBRIDGE_ENABLE_TELEMETRY
+constexpr std::size_t kSnapshotWorkerIndex = 0;
+constexpr std::size_t kFeedWorkerIndex = 1;
+constexpr std::size_t kReportWorkerIndex = 2;
+constexpr std::size_t kMatchShardWorkerIndex = 3;
+constexpr std::size_t kEgressWorkerIndex =
+    kMatchShardWorkerIndex + kMatchShardCount;
+constexpr std::size_t kSequencerWorkerIndex = kEgressWorkerIndex + 1;
+constexpr std::size_t kRiskDecisionWorkerIndex =
+    kSequencerWorkerIndex + 1;
+
+std::mutex worker_tuning_log_mutex;
+
+int ResolveWorkerCore(int base_core_id, std::size_t worker_index) {
+  // 按当前进程可用 CPU 的环形顺序分配，避免受限 CPU 集导致绑核失败。
+  cpu_set_t affinity;
+  CPU_ZERO(&affinity);
+  if (sched_getaffinity(0, sizeof(affinity), &affinity) == 0) {
+    const int cpu_count = CPU_COUNT(&affinity);
+    if (cpu_count > 0) {
+      std::size_t first_available = 0;
+      std::size_t available_index = 0;
+      for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (!CPU_ISSET(cpu, &affinity)) {
+          continue;
+        }
+        if (cpu >= base_core_id) {
+          first_available = available_index;
+          break;
+        }
+        ++available_index;
+      }
+      if (available_index == static_cast<std::size_t>(cpu_count)) {
+        first_available = 0;
+      }
+
+      const std::size_t target_index =
+          (first_available + worker_index %
+                                   static_cast<std::size_t>(cpu_count)) %
+          static_cast<std::size_t>(cpu_count);
+      std::size_t current_index = 0;
+      for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (!CPU_ISSET(cpu, &affinity)) {
+          continue;
+        }
+        if (current_index == target_index) {
+          return cpu;
+        }
+        ++current_index;
+      }
+    }
+  }
+
+  const unsigned int hardware_threads =
+      std::thread::hardware_concurrency();
+  const std::size_t cpu_count =
+      hardware_threads == 0 ? 1 : hardware_threads;
+  return static_cast<int>(
+      (static_cast<std::size_t>(base_core_id) +
+       worker_index % cpu_count) %
+      cpu_count);
+}
+
+void ApplyWorkerThreadTuning(
+    const TelemetryRuntimeOptions& options,
+    std::size_t worker_index) {
+  if (!(options.pin_threads && options.base_core_id >= 0) &&
+      options.realtime_priority <= 0) {
+    return;
+  }
+  // 调优接口会分段写 stderr，串行调用可保持降级日志完整。
+  std::lock_guard lock(worker_tuning_log_mutex);
+  if (options.pin_threads && options.base_core_id >= 0) {
+    static_cast<void>(telemetry::PinCurrentThread(
+        ResolveWorkerCore(options.base_core_id, worker_index),
+        &std::cerr));
+  }
+  if (options.realtime_priority > 0) {
+    static_cast<void>(telemetry::SetRealtimePriority(
+        options.realtime_priority, &std::cerr));
+  }
+}
+
 std::unique_ptr<telemetry::LatencyTracker> MakeLatencyTracker(
     const TelemetryRuntimeOptions& options) {
   if (!options.enable_latency_tracking) {
@@ -550,6 +636,7 @@ struct TradingRuntime::Impl {
         idempotency(idempotency_store, order_id_allocator),
         pending_risk(),
 #if TRADEBRIDGE_ENABLE_TELEMETRY
+        telemetry_options(options.telemetry),
         latency_tracker_(MakeLatencyTracker(options.telemetry)),
         metrics_(options.telemetry.metrics),
         feed_bridge(feed_bus, MakeFeedBridgeOptions(
@@ -740,6 +827,14 @@ struct TradingRuntime::Impl {
     }
     started = true;
 
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    if (telemetry_options.lock_memory) {
+      // 锁页失败只降级，不阻断运行时启动。
+      static_cast<void>(
+          telemetry::LockProcessMemory(&std::cerr));
+    }
+#endif
+
     if (!feed_bridge.Start()) {
       started = false;
       return false;
@@ -755,6 +850,10 @@ struct TradingRuntime::Impl {
     if (snapshot_writer != nullptr) {
       snapshot_thread = std::jthread(
           [this](std::stop_token stop_token) {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+            ApplyWorkerThreadTuning(
+                telemetry_options, kSnapshotWorkerIndex);
+#endif
             snapshot_writer->Run(stop_token);
           });
     }
@@ -767,15 +866,28 @@ struct TradingRuntime::Impl {
     for (std::size_t index = 0; index < kMatchShardCount; ++index) {
       shard_threads[index] = std::jthread(
           [this, index](std::stop_token stop_token) {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+            ApplyWorkerThreadTuning(
+                telemetry_options,
+                kMatchShardWorkerIndex + index);
+#endif
             core->shards[index]->Run(stop_token);
           });
     }
     egress_thread = std::jthread(
         [this](std::stop_token stop_token) {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+          ApplyWorkerThreadTuning(
+              telemetry_options, kEgressWorkerIndex);
+#endif
           core->egress->Run(stop_token);
         });
     sequencer_thread = std::jthread(
         [this](std::stop_token stop_token) {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+          ApplyWorkerThreadTuning(
+              telemetry_options, kSequencerWorkerIndex);
+#endif
           core->sequencer.Run(stop_token);
         });
     decision_thread = std::jthread(
@@ -863,6 +975,10 @@ struct TradingRuntime::Impl {
   }
 
   void RunRiskDecisions(std::stop_token stop_token) {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    ApplyWorkerThreadTuning(
+        telemetry_options, kRiskDecisionWorkerIndex);
+#endif
     std::vector<trading::RiskDecision> decisions;
     const auto process = [this, &decisions] {
       const std::size_t count =
@@ -949,6 +1065,10 @@ struct TradingRuntime::Impl {
   }
 
   void RunReports(std::stop_token stop_token) {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    ApplyWorkerThreadTuning(
+        telemetry_options, kReportWorkerIndex);
+#endif
     while (const std::optional<trading::MatchEvent> event =
                report_dispatcher.WaitPop(stop_token)) {
       oms_reports.fetch_add(1, std::memory_order_relaxed);
@@ -977,6 +1097,9 @@ struct TradingRuntime::Impl {
   }
 
   void RunFeed(std::stop_token stop_token) {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    ApplyWorkerThreadTuning(telemetry_options, kFeedWorkerIndex);
+#endif
     static_cast<void>(stop_token);
     while (true) {
       trading::MarketFeedFrame frame;
@@ -1549,6 +1672,7 @@ struct TradingRuntime::Impl {
   oms::PendingRiskTable pending_risk;
 
 #if TRADEBRIDGE_ENABLE_TELEMETRY
+  TelemetryRuntimeOptions telemetry_options;
   std::unique_ptr<telemetry::LatencyTracker> latency_tracker_;
   telemetry::MetricsRegistry* metrics_{nullptr};
   mutable std::mutex latency_histograms_mutex_;

@@ -55,6 +55,10 @@ struct TelemetryRuntimeOptions {
   telemetry::MetricsRegistry* metrics{nullptr};
   bool enable_latency_tracking{false};
   bool use_rdtsc{false};
+  bool lock_memory{false};
+  bool pin_threads{false};
+  int base_core_id{-1};
+  int realtime_priority{0};
 };
 
 struct TradingRuntimeOptions {
