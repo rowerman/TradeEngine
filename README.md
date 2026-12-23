@@ -1,0 +1,100 @@
+# TradeEngine Workspace
+
+本仓库包含两个相互解耦的核心大模块——**分布式 Raft 存储 (`raft_storage/`)** 和 **低延迟交易引擎 (`trade_engine/`)**，以及供两者共同复用的 **公共基础层 (`common/`)**。
+
+---
+
+## 一、目录结构与职责
+
+```text
+TradeEngine/
+├── common/                        # 公共基础层（无业务耦合，供存储层与交易引擎共用）
+│   ├── common_ds/                 # 通用无锁/并发/基础数据结构库（header-only）
+│   └── telemetry/                 # 低开销延迟采集、HDR 直方图与 Prometheus HTTP Metrics
+├── raft_storage/                  # 分布式 Raft 存储大模块
+│   ├── RaftKV/                    # 基于 Raft + LSM-Tree 的分布式 KV 存储节点（C++17）
+│   ├── RaftPD/                    # Placement Driver：元数据、分片调度、TSO 与租约服务（C++17）
+│   └── RaftProxy/                 # 无状态事务代理：RESP 协议、MVCC 2PC、协程执行（C++20）
+├── trade_engine/                  # 低延迟交易引擎大模块（C++20）
+│   ├── trading_common/            # 交易领域公共契约（类型、定点数、事件协议等）
+│   ├── MatchEngine/               # 核心撮合引擎（订单簿、集合竞价、分片、快照与 HA 租约）
+│   ├── PretradeRisk/              # 盘前风控网关（余额、涨跌停、价格笼子、频率、自成交等规则）
+│   ├── FeedHub/                   # 行情接入与聚合（L2 订单簿、K 线聚合、缺口检测与恢复）
+│   ├── OmsLedger/                 # 订单管理系统与清算账本（状态机、幂等、异步持久化、EOD 对账）
+│   ├── event_bus/                 # 基于共享内存的定序事件总线与回放器
+│   ├── gateway/                   # 对外二进制网关（订单网关、行情网关、Drop-Copy、会话限流）
+│   └── bridge/                    # 交易运行时编排、回放驱动、系统不变量审计与集成入口
+├── docs/                          # 项目文档与模块说明
+├── refine/                        # 架构演进设计记录与特征记录
+├── AiRecord/                      # 变更计划与记录归档
+├── CMakeLists.txt                 # 根构建入口（默认构建 common_ds + trade_engine/bridge）
+├── CMakePresets.json              # debug / asan / tsan 构建与测试预设
+└── CHANGELOG.md                   # 变更日志
+```
+
+### 依赖方向原则
+
+```text
+common/ (common_ds, telemetry)
+   ▲                  ▲
+   │                  │
+raft_storage/  ◄──  trade_engine/
+```
+
+- `common/` **不得**反向依赖 `raft_storage/` 或 `trade_engine/`（`telemetry` 仅保留可选的历史 C++20 `trading_common` 依赖）。
+- `raft_storage/` 生产代码**不得**依赖 `trade_engine/`。
+- `trade_engine/` 通过各自模块的 `integration/` / `storage/` 适配器层按需依赖 `raft_storage/`。
+
+---
+
+## 二、`common/common_ds/` 公共数据结构清单
+
+`common/common_ds/` 采用 C++17 核心 + C++20 通道扩展的双 target 设计：
+
+- **`common_ds::common_ds`（C++17 兼容，可供 `RaftKV` / `RaftPD` 及所有 C++20 模块直接复用）**
+  - `common_ds/spin_wait.h`：`SpinWait`、`CpuRelax` 分级自旋/忙等退避策略
+  - `common_ds/spsc_ring_buffer.h`：`SpscRingBuffer<T, Capacity>` 有界无锁单生产者单消费者环形队列
+  - `common_ds/lock_free_mpsc_queue.h`：`LockFreeMpscQueue<T, Capacity>` 有界无锁多生产者单消费者队列（Vyukov sequence slot）
+  - `common_ds/blocking_mpsc_queue.h`：`BlockingMpscQueue<T>` 无界阻塞多生产者单消费者队列（支持超时批量弹出）
+  - `common_ds/broadcast_ring_buffer.h`：`BroadcastRingBuffer<T, Capacity>` 有界无锁单生产者多消费者（SPMC）广播环形队列（独立游标 + 覆盖检测）
+  - `common_ds/double_buffer.h`：`DoubleBuffer<T>` 读多写少无锁双缓冲（`ReadGuard` + `SpinWait` 写门控）
+  - `common_ds/fixed_object_pool.h`：`FixedObjectPool<T, Capacity>` 基于 PMR 预分配与侵入式空闲链表的固定容量对象池
+  - `common_ds/sliding_window_counter.h`：`SlidingWindowCounter` 1ms 环形桶滑动窗口计数器
+  - `common_ds/token_bucket_rate_limiter.h`：`ThreadSafeTokenBucket`（线程安全浮点版）与 `NanotokenBucket`（单线程纳令牌整数版）
+  - `common_ds/lru_cache.h`：`ByteWeightedLRUCache` 按近似字节容量淘汰的线程安全 LRU 缓存
+- **`common_ds::channels`（C++20 扩展）**
+  - `common_ds/channel_concepts.h`：`InputChannel`、`OutputChannel` concept
+  - `common_ds/inproc_channel_adapter.h`：`InProcQueueAdapter<Queue>` 进程内队列统一适配器
+
+各业务模块原有的同名头文件（如 `matchcore/common/spsc_queue.h`、`raftkv/common/mpsc_queue.h`、`feedhub/bus/broadcast_ring_buffer.h`、`riskgate/common/double_buffer.h` 等）均已保留为轻薄转发层（`using` 别名），避免重复实现的同时保持现有调用代码兼容。
+
+---
+
+## 三、后续添加新功能 / 新模块应放在哪里
+
+| 需求类型 | 放置位置 | 说明 |
+| :--- | :--- | :--- |
+| 与业务无关的通用数据结构、并发原语、算法工具 | `common/common_ds/include/common_ds/` | 核心头优先保持 C++17 兼容；仅依赖 C++20 `concepts`/`coroutine` 的部分放到 `common_ds::channels` 或独立 C++20 target |
+| 通用的指标采集、日志、追踪、系统工具 | `common/` 下新建子目录（如 `common/<lib>/`） | 同步在根 `CMakeLists.txt` 中注册，禁止反向依赖上层模块 |
+| Raft 共识、LSM 存储、调度器、TSO、代理协议、分布式事务相关功能 | `raft_storage/RaftKV/`、`RaftPD/` 或 `RaftProxy/`（新组件建在 `raft_storage/<Module>/`） | `RaftKV`/`RaftPD` 遵循 C++17，`RaftProxy` 遵循 C++20 |
+| 撮合、风控、行情、OMS/清算、事件总线、网关、交易运行时相关功能 | `trade_engine/` 下对应子模块（新组件建在 `trade_engine/<Module>/`） | 遵循 C++20；交易域共用类型/协议放在 `trade_engine/trading_common/` |
+| 交易引擎对 Raft 存储的新适配逻辑 | 对应交易模块内的 `integration/` 或 `storage/` 目录 | 保持依赖方向 `trade_engine -> raft_storage` |
+| 架构设计文档与技术方案 | `docs/` 或 `refine/` | 变更计划/记录继续放在 `AiRecord/` |
+
+---
+
+## 四、常用构建与测试命令
+
+```bash
+# 1. 构建并测试公共数据结构库（同时验证 C++17 与 C++20）
+cmake -S common/common_ds -B build/common_ds -G Ninja -DBUILD_TESTING=ON
+cmake --build build/common_ds --parallel
+ctest --test-dir build/common_ds --output-on-failure
+
+# 2. 使用根 preset 构建并测试交易引擎（bridge 集成）
+cmake --preset debug
+cmake --build --preset debug --parallel
+ctest --preset debug
+```
+
+各子模块也可直接指定 `-S <layer>/<module>` 独立配置和运行其单元测试（如 `-S raft_storage/RaftKV`、`-S trade_engine/MatchEngine` 等）。

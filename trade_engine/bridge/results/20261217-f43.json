@@ -1,0 +1,21 @@
+{
+  "feature": "F4.3",
+  "orders": 256,
+  "strong_sync": {
+    "p50_ns": 265056410,
+    "p99_ns": 525574788,
+    "p99_9_ns": 529714559,
+    "persisted_orders": 256
+  },
+  "fast_journal": {
+    "p50_ns": 1197457,
+    "p99_ns": 2211596,
+    "p99_9_ns": 2249560,
+    "journal_appends": 256,
+    "persistence_batches": 9,
+    "max_batch": 32,
+    "persisted_orders": 256
+  },
+  "ledger_aligned": true,
+  "result": "PASS"
+}
