@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <span>
@@ -26,6 +27,14 @@ namespace raftpd {
 class IdAllocator;
 }
 
+namespace telemetry {
+class MetricsRegistry;
+}
+
+#ifndef TRADEBRIDGE_ENABLE_TELEMETRY
+#define TRADEBRIDGE_ENABLE_TELEMETRY 0
+#endif
+
 namespace tradebridge {
 
 enum class PersistenceMode {
@@ -42,6 +51,12 @@ struct FastJournalRuntimeOptions {
   std::chrono::milliseconds retry_delay{10};
 };
 
+struct TelemetryRuntimeOptions {
+  telemetry::MetricsRegistry* metrics{nullptr};
+  bool enable_latency_tracking{false};
+  bool use_rdtsc{false};
+};
+
 struct TradingRuntimeOptions {
   std::size_t report_queue_capacity{8192};
   FeedBridgeMode feed_transport{FeedBridgeMode::kInProcess};
@@ -54,6 +69,7 @@ struct TradingRuntimeOptions {
   // 同时设置后端和间隔后启用撮合 WAL 与周期快照。
   matchcore::SnapshotBackend* match_snapshot_backend{nullptr};
   std::size_t match_snapshot_interval{0};
+  TelemetryRuntimeOptions telemetry{};
 };
 
 struct TradingRuntimeStats {
@@ -157,6 +173,9 @@ class TradingRuntime {
       oms::OrderSubmitRequest request);
 
   [[nodiscard]] TradingRuntimeStats Stats() const noexcept;
+
+  // 导出阶段延迟直方图报告；未启用延迟观测时为空操作。
+  void ExportLatencyReport(std::ostream& os) const;
 
   // 返回 FeedHub 当前 Top-N 盘口副本；标的不存在时返回空。
   [[nodiscard]] std::optional<feedhub::L2Snapshot> GetL2Snapshot(

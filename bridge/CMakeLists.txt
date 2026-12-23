@@ -15,6 +15,17 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_package(Threads REQUIRED)
 include(CTest)
 
+if(DEFINED BUILD_TELEMETRY)
+  set(TRADEBRIDGE_ENABLE_TELEMETRY_DEFAULT "${BUILD_TELEMETRY}")
+else()
+  set(TRADEBRIDGE_ENABLE_TELEMETRY_DEFAULT OFF)
+endif()
+option(
+  TRADEBRIDGE_ENABLE_TELEMETRY
+  "Enable telemetry integration in TradeBridge"
+  "${TRADEBRIDGE_ENABLE_TELEMETRY_DEFAULT}"
+)
+
 set(TRADEBRIDGE_BUILD_TESTING "${BUILD_TESTING}")
 set(BUILD_TESTING OFF)
 
@@ -58,6 +69,13 @@ add_subdirectory(
   "${CMAKE_BINARY_DIR}/_deps/omsledger"
 )
 
+if(TRADEBRIDGE_ENABLE_TELEMETRY AND NOT TARGET telemetry::telemetry)
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../telemetry"
+    "${CMAKE_BINARY_DIR}/_deps/telemetry"
+  )
+endif()
+
 set(BUILD_TESTING "${TRADEBRIDGE_BUILD_TESTING}")
 
 add_library(
@@ -85,6 +103,24 @@ target_link_libraries(
     omsledger::omsledger
     Threads::Threads
 )
+if(TRADEBRIDGE_ENABLE_TELEMETRY)
+  target_link_libraries(
+    tradebridge_runtime
+    PUBLIC
+      telemetry::telemetry
+  )
+  target_compile_definitions(
+    tradebridge_runtime
+    PUBLIC
+      TRADEBRIDGE_ENABLE_TELEMETRY=1
+  )
+else()
+  target_compile_definitions(
+    tradebridge_runtime
+    PUBLIC
+      TRADEBRIDGE_ENABLE_TELEMETRY=0
+  )
+endif()
 target_compile_options(
   tradebridge_runtime
   PRIVATE

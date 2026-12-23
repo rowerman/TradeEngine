@@ -28,8 +28,6 @@ if(BUILD_EVENT_BUS)
   add_subdirectory(event_bus)
 endif()
 
-add_subdirectory(bridge)
-
 if(BUILD_TELEMETRY)
   if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/telemetry/CMakeLists.txt")
     message(
@@ -38,6 +36,35 @@ if(BUILD_TELEMETRY)
     )
   endif()
   add_subdirectory(telemetry)
+endif()
+
+add_subdirectory(bridge)
+
+if(BUILD_TELEMETRY AND TARGET matchcore::matchcore AND
+   NOT TARGET telemetry_latency_baseline)
+  add_executable(
+    telemetry_latency_baseline
+    telemetry/tools/latency_baseline_benchmark.cc
+  )
+  set_target_properties(
+    telemetry_latency_baseline
+    PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/telemetry"
+  )
+  target_link_libraries(
+    telemetry_latency_baseline
+    PRIVATE
+      telemetry::telemetry
+      matchcore::matchcore
+  )
+  target_compile_options(
+    telemetry_latency_baseline
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
 endif()
 
 if(BUILD_GATEWAY)

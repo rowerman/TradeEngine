@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -22,6 +23,10 @@
 #include "raftpd/metadata/id_allocator.h"
 #include "tradebridge/runtime/trading_runtime.h"
 #include "trading_common/fixed_point.h"
+
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
 
 namespace {
 
@@ -642,6 +647,38 @@ TEST(TradingRuntimeTest, RoutesFeedThroughLoopbackTcp) {
   EXPECT_EQ(stats.feed_frames, 1U);
   EXPECT_EQ(stats.feed_gaps, 0U);
   EXPECT_EQ(stats.feed_overruns, 0U);
+}
+
+TEST(TradingRuntimeTest, TelemetryOptionsAndExportLatencyReport) {
+  // 默认关闭观测时，导出延迟报告为空操作。
+  {
+    Harness harness;
+    std::ostringstream oss;
+    harness.runtime_.ExportLatencyReport(oss);
+    EXPECT_TRUE(oss.str().empty());
+  }
+
+  // 配置 telemetry 选项时，ON 模式导出空直方图报告，OFF 模式保持安全空操作。
+  {
+    tradebridge::TradingRuntimeOptions options;
+    options.telemetry.enable_latency_tracking = true;
+    options.telemetry.use_rdtsc = true;
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    telemetry::MetricsRegistry metrics;
+    options.telemetry.metrics = &metrics;
+#endif
+    Harness harness(options);
+    std::ostringstream oss;
+    harness.runtime_.ExportLatencyReport(oss);
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    const std::string report = oss.str();
+    EXPECT_NE(report.find("T_risk"), std::string::npos);
+    EXPECT_NE(report.find("T_match"), std::string::npos);
+    EXPECT_NE(report.find("T_e2e"), std::string::npos);
+#else
+    EXPECT_TRUE(oss.str().empty());
+#endif
+  }
 }
 
 }  // namespace

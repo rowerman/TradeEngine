@@ -35,6 +35,13 @@
 #include "riskgate/gateway/risk_gateway.h"
 #include "trading_common/events.h"
 
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+#include "telemetry/clock.h"
+#include "telemetry/latency_histogram_set.h"
+#include "telemetry/latency_tracker.h"
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace tradebridge {
 namespace {
 
@@ -61,6 +68,23 @@ using RiskGateway =
 struct SubmissionState {
   std::promise<oms::OrderPipelineResult> promise;
 };
+
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+std::unique_ptr<telemetry::LatencyTracker> MakeLatencyTracker(
+    const TelemetryRuntimeOptions& options) {
+  if (!options.enable_latency_tracking) {
+    return nullptr;
+  }
+  if (options.use_rdtsc) {
+    if (const std::optional<telemetry::TscCalibration> calibration =
+            telemetry::CalibrateTsc();
+        calibration.has_value() && calibration->valid()) {
+      return std::make_unique<telemetry::LatencyTracker>(*calibration);
+    }
+  }
+  return std::make_unique<telemetry::LatencyTracker>();
+}
+#endif
 
 std::unique_ptr<matchcore::AsyncSnapshotWriter> MakeSnapshotWriter(
     matchcore::SnapshotBackend* backend, std::size_t interval) {
@@ -402,7 +426,13 @@ struct TradingRuntime::Impl {
         cursor{
             .next_order_seq_num = options.first_order_seq_num,
             .next_feed_seq_num = options.first_feed_seq_num,
-        } {}
+        }
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+        ,
+        latency_tracker_(MakeLatencyTracker(options.telemetry)),
+        metrics_(options.telemetry.metrics)
+#endif
+  {}
 
   bool BeginSubmission() {
     std::lock_guard lock(submission_mutex);
@@ -1020,6 +1050,18 @@ struct TradingRuntime::Impl {
     };
   }
 
+  void ExportLatencyReport(std::ostream& os) const {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    if (latency_tracker_ == nullptr) {
+      return;
+    }
+    std::lock_guard lock(latency_histograms_mutex_);
+    latency_histograms_.DumpReport(os);
+#else
+    static_cast<void>(os);
+#endif
+  }
+
   std::optional<feedhub::L2Snapshot> GetL2Snapshot(
       trading::SymbolId symbol_id, std::size_t depth) const {
     std::lock_guard lock(feed_mutex);
@@ -1174,6 +1216,13 @@ struct TradingRuntime::Impl {
   const trading::SeqNum initial_order_seq_num;
   const trading::SeqNum initial_feed_seq_num;
   TradingRuntimeRecoveryCursor cursor;
+
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  std::unique_ptr<telemetry::LatencyTracker> latency_tracker_;
+  telemetry::MetricsRegistry* metrics_{nullptr};
+  mutable std::mutex latency_histograms_mutex_;
+  telemetry::LatencyHistogramSet latency_histograms_;
+#endif
 
   mutable std::mutex feed_mutex;
   std::unordered_map<trading::SymbolId,
@@ -1334,6 +1383,10 @@ std::future<oms::OrderPipelineResult> TradingRuntime::Submit(
 
 TradingRuntimeStats TradingRuntime::Stats() const noexcept {
   return impl_->Stats();
+}
+
+void TradingRuntime::ExportLatencyReport(std::ostream& os) const {
+  impl_->ExportLatencyReport(os);
 }
 
 std::optional<feedhub::L2Snapshot> TradingRuntime::GetL2Snapshot(
