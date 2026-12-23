@@ -38,6 +38,10 @@
 #include "raftpd/tso/lease_manager.h"
 #include "raftpd/tso/tso_allocator.h"
 
+#if RAFTPD_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace raftpd {
 namespace {
 
@@ -380,6 +384,12 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
           }
           Request request;
           if (!request.ParseFromString(frame.payload)) {
+#if RAFTPD_ENABLE_TELEMETRY
+            if (impl->metrics != nullptr) {
+              impl->metrics->RecordBackpressure(
+                  telemetry::MetricsModule::kRaftPd);
+            }
+#endif
             done(raftkv::Status::InvalidArgument(
                      "pd rpc request protobuf is invalid"),
                  nullptr);
@@ -400,9 +410,21 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
                 }
                 Response response;
                 (current.get()->*handler)(request, &response);
+#if RAFTPD_ENABLE_TELEMETRY
+                if (current->metrics != nullptr) {
+                  current->metrics->RecordEvent(
+                      telemetry::MetricsModule::kRaftPd);
+                }
+#endif
                 (*completion)(raftkv::Status::OK(), &response);
               };
           if (!impl->handler_executor.Submit(std::move(task))) {
+#if RAFTPD_ENABLE_TELEMETRY
+            if (impl->metrics != nullptr) {
+              impl->metrics->RecordBackpressure(
+                  telemetry::MetricsModule::kRaftPd);
+            }
+#endif
             (*completion)(raftkv::Status::Timeout(
                               "pd handler executor is stopped"),
                           nullptr);
@@ -479,6 +501,12 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
   template <typename Response>
   void ReplyFailure(Response* response,
                     const raftkv::Status& status) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics != nullptr) {
+      metrics->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     FillFailureResponse(response, status, LeaderHint());
   }
 
@@ -602,6 +630,9 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
             return PersistTsoLease(limit_ms);
           },
           LeaseManager::Clock(), config.tso_lease_window_ms);
+#if RAFTPD_ENABLE_TELEMETRY
+      new_lease_manager->SetMetricsRegistry(metrics);
+#endif
 
       const raftkv::Status lease_status =
           new_lease_manager->InitializeOnLeaderElected(
@@ -611,6 +642,9 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
       }
       auto new_tso_allocator =
           std::make_unique<TsoAllocator>(*new_lease_manager);
+#if RAFTPD_ENABLE_TELEMETRY
+      new_tso_allocator->SetMetricsRegistry(metrics);
+#endif
       const raftkv::Status tso_status =
           new_tso_allocator->InitializeOnLeaderElected();
       if (!tso_status.ok()) {
@@ -660,15 +694,16 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
     {
       std::lock_guard<std::mutex> lock(leader_mutex);
       if (!leader_ready || tso_allocator == nullptr) {
-        status = raftkv::Status::NotLeader(
-            "pd tso allocator is not ready");
+        ReplyFailure(response, raftkv::Status::NotLeader(
+                                   "pd tso allocator is not ready"));
+        return;
       } else {
         status = tso_allocator->Allocate(
             request.count(), &physical_ms, &first_logical);
       }
     }
     if (!status.ok()) {
-      ReplyFailure(response, status);
+      FillFailureResponse(response, status, LeaderHint());
       return;
     }
     response->set_physical_ms(physical_ms);
@@ -856,6 +891,12 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
     // 租约未过期且持有者不同时拒绝抢主，返回当前租约信息。
     if (has_existing && current.expires_at_ms() > now_ms &&
         current.owner_id() != request.owner_id()) {
+#if RAFTPD_ENABLE_TELEMETRY
+      if (metrics != nullptr) {
+        metrics->RecordBackpressure(
+            telemetry::MetricsModule::kRaftPd);
+      }
+#endif
       response->set_granted(false);
       response->set_owner_id(current.owner_id());
       response->set_term_epoch(current.term_epoch());
@@ -922,6 +963,12 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
         current.owner_id() != request.owner_id() ||
         current.term_epoch() != request.term_epoch() ||
         current.expires_at_ms() <= now_ms) {
+#if RAFTPD_ENABLE_TELEMETRY
+      if (metrics != nullptr) {
+        metrics->RecordBackpressure(
+            telemetry::MetricsModule::kRaftPd);
+      }
+#endif
       response->set_renewed(false);
       if (has_existing) {
         response->set_owner_id(current.owner_id());
@@ -1267,6 +1314,13 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
     return raft_node->GetStatus();
   }
 
+#if RAFTPD_ENABLE_TELEMETRY
+  void SetMetricsRegistry(
+      telemetry::MetricsRegistry* registry) {
+    metrics = registry;
+  }
+#endif
+
   raftkv::EventLoop* const loop;
   PdConfig config;
   const uint16_t port;
@@ -1298,6 +1352,9 @@ struct PdServer::Impl : public std::enable_shared_from_this<PdServer::Impl> {
   std::condition_variable coordinator_cv;
   bool coordinator_stop = false;
   std::thread coordinator;
+#if RAFTPD_ENABLE_TELEMETRY
+  telemetry::MetricsRegistry* metrics = nullptr;
+#endif
 };
 
 namespace {
@@ -1470,5 +1527,12 @@ uint16_t PdServer::Port() const {
 raftkv::RaftNodeStatus PdServer::GetRaftStatus() const {
   return impl_->GetRaftStatus();
 }
+
+#if RAFTPD_ENABLE_TELEMETRY
+void PdServer::SetMetricsRegistry(
+    telemetry::MetricsRegistry* metrics) {
+  impl_->SetMetricsRegistry(metrics);
+}
+#endif
 
 }  // namespace raftpd

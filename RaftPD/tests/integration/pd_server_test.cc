@@ -6,12 +6,14 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -25,6 +27,10 @@
 #include "raftkv/rpc/rpc_client.h"
 #include "raftpd/common/pd_methods.h"
 #include "raftpd/server/pd_config.h"
+
+#if RAFTPD_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
 
 namespace raftpd {
 namespace {
@@ -271,6 +277,11 @@ class ServerNode {
     loop_.RunSync([this, &status] {
       status = PdServer::Create(loop_.loop(), config_, &server_);
       if (status.ok()) {
+#if RAFTPD_ENABLE_TELEMETRY
+        if (metrics_ != nullptr) {
+          server_->SetMetricsRegistry(metrics_);
+        }
+#endif
         status = server_->Start();
       }
     });
@@ -291,10 +302,20 @@ class ServerNode {
 
   PdServer* server() const { return server_.get(); }
 
+#if RAFTPD_ENABLE_TELEMETRY
+  void SetMetricsRegistry(
+      telemetry::MetricsRegistry* metrics) {
+    metrics_ = metrics;
+  }
+#endif
+
  private:
   PdConfig config_;
   LoopRunner loop_;
   std::unique_ptr<PdServer> server_;
+#if RAFTPD_ENABLE_TELEMETRY
+  telemetry::MetricsRegistry* metrics_ = nullptr;
+#endif
 };
 
 PdConfig MakeConfig(uint64_t node_id, uint16_t port,
@@ -418,6 +439,33 @@ bool WaitLeader(const std::vector<std::unique_ptr<ServerNode>>& nodes,
 uint64_t PackTso(uint64_t physical_ms, uint64_t logical) {
   return (physical_ms << 18U) | logical;
 }
+
+#if RAFTPD_ENABLE_TELEMETRY
+std::optional<uint64_t> ModuleMetricValue(
+    const std::string& exported,
+    const std::string& metric_name) {
+  const std::string prefix =
+      metric_name + "{module=\"raftpd\"} ";
+  const size_t position = exported.find(prefix);
+  if (position == std::string::npos) {
+    return std::nullopt;
+  }
+  const size_t value_begin = position + prefix.size();
+  const size_t value_end = exported.find('\n', value_begin);
+  if (value_end == std::string::npos) {
+    return std::nullopt;
+  }
+  uint64_t value = 0;
+  const char* begin = exported.data() + value_begin;
+  const auto parsed =
+      std::from_chars(begin, exported.data() + value_end, value);
+  if (parsed.ec != std::errc() ||
+      parsed.ptr != exported.data() + value_end) {
+    return std::nullopt;
+  }
+  return value;
+}
+#endif
 
 TEST(PdServerTest, ServesMetadataAllocationAndScheduleCommand) {
   const std::vector<uint16_t> ports = AllocatePorts(1);
@@ -768,6 +816,70 @@ TEST(PdServerTest, ThreeNodesFailOverAndRedirectFollowers) {
                     second_tso.logical()),
             first_timestamp);
 }
+
+#if RAFTPD_ENABLE_TELEMETRY
+TEST(PdServerTest, ExportsRaftPdMetricModule) {
+  const std::vector<uint16_t> ports = AllocatePorts(1);
+  TempDir data;
+  telemetry::MetricsRegistry metrics;
+  ServerNode node(MakeConfig(1, ports[0], data.Path("node-1")));
+  node.SetMetricsRegistry(&metrics);
+  const raftkv::Status start_status = node.Start();
+  ASSERT_TRUE(start_status.ok()) << start_status.ToString();
+  ASSERT_TRUE(WaitUntil([&node] {
+    return IsLeader(node.server());
+  }));
+
+  Client client(node.server()->Port());
+  proto::TsoRequest invalid_request;
+  proto::TsoResponse invalid_response;
+  ASSERT_TRUE(
+      client
+          .Call(
+              kPdGetTsoRpcMethod, invalid_request, &invalid_response)
+          .ok());
+  EXPECT_NE(invalid_response.error().find("positive"),
+            std::string::npos);
+
+  proto::TsoRequest request;
+  request.set_count(10);
+  proto::TsoResponse response;
+  bool allocated = false;
+  for (int attempt = 0; attempt < 200 && !allocated; ++attempt) {
+    if (client.Call(kPdGetTsoRpcMethod, request, &response).ok() &&
+        response.error().empty()) {
+      allocated = true;
+      break;
+    }
+    std::this_thread::sleep_for(milliseconds(20));
+  }
+  ASSERT_TRUE(allocated);
+  ASSERT_TRUE(WaitUntil([&metrics] {
+    const std::optional<uint64_t> depth =
+        ModuleMetricValue(
+            metrics.ExportPrometheus(),
+            "tradeengine_queue_depth");
+    return depth.has_value() && *depth == 1;
+  }));
+
+  const std::string exported = metrics.ExportPrometheus();
+  const std::optional<uint64_t> events =
+      ModuleMetricValue(
+          exported, "tradeengine_module_events_total");
+  const std::optional<uint64_t> backpressure =
+      ModuleMetricValue(
+          exported, "tradeengine_queue_backpressure_total");
+  ASSERT_TRUE(events.has_value());
+  ASSERT_TRUE(backpressure.has_value());
+  EXPECT_GE(*events, 2U);
+  EXPECT_GE(*backpressure, 1U);
+  const std::optional<uint64_t> depth =
+      ModuleMetricValue(
+          exported, "tradeengine_queue_depth");
+  ASSERT_TRUE(depth.has_value());
+  EXPECT_EQ(*depth, 1U);
+}
+#endif
 
 }  // namespace
 }  // namespace raftpd

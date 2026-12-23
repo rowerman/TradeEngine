@@ -5,6 +5,10 @@
 #include <limits>
 #include <utility>
 
+#if RAFTPD_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace raftpd {
 
 LeaseManager::LeaseManager(
@@ -18,17 +22,35 @@ LeaseManager::LeaseManager(
 raftkv::Status LeaseManager::InitializeOnLeaderElected(
     uint64_t last_persisted_ms) {
   if (!persist_lease_ || lease_window_ms_ == 0) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::InvalidArgument(
         "lease manager configuration is invalid");
   }
   if (lease_window_ms_ >
       std::numeric_limits<uint64_t>::max() - 1) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::Corruption(
         "lease window is too large");
   }
 
   std::unique_lock<std::mutex> lock(renew_mutex_);
   if (active_.load(std::memory_order_acquire)) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::InvalidArgument(
         "lease manager is already active");
   }
@@ -38,6 +60,12 @@ raftkv::Status LeaseManager::InitializeOnLeaderElected(
       std::max(now_ms, last_persisted_ms);
   const uint64_t max = std::numeric_limits<uint64_t>::max();
   if (base > max - 1 - lease_window_ms_) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::Corruption(
         "initial tso lease overflows");
   }
@@ -51,6 +79,12 @@ raftkv::Status LeaseManager::InitializeOnLeaderElected(
     if (status.code() == raftkv::Code::kNotLeader) {
       active_.store(false, std::memory_order_release);
     }
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return status;
   }
 
@@ -60,22 +94,48 @@ raftkv::Status LeaseManager::InitializeOnLeaderElected(
   persisted_limit_ms_.store(
       new_limit_ms, std::memory_order_release);
   active_.store(true, std::memory_order_release);
+#if RAFTPD_ENABLE_TELEMETRY
+  if (metrics_ != nullptr) {
+    metrics_->SetQueueDepth(
+        telemetry::MetricsModule::kRaftPd, 1);
+    metrics_->RecordEvent(
+        telemetry::MetricsModule::kRaftPd);
+  }
+#endif
   return raftkv::Status::OK();
 }
 
 raftkv::Status LeaseManager::RenewLease() {
   if (!persist_lease_ || lease_window_ms_ == 0) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::InvalidArgument(
         "lease manager configuration is invalid");
   }
   if (lease_window_ms_ >
       std::numeric_limits<uint64_t>::max() - 1) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::Corruption(
         "lease window is too large");
   }
 
   std::unique_lock<std::mutex> lock(renew_mutex_);
   if (!active_.load(std::memory_order_acquire)) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::NotLeader(
         "lease manager is not active");
   }
@@ -87,6 +147,12 @@ raftkv::Status LeaseManager::RenewLease() {
       std::max(now_ms, current_limit);
   const uint64_t max = std::numeric_limits<uint64_t>::max();
   if (base > max - lease_window_ms_) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::Corruption(
         "renewed tso lease overflows");
   }
@@ -98,18 +164,42 @@ raftkv::Status LeaseManager::RenewLease() {
   if (!status.ok()) {
     if (status.code() == raftkv::Code::kNotLeader) {
       active_.store(false, std::memory_order_release);
+#if RAFTPD_ENABLE_TELEMETRY
+      if (metrics_ != nullptr) {
+        metrics_->SetQueueDepth(
+            telemetry::MetricsModule::kRaftPd, 0);
+      }
+#endif
     }
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return status;
   }
 
   persisted_limit_ms_.store(
       new_limit_ms, std::memory_order_release);
+#if RAFTPD_ENABLE_TELEMETRY
+  if (metrics_ != nullptr) {
+    metrics_->RecordEvent(
+        telemetry::MetricsModule::kRaftPd);
+  }
+#endif
   return raftkv::Status::OK();
 }
 
 void LeaseManager::StepDown() {
   std::lock_guard<std::mutex> lock(renew_mutex_);
   active_.store(false, std::memory_order_release);
+#if RAFTPD_ENABLE_TELEMETRY
+  if (metrics_ != nullptr) {
+    metrics_->SetQueueDepth(
+        telemetry::MetricsModule::kRaftPd, 0);
+  }
+#endif
 }
 
 bool LeaseManager::IsActive() const {
@@ -135,5 +225,12 @@ uint64_t LeaseManager::NowMs() const {
           .count();
   return elapsed < 0 ? 0 : static_cast<uint64_t>(elapsed);
 }
+
+#if RAFTPD_ENABLE_TELEMETRY
+void LeaseManager::SetMetricsRegistry(
+    telemetry::MetricsRegistry* metrics) {
+  metrics_ = metrics;
+}
+#endif
 
 }  // namespace raftpd

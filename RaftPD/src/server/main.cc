@@ -5,10 +5,16 @@
 #include <iostream>
 #include <memory>
 #include <thread>
+#include <utility>
 
 #include "raftkv/net/event_loop.h"
 #include "raftpd/server/pd_config.h"
 #include "raftpd/server/pd_server.h"
+
+#if RAFTPD_ENABLE_TELEMETRY
+#include "telemetry/metrics_http_server.h"
+#include "telemetry/metrics_registry.h"
+#endif
 
 namespace {
 
@@ -27,7 +33,10 @@ void PrintUsage(const char* program) {
       << "  --tso-lease-window-ms=N\n"
       << "  --balance-tolerance=N\n"
       << "  --max-region-size-bytes=N\n"
-      << "  --max-region-write-qps=N\n";
+      << "  --max-region-write-qps=N\n"
+      << "  --metrics-bind=ADDR\n"
+      << "  --metrics-port=PORT\n"
+      << "  --metrics-nice=N\n";
 }
 
 }  // namespace
@@ -45,6 +54,13 @@ int main(int argc, char** argv) {
     PrintUsage(argv[0]);
     return 0;
   }
+#if !RAFTPD_ENABLE_TELEMETRY
+  if (config.metrics_port > 0) {
+    std::cerr
+        << "--metrics-port requires RAFTPD_ENABLE_TELEMETRY=ON\n";
+    return 1;
+  }
+#endif
 
   // 终止信号由专用线程消费，避免 Raft 和 RPC 线程分别处理。
   sigset_t signals;
@@ -58,18 +74,58 @@ int main(int argc, char** argv) {
 
   try {
     raftkv::EventLoop loop;
+#if RAFTPD_ENABLE_TELEMETRY
+    std::unique_ptr<telemetry::MetricsRegistry> metrics_registry;
+    std::unique_ptr<telemetry::MetricsHttpServer> metrics_server;
+#endif
     std::unique_ptr<raftpd::PdServer> server;
+#if RAFTPD_ENABLE_TELEMETRY
+    if (config.metrics_port > 0) {
+      metrics_registry =
+          std::make_unique<telemetry::MetricsRegistry>();
+      telemetry::MetricsHttpServerOptions metrics_options;
+      metrics_options.bind_address = config.metrics_bind;
+      metrics_options.port = config.metrics_port;
+      metrics_options.nice_value = config.metrics_nice;
+      metrics_server =
+          std::make_unique<telemetry::MetricsHttpServer>(
+              *metrics_registry, std::move(metrics_options));
+      if (!metrics_server->Start()) {
+        std::cerr
+            << "failed to start metrics HTTP server on "
+            << config.metrics_bind << ":"
+            << config.metrics_port << '\n';
+        pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
+        return 1;
+      }
+    }
+#endif
     status = raftpd::PdServer::Create(
         &loop, std::move(config), &server);
     if (!status.ok()) {
       std::cerr << status.ToString() << '\n';
+#if RAFTPD_ENABLE_TELEMETRY
+      if (metrics_server != nullptr) {
+        metrics_server->Stop();
+      }
+#endif
       pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
       return 1;
     }
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_registry != nullptr) {
+      server->SetMetricsRegistry(metrics_registry.get());
+    }
+#endif
     status = server->Start();
     if (!status.ok()) {
       std::cerr << status.ToString() << '\n';
       server->Stop();
+#if RAFTPD_ENABLE_TELEMETRY
+      if (metrics_server != nullptr) {
+        metrics_server->Stop();
+      }
+#endif
       pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
       return 1;
     }
@@ -85,6 +141,11 @@ int main(int argc, char** argv) {
     loop.Loop();
 
     server->Stop();
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_server != nullptr) {
+      metrics_server->Stop();
+    }
+#endif
     signal_thread.join();
     pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
     return 0;

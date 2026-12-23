@@ -88,6 +88,9 @@ TEST(PdConfigTest, DefaultsAreStableAndRequireNodeId) {
   EXPECT_EQ(config.balance_tolerance, 1U);
   EXPECT_EQ(config.max_region_size_bytes, 64ULL * 1024 * 1024);
   EXPECT_EQ(config.max_region_write_qps, 1000000U);
+  EXPECT_EQ(config.metrics_bind, "127.0.0.1");
+  EXPECT_EQ(config.metrics_port, 0U);
+  EXPECT_EQ(config.metrics_nice, 19);
   EXPECT_EQ(ValidatePdConfig(config).code(),
             raftkv::Code::kInvalidArgument);
 }
@@ -179,22 +182,30 @@ TEST(PdConfigTest, CommandLineOverridesFileIndependentOfOrder) {
   TempConfig file(ValidConfigFile());
   PdConfig config;
   bool help = false;
-  const raftkv::Status status = ParseArgs(
-      {"raftpd_server",
-       "--node-id=3",
-       "--listen", "127.0.0.1:7002",
-       "--config", file.path(),
-       "--peers=1@127.0.0.1:7001,3@127.0.0.1:7002",
-       "--data-dir=/tmp/pd-cli",
-       "--max-replicas=4",
-       "--schedule-interval-ms", "500",
-       "--store-heartbeat-timeout-ms=1750",
-       "--max-pending-operators=16",
-       "--tso-lease-window-ms=6000",
-       "--balance-tolerance=3",
-       "--max-region-size-bytes=2097152",
-       "--max-region-write-qps=7000"},
-      &config, &help);
+  std::vector<std::string> arguments = {
+      "raftpd_server",
+      "--node-id=3",
+      "--listen", "127.0.0.1:7002",
+      "--config", file.path(),
+      "--peers=1@127.0.0.1:7001,3@127.0.0.1:7002",
+      "--data-dir=/tmp/pd-cli",
+      "--max-replicas=4",
+      "--schedule-interval-ms", "500",
+      "--store-heartbeat-timeout-ms=1750",
+      "--max-pending-operators=16",
+      "--tso-lease-window-ms=6000",
+      "--balance-tolerance=3",
+      "--max-region-size-bytes=2097152",
+      "--max-region-write-qps=7000"};
+#if RAFTPD_ENABLE_TELEMETRY
+  arguments.push_back("--metrics-bind");
+  arguments.push_back("0.0.0.0");
+  arguments.push_back("--metrics-port=9200");
+  arguments.push_back("--metrics-nice");
+  arguments.push_back("10");
+#endif
+  const raftkv::Status status =
+      ParseArgs(arguments, &config, &help);
 
   ASSERT_TRUE(status.ok()) << status.ToString();
   EXPECT_FALSE(help);
@@ -212,6 +223,11 @@ TEST(PdConfigTest, CommandLineOverridesFileIndependentOfOrder) {
   EXPECT_EQ(config.balance_tolerance, 3U);
   EXPECT_EQ(config.max_region_size_bytes, 2097152U);
   EXPECT_EQ(config.max_region_write_qps, 7000U);
+#if RAFTPD_ENABLE_TELEMETRY
+  EXPECT_EQ(config.metrics_bind, "0.0.0.0");
+  EXPECT_EQ(config.metrics_port, 9200U);
+  EXPECT_EQ(config.metrics_nice, 10);
+#endif
 }
 
 TEST(PdConfigTest, HelpSkipsValidation) {
@@ -249,6 +265,16 @@ TEST(PdConfigTest, RejectsInvalidCommandLines) {
                 .code(),
             raftkv::Code::kInvalidArgument);
   EXPECT_EQ(ParseArgs(
+                {"raftpd_server", "--metrics-port=65536"},
+                &config, &help)
+                .code(),
+            raftkv::Code::kInvalidArgument);
+  EXPECT_EQ(ParseArgs(
+                {"raftpd_server", "--metrics-nice=invalid"},
+                &config, &help)
+                .code(),
+            raftkv::Code::kInvalidArgument);
+  EXPECT_EQ(ParseArgs(
                 {"raftpd_server", "node-id=2"},
                 &config, &help)
                 .code(),
@@ -262,6 +288,20 @@ TEST(PdConfigTest, RejectsInvalidCommandLines) {
                 .code(),
             raftkv::Code::kInvalidArgument);
 }
+
+#if !RAFTPD_ENABLE_TELEMETRY
+TEST(PdConfigTest, RejectsMetricsPortWhenTelemetryDisabled) {
+  PdConfig config;
+  bool help = false;
+  const raftkv::Status status = ParseArgs(
+      {"raftpd_server", "--metrics-port=9102"},
+      &config, &help);
+  EXPECT_EQ(status.code(), raftkv::Code::kInvalidArgument);
+  EXPECT_NE(
+      status.ToString().find("RAFTPD_ENABLE_TELEMETRY"),
+      std::string::npos);
+}
+#endif
 
 }  // namespace
 }  // namespace raftpd

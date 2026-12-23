@@ -12,6 +12,12 @@ namespace raftkv {
 class EventLoop;
 }
 
+#if RAFTPD_ENABLE_TELEMETRY
+namespace telemetry {
+class MetricsRegistry;
+}
+#endif
+
 namespace raftpd {
 
 // 组装 Raft、元数据、TSO、调度器和 RPC 的 PD 服务。
@@ -39,6 +45,11 @@ class PdServer final {
 
   // 线程安全地返回 Raft 状态镜像。
   raftkv::RaftNodeStatus GetRaftStatus() const;
+
+#if RAFTPD_ENABLE_TELEMETRY
+  // 必须在 Start 前设置；注册表生命周期需覆盖服务。
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics);
+#endif
 
  private:
   struct Impl;

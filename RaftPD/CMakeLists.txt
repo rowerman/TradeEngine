@@ -21,6 +21,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ENABLE_ASAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(ENABLE_TSAN "Enable ThreadSanitizer" OFF)
+option(RAFTPD_ENABLE_TELEMETRY
+  "Enable telemetry::core metrics integration" OFF)
 
 if(ENABLE_ASAN AND ENABLE_TSAN)
   message(FATAL_ERROR "ENABLE_ASAN and ENABLE_TSAN cannot be enabled together")
@@ -36,6 +38,27 @@ endif()
 find_package(Protobuf REQUIRED)
 find_package(GTest REQUIRED)
 find_package(Threads REQUIRED)
+
+if(RAFTPD_ENABLE_TELEMETRY AND NOT TARGET telemetry::core)
+  set(RAFTPD_BUILD_TESTING_WAS_DEFINED FALSE)
+  if(DEFINED BUILD_TESTING)
+    set(RAFTPD_BUILD_TESTING_WAS_DEFINED TRUE)
+    set(RAFTPD_BUILD_TESTING_SAVED "${BUILD_TESTING}")
+  endif()
+  set(BUILD_TESTING OFF)
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../telemetry"
+    "${CMAKE_CURRENT_BINARY_DIR}/_deps/telemetry"
+    EXCLUDE_FROM_ALL
+  )
+  if(RAFTPD_BUILD_TESTING_WAS_DEFINED)
+    set(BUILD_TESTING "${RAFTPD_BUILD_TESTING_SAVED}")
+  else()
+    unset(BUILD_TESTING)
+  endif()
+  unset(RAFTPD_BUILD_TESTING_SAVED)
+  unset(RAFTPD_BUILD_TESTING_WAS_DEFINED)
+endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV/CMakeLists.txt")
   set(RAFTKV_DEFAULT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV")
@@ -141,6 +164,15 @@ target_compile_options(raftpd_build_options INTERFACE
   -Wextra
   -Wpedantic
 )
+if(RAFTPD_ENABLE_TELEMETRY)
+  target_compile_definitions(raftpd_build_options INTERFACE
+    RAFTPD_ENABLE_TELEMETRY=1
+  )
+else()
+  target_compile_definitions(raftpd_build_options INTERFACE
+    RAFTPD_ENABLE_TELEMETRY=0
+  )
+endif()
 
 if(ENABLE_ASAN)
   target_compile_options(raftpd_build_options INTERFACE
@@ -219,6 +251,9 @@ target_link_libraries(raftpd_tso PUBLIC
   raftpd_build_options
   raftkv_common
 )
+if(RAFTPD_ENABLE_TELEMETRY)
+  target_link_libraries(raftpd_tso PRIVATE telemetry::core)
+endif()
 add_dependencies(raftpd_tso raftkv_external)
 
 add_library(raftpd_schedule STATIC
@@ -253,6 +288,9 @@ target_link_libraries(raftpd_server PUBLIC
   raftkv_raft
   raftkv_server_lib
 )
+if(RAFTPD_ENABLE_TELEMETRY)
+  target_link_libraries(raftpd_server PRIVATE telemetry::core)
+endif()
 add_dependencies(raftpd_server raftkv_external)
 
 add_library(raftpd_integration STATIC
@@ -273,6 +311,9 @@ set_target_properties(raftpd_server_main PROPERTIES
 target_link_libraries(raftpd_server_main PRIVATE
   raftpd_server
 )
+if(RAFTPD_ENABLE_TELEMETRY)
+  target_link_libraries(raftpd_server_main PRIVATE telemetry::core)
+endif()
 
 add_library(pd_bench_core STATIC
   tests/bench/pd_bench_core.cc
@@ -421,6 +462,9 @@ target_link_libraries(pd_server_test PRIVATE
   raftpd_server
   GTest::gtest_main
 )
+if(RAFTPD_ENABLE_TELEMETRY)
+  target_link_libraries(pd_server_test PRIVATE telemetry::core)
+endif()
 
 add_executable(pd_bench_test
   tests/unit/pd_bench_test.cc

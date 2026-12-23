@@ -8,6 +8,12 @@
 
 #include "raftkv/common/status.h"
 
+#if RAFTPD_ENABLE_TELEMETRY
+namespace telemetry {
+class MetricsRegistry;
+}
+#endif
+
 namespace raftpd {
 
 // 管理当前 Leader 可用的 TSO 物理时间租约。
@@ -44,6 +50,11 @@ class LeaseManager {
   // 返回已持久化的租约上限。
   uint64_t PersistedLimitMs() const;
 
+#if RAFTPD_ENABLE_TELEMETRY
+  // 必须在并发调用前设置；注册表生命周期需覆盖租约管理器。
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics);
+#endif
+
  private:
   uint64_t NowMs() const;
 
@@ -54,6 +65,9 @@ class LeaseManager {
   std::atomic<uint64_t> lease_start_ms_{0};
   std::atomic<uint64_t> persisted_limit_ms_{0};
   std::atomic<bool> active_{false};
+#if RAFTPD_ENABLE_TELEMETRY
+  telemetry::MetricsRegistry* metrics_ = nullptr;
+#endif
 };
 
 }  // namespace raftpd

@@ -39,6 +39,25 @@ raftkv::Status ParseUnsigned(
   return raftkv::Status::OK();
 }
 
+template <typename Integer>
+raftkv::Status ParseSigned(
+    std::string_view text, Integer* output) {
+  if (text.empty() || output == nullptr) {
+    return raftkv::Status::InvalidArgument(
+        "pd config integer is empty");
+  }
+  Integer parsed = 0;
+  const auto result =
+      std::from_chars(text.data(), text.data() + text.size(), parsed);
+  if (result.ec != std::errc() ||
+      result.ptr != text.data() + text.size()) {
+    return raftkv::Status::InvalidArgument(
+        "pd config integer is invalid: " + std::string(text));
+  }
+  *output = parsed;
+  return raftkv::Status::OK();
+}
+
 raftkv::Status ParseAddress(std::string_view text) {
   const std::string_view address = Trim(text);
   std::string_view host;
@@ -176,6 +195,22 @@ raftkv::Status ApplyValue(
   } else if (key == "max_region_write_qps") {
     status = ParseUnsigned(
         value, &config->max_region_write_qps);
+  } else if (key == "metrics_bind") {
+    config->metrics_bind = std::string(value);
+    status = raftkv::Status::OK();
+  } else if (key == "metrics_port") {
+    uint32_t port = 0;
+    status = ParseUnsigned(value, &port);
+    if (status.ok() && port > 65535) {
+      status = raftkv::Status::InvalidArgument(
+          "pd metrics port must be in 0..65535");
+    }
+    if (status.ok()) {
+      config->metrics_port = static_cast<uint16_t>(port);
+    }
+  } else if (key == "metrics_nice") {
+    status = ParseSigned(
+        value, &config->metrics_nice);
   } else {
     return raftkv::Status::InvalidArgument(
         "unknown pd config key: " + key);
@@ -231,6 +266,12 @@ raftkv::Status CliKey(
     *key = "max_region_size_bytes";
   } else if (name == "max-region-write-qps") {
     *key = "max_region_write_qps";
+  } else if (name == "metrics-bind") {
+    *key = "metrics_bind";
+  } else if (name == "metrics-port") {
+    *key = "metrics_port";
+  } else if (name == "metrics-nice") {
+    *key = "metrics_nice";
   } else {
     return raftkv::Status::InvalidArgument(
         "unknown pd option: --" + std::string(name));
@@ -262,6 +303,10 @@ raftkv::Status ValidatePdConfig(const PdConfig& config) {
       config.max_region_size_bytes == 0) {
     return raftkv::Status::InvalidArgument(
         "pd runtime configuration is invalid");
+  }
+  if (config.metrics_bind.empty()) {
+    return raftkv::Status::InvalidArgument(
+        "pd metrics bind address is empty");
   }
 
   std::unordered_set<uint64_t> node_ids;
@@ -387,6 +432,12 @@ raftkv::Status ParsePdCommandLine(
       return status;
     }
   }
+#if !RAFTPD_ENABLE_TELEMETRY
+  if (parsed.metrics_port > 0) {
+    return raftkv::Status::InvalidArgument(
+        "--metrics-port requires RAFTPD_ENABLE_TELEMETRY=ON");
+  }
+#endif
   const raftkv::Status status = ValidatePdConfig(parsed);
   if (status.ok()) {
     *config = std::move(parsed);

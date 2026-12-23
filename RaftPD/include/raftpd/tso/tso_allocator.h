@@ -6,6 +6,12 @@
 
 #include "raftkv/common/status.h"
 
+#if RAFTPD_ENABLE_TELEMETRY
+namespace telemetry {
+class MetricsRegistry;
+}
+#endif
+
 namespace raftpd {
 
 class LeaseManager;
@@ -41,10 +47,18 @@ class TsoAllocator {
   // 返回当前实例和租约是否均可继续分配。
   bool IsActive() const;
 
+#if RAFTPD_ENABLE_TELEMETRY
+  // 必须在并发调用前设置；注册表生命周期需覆盖分配器。
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics);
+#endif
+
  private:
   LeaseManager* lease_manager_;
   std::atomic<uint64_t> next_timestamp_{0};
   std::atomic<bool> active_{false};
+#if RAFTPD_ENABLE_TELEMETRY
+  telemetry::MetricsRegistry* metrics_ = nullptr;
+#endif
 };
 
 }  // namespace raftpd

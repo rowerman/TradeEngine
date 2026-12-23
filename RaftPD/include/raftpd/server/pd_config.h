@@ -30,6 +30,9 @@ struct PdConfig {
   size_t balance_tolerance = 1;
   uint64_t max_region_size_bytes = 64ULL * 1024 * 1024;
   uint64_t max_region_write_qps = 1000000;
+  std::string metrics_bind = "127.0.0.1";
+  uint16_t metrics_port = 0;
+  int metrics_nice = 19;
 };
 
 // 校验节点、地址、副本和调度参数。

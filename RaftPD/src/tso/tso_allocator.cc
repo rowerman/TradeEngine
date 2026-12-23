@@ -2,6 +2,10 @@
 
 #include "raftpd/tso/lease_manager.h"
 
+#if RAFTPD_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace raftpd {
 namespace {
 
@@ -61,14 +65,32 @@ raftkv::Status TsoAllocator::Allocate(
     uint64_t* first_logical) {
   if (count == 0 || physical_ms == nullptr ||
       first_logical == nullptr) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::InvalidArgument(
         "tso allocation arguments are invalid");
   }
   if (count > kLogicalSpace) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::InvalidArgument(
         "tso batch exceeds logical space");
   }
   if (!IsActive()) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::NotLeader(
         "tso allocator is not active");
   }
@@ -77,6 +99,12 @@ raftkv::Status TsoAllocator::Allocate(
       lease_manager_->PersistedLimitMs();
   if (lease_limit_ms == 0 ||
       lease_limit_ms > kMaxPhysical + 1) {
+#if RAFTPD_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftPd);
+    }
+#endif
     return raftkv::Status::Corruption(
         "tso lease limit is outside physical range");
   }
@@ -86,6 +114,12 @@ raftkv::Status TsoAllocator::Allocate(
   while (true) {
     const uint64_t next_timestamp = current + count;
     if (next_timestamp < current) {
+#if RAFTPD_ENABLE_TELEMETRY
+      if (metrics_ != nullptr) {
+        metrics_->RecordBackpressure(
+            telemetry::MetricsModule::kRaftPd);
+      }
+#endif
       return raftkv::Status::Corruption(
           "tso timestamp state overflows");
     }
@@ -97,6 +131,12 @@ raftkv::Status TsoAllocator::Allocate(
     if (next_physical > lease_limit_ms ||
         (next_physical == lease_limit_ms &&
          next_logical != 0)) {
+#if RAFTPD_ENABLE_TELEMETRY
+      if (metrics_ != nullptr) {
+        metrics_->RecordBackpressure(
+            telemetry::MetricsModule::kRaftPd);
+      }
+#endif
       return raftkv::Status::Timeout(
           "physical tso lease is exhausted");
     }
@@ -107,6 +147,12 @@ raftkv::Status TsoAllocator::Allocate(
             std::memory_order_acquire)) {
       *physical_ms = current >> kLogicalBits;
       *first_logical = current & kMaxLogical;
+#if RAFTPD_ENABLE_TELEMETRY
+      if (metrics_ != nullptr) {
+        metrics_->RecordEvent(
+            telemetry::MetricsModule::kRaftPd);
+      }
+#endif
       return raftkv::Status::OK();
     }
   }
@@ -156,5 +202,12 @@ bool TsoAllocator::IsActive() const {
   return active_.load(std::memory_order_acquire) &&
          lease_manager_->IsActive();
 }
+
+#if RAFTPD_ENABLE_TELEMETRY
+void TsoAllocator::SetMetricsRegistry(
+    telemetry::MetricsRegistry* metrics) {
+  metrics_ = metrics;
+}
+#endif
 
 }  // namespace raftpd
