@@ -272,6 +272,46 @@ set_tests_properties(
     TIMEOUT 120
 )
 
+if(TRADEBRIDGE_ENABLE_TELEMETRY)
+  add_executable(
+    telemetry_integration_test
+    telemetry_integration_test.cc
+  )
+
+  target_link_libraries(
+    telemetry_integration_test
+    PRIVATE
+      feedhub_duckdb_daily_bar_source
+      GTest::gtest_main
+  )
+  target_include_directories(
+    telemetry_integration_test
+    SYSTEM PRIVATE
+      "${FEEDHUB_DUCKDB_INCLUDE_DIR}"
+  )
+
+  target_compile_options(
+    telemetry_integration_test
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+
+  add_test(
+    NAME telemetry_integration_test
+    COMMAND telemetry_integration_test
+  )
+  set_tests_properties(
+    telemetry_integration_test
+    PROPERTIES
+      LABELS integration
+      RUN_SERIAL TRUE
+      TIMEOUT 180
+  )
+endif()
+
 add_executable(
   ha_failover_chaos_test
   ha_failover_chaos_test.cc
