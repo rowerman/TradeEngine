@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
+#include <climits>
 #include <cmath>
 #include <limits>
 #include <ostream>
@@ -14,6 +14,26 @@ namespace {
 constexpr std::uint64_t kMaxValue = std::numeric_limits<std::uint64_t>::max();
 constexpr std::array<double, 5> kReportPercentiles{
     50.0, 90.0, 99.0, 99.9, 99.99};
+
+unsigned int BitWidth(std::uint64_t value) noexcept {
+  if (value == 0) {
+    return 0U;
+  }
+#if defined(__GNUC__) || defined(__clang__)
+  constexpr unsigned int kUllBits =
+      static_cast<unsigned int>(sizeof(unsigned long long) * CHAR_BIT);
+  return kUllBits -
+         static_cast<unsigned int>(
+             __builtin_clzll(static_cast<unsigned long long>(value)));
+#else
+  unsigned int width = 0U;
+  while (value != 0) {
+    value >>= 1U;
+    ++width;
+  }
+  return width;
+#endif
+}
 
 std::uint64_t AddSaturating(
     std::uint64_t left,
@@ -65,7 +85,7 @@ std::size_t HdrHistogram::BucketIndex(std::uint64_t value) noexcept {
   }
 
   // 每个倍频切成 128 个线性子桶，保留最高 8 位有效信息。
-  const unsigned int octave = std::bit_width(value) - 1U;
+  const unsigned int octave = BitWidth(value) - 1U;
   const unsigned int shift = octave - 7U;
   const std::size_t normalized =
       static_cast<std::size_t>(value >> shift);
@@ -159,74 +179,6 @@ void HdrHistogram::DumpReport(std::ostream& os) const {
 void HdrHistogram::DumpCsv(std::ostream& os) const {
   WriteCsvHeader(os);
   WriteCsvRow(os, "latency", *this);
-}
-
-void LatencyHistogramSet::Record(
-    const trading::TraceAndOrderMeta& meta) noexcept {
-  if (meta.ts_ingress_ns != 0 && meta.ts_risk_ns >= meta.ts_ingress_ns &&
-      meta.ts_risk_ns != 0) {
-    Record(
-        LatencyMetric::kRisk,
-        meta.ts_risk_ns - meta.ts_ingress_ns);
-  }
-  if (meta.ts_risk_ns != 0 && meta.ts_match_ns >= meta.ts_risk_ns &&
-      meta.ts_match_ns != 0) {
-    Record(
-        LatencyMetric::kMatch,
-        meta.ts_match_ns - meta.ts_risk_ns);
-  }
-  if (meta.ts_ingress_ns != 0 && meta.ts_egress_ns >= meta.ts_ingress_ns &&
-      meta.ts_egress_ns != 0) {
-    Record(
-        LatencyMetric::kEndToEnd,
-        meta.ts_egress_ns - meta.ts_ingress_ns);
-  }
-}
-
-void LatencyHistogramSet::Record(
-    LatencyMetric metric,
-    std::uint64_t latency_ns) noexcept {
-  if (metric < LatencyMetric::kRisk ||
-      metric > LatencyMetric::kEndToEnd) {
-    return;
-  }
-  histograms_[static_cast<std::size_t>(metric)].RecordValue(latency_ns);
-}
-
-void LatencyHistogramSet::Merge(
-    const LatencyHistogramSet& other) noexcept {
-  for (std::size_t i = 0; i < histograms_.size(); ++i) {
-    histograms_[i].Merge(other.histograms_[i]);
-  }
-}
-
-void LatencyHistogramSet::Reset() noexcept {
-  for (auto& histogram : histograms_) {
-    histogram.Reset();
-  }
-}
-
-std::uint64_t LatencyHistogramSet::Count(
-    LatencyMetric metric) const noexcept {
-  if (metric < LatencyMetric::kRisk ||
-      metric > LatencyMetric::kEndToEnd) {
-    return 0;
-  }
-  return histograms_[static_cast<std::size_t>(metric)].Count();
-}
-
-void LatencyHistogramSet::DumpReport(std::ostream& os) const {
-  WriteMarkdownHeader(os);
-  WriteMarkdownRow(os, "T_risk", histograms_[0]);
-  WriteMarkdownRow(os, "T_match", histograms_[1]);
-  WriteMarkdownRow(os, "T_e2e", histograms_[2]);
-}
-
-void LatencyHistogramSet::DumpCsv(std::ostream& os) const {
-  WriteCsvHeader(os);
-  WriteCsvRow(os, "T_risk", histograms_[0]);
-  WriteCsvRow(os, "T_match", histograms_[1]);
-  WriteCsvRow(os, "T_e2e", histograms_[2]);
 }
 
 }  // namespace telemetry

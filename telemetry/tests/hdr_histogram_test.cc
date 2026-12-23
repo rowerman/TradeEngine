@@ -1,4 +1,5 @@
 #include "telemetry/hdr_histogram.h"
+#include "telemetry/latency_histogram_set.h"
 
 #include <gtest/gtest.h>
 

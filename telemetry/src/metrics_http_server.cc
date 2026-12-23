@@ -1,6 +1,7 @@
 #include "telemetry/metrics_http_server.h"
 
 #include <arpa/inet.h>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -115,10 +116,9 @@ void SendResponse(int client, std::string_view status,
 void ServeClient(
     int client,
     const MetricsRegistry& registry) {
-  timeval timeout{
-      .tv_sec = 0,
-      .tv_usec = kClientIoTimeoutMs * 1000,
-  };
+  timeval timeout{};
+  timeout.tv_sec = 0;
+  timeout.tv_usec = kClientIoTimeoutMs * 1000;
   (void)::setsockopt(
       client, SOL_SOCKET, SO_RCVTIMEO, &timeout,
       sizeof(timeout));
@@ -149,7 +149,9 @@ void ServeClient(
   }
 
   if (complete) {
-    if (request.starts_with("GET /metrics ")) {
+    constexpr std::string_view kMetricsPrefix = "GET /metrics ";
+    if (request.size() >= kMetricsPrefix.size() &&
+        request.compare(0, kMetricsPrefix.size(), kMetricsPrefix) == 0) {
       SendResponse(
           client, "200 OK",
           registry.ExportPrometheus());
@@ -178,17 +180,14 @@ struct MetricsHttpServer::Impl {
       : registry(source),
         options(std::move(server_options)) {}
 
-  void Run(
-      int listener,
-      std::stop_token stop_token) {
+  void Run(int listener) {
     // 指标快照构造、文本转换和网络收发全部隔离在此低优先级线程。
     LowerCurrentThreadPriority(options.nice_value);
-    while (!stop_token.stop_requested()) {
-      pollfd descriptor{
-          .fd = listener,
-          .events = POLLIN,
-          .revents = 0,
-      };
+    while (!stop_requested.load(std::memory_order_acquire)) {
+      pollfd descriptor{};
+      descriptor.fd = listener;
+      descriptor.events = POLLIN;
+      descriptor.revents = 0;
       const int ready = ::poll(
           &descriptor, 1, kPollTimeoutMs);
       if (ready < 0) {
@@ -223,7 +222,8 @@ struct MetricsHttpServer::Impl {
   const MetricsRegistry& registry;
   MetricsHttpServerOptions options;
   std::mutex lifecycle_mutex;
-  std::jthread worker;
+  std::thread worker;
+  std::atomic<bool> stop_requested{false};
   std::atomic<bool> running{false};
   std::atomic<std::uint16_t> bound_port{0};
 };
@@ -257,19 +257,19 @@ bool MetricsHttpServer::Start() {
 
   impl_->bound_port.store(
       bound_port, std::memory_order_release);
+  impl_->stop_requested.store(false, std::memory_order_release);
   impl_->running.store(true, std::memory_order_release);
-  impl_->worker = std::jthread(
-      [this, listener](
-          std::stop_token stop_token) {
-        impl_->Run(listener, stop_token);
+  impl_->worker = std::thread(
+      [this, listener]() {
+        impl_->Run(listener);
       });
   return true;
 }
 
 void MetricsHttpServer::Stop() noexcept {
   std::lock_guard lock(impl_->lifecycle_mutex);
+  impl_->stop_requested.store(true, std::memory_order_release);
   if (impl_->worker.joinable()) {
-    impl_->worker.request_stop();
     impl_->worker.join();
   }
   impl_->running.store(

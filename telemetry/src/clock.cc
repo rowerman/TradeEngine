@@ -83,10 +83,10 @@ std::optional<TscCalibration> CalibrateTsc(
       static_cast<std::uint64_t>(
           nanoseconds_per_cycle_scaled / cycles_per_second);
   const TscCalibration calibration{
-      .cycles_per_second = cycles_per_second,
-      .anchor_tsc = start_tsc,
-      .anchor_ns = start_ns,
-      .nanoseconds_per_cycle_q32 = nanoseconds_per_cycle_q32,
+      cycles_per_second,
+      start_tsc,
+      start_ns,
+      nanoseconds_per_cycle_q32,
   };
   if (!calibration.valid()) {
     return std::nullopt;

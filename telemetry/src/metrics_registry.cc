@@ -1,8 +1,8 @@
 #include "telemetry/metrics_registry.h"
 
 #include <array>
-#include <bit>
 #include <charconv>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -48,12 +48,32 @@ std::uint64_t AddSaturating(
   return right > maximum - left ? maximum : left + right;
 }
 
+unsigned int BitWidth(std::uint64_t value) noexcept {
+  if (value == 0) {
+    return 0U;
+  }
+#if defined(__GNUC__) || defined(__clang__)
+  constexpr unsigned int kUllBits =
+      static_cast<unsigned int>(sizeof(unsigned long long) * CHAR_BIT);
+  return kUllBits -
+         static_cast<unsigned int>(
+             __builtin_clzll(static_cast<unsigned long long>(value)));
+#else
+  unsigned int width = 0U;
+  while (value != 0) {
+    value >>= 1U;
+    ++width;
+  }
+  return width;
+#endif
+}
+
 std::size_t LatencyBucketIndex(std::uint64_t ns) noexcept {
   if (ns < kExactLatencyBuckets) {
     return static_cast<std::size_t>(ns);
   }
 
-  const unsigned int octave = std::bit_width(ns) - 1U;
+  const unsigned int octave = BitWidth(ns) - 1U;
   const unsigned int shift = octave - 5U;
   const std::size_t normalized =
       static_cast<std::size_t>(ns >> shift);

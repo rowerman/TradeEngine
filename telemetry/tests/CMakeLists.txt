@@ -73,3 +73,36 @@ target_compile_options(
 )
 
 gtest_discover_tests(telemetry_performance_tests)
+
+add_executable(
+  telemetry_core_cpp17_tests
+  core_cpp17_test.cc
+)
+
+set_target_properties(
+  telemetry_core_cpp17_tests
+  PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_link_libraries(
+  telemetry_core_cpp17_tests
+  PRIVATE
+    telemetry::core
+)
+
+target_compile_options(
+  telemetry_core_cpp17_tests
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+add_test(
+  NAME telemetry_core_cpp17_tests
+  COMMAND telemetry_core_cpp17_tests
+)
