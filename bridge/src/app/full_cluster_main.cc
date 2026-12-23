@@ -52,6 +52,10 @@
 #include "tradebridge/runtime/trading_runtime.h"
 #include "tradebridge/server/trade_core_methods.h"
 
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+#include "telemetry/metrics_http_server.h"
+#endif
+
 namespace {
 
 using namespace std::chrono_literals;
@@ -101,7 +105,36 @@ struct Options {
   std::filesystem::path leader_fault_ready;
   std::filesystem::path leader_fault_done;
   std::filesystem::path process_crash_ready;
+  std::string metrics_bind{"127.0.0.1"};
+  std::uint16_t metrics_port{0};
+  int metrics_nice{19};
+  bool enable_telemetry{false};
+  bool enable_rdtsc{false};
 };
+
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+class MetricsHttpServerGuard {
+ public:
+  MetricsHttpServerGuard(
+      const telemetry::MetricsRegistry& registry,
+      const telemetry::MetricsHttpServerOptions& options)
+      : server_(registry, options) {}
+
+  ~MetricsHttpServerGuard() {
+    server_.Stop();
+  }
+
+  MetricsHttpServerGuard(const MetricsHttpServerGuard&) = delete;
+  MetricsHttpServerGuard& operator=(const MetricsHttpServerGuard&) = delete;
+
+  [[nodiscard]] bool Start() {
+    return server_.Start();
+  }
+
+ private:
+  telemetry::MetricsHttpServer server_;
+};
+#endif
 
 struct Summary {
   std::size_t accounts_loaded{0};
@@ -453,7 +486,12 @@ void PrintUsage(const char* program) {
       << "  --storage-interface=PATH\n"
       << "  --service-listen-ip=IP\n"
       << "  --service-port=PORT\n"
-      << "  --result-file=PATH\n";
+      << "  --result-file=PATH\n"
+      << "  --metrics-bind=ADDR (default: 127.0.0.1)\n"
+      << "  --metrics-port=PORT (default: 0, disabled)\n"
+      << "  --metrics-nice=VALUE (default: 19)\n"
+      << "  --enable-telemetry\n"
+      << "  --enable-rdtsc\n";
 }
 
 bool ParseOptions(int argc, char** argv, Options* options) {
@@ -497,6 +535,14 @@ bool ParseOptions(int argc, char** argv, Options* options) {
       options->service_mode = true;
       continue;
     }
+    if (argument == "--enable-telemetry") {
+      options->enable_telemetry = true;
+      continue;
+    }
+    if (argument == "--enable-rdtsc") {
+      options->enable_rdtsc = true;
+      continue;
+    }
     if (argument.rfind("--service-config=", 0) == 0) {
       continue;
     }
@@ -511,12 +557,24 @@ bool ParseOptions(int argc, char** argv, Options* options) {
       continue;
     }
     const std::size_t separator = argument.find('=');
-    if (separator == std::string_view::npos) {
+    std::string_view name;
+    std::string_view value;
+    if (separator != std::string_view::npos) {
+      name = argument.substr(0, separator);
+      value = argument.substr(separator + 1);
+    } else if (argument == "--metrics-bind" ||
+               argument == "--metrics-port" ||
+               argument == "--metrics-nice") {
+      if (index + 1 >= argc || argv[index + 1] == nullptr) {
+        std::cerr << "缺少参数值: " << argument << '\n';
+        return false;
+      }
+      name = argument;
+      value = argv[++index];
+    } else {
       std::cerr << "缺少参数值: " << argument << '\n';
       return false;
     }
-    const std::string_view name = argument.substr(0, separator);
-    const std::string_view value = argument.substr(separator + 1);
     if (name == "--pd-endpoints") {
       options->pd_endpoints = std::string(value);
     } else if (name == "--kv-endpoints") {
@@ -615,11 +673,31 @@ bool ParseOptions(int argc, char** argv, Options* options) {
       options->process_crash_ready = std::string(value);
     } else if (name == "--result-file") {
       options->result_file = std::string(value);
+    } else if (name == "--metrics-bind") {
+      options->metrics_bind = std::string(value);
+    } else if (name == "--metrics-port") {
+      if (!ParseNumber(value, &options->metrics_port)) {
+        std::cerr << "无效 metrics 端口\n";
+        return false;
+      }
+    } else if (name == "--metrics-nice") {
+      if (!ParseNumber(value, &options->metrics_nice)) {
+        std::cerr << "无效 metrics nice 值\n";
+        return false;
+      }
     } else {
       std::cerr << "未知参数: " << name << '\n';
       return false;
     }
   }
+#if !TRADEBRIDGE_ENABLE_TELEMETRY
+  if (options->enable_telemetry || options->enable_rdtsc ||
+      options->metrics_port > 0) {
+    std::cerr
+        << "telemetry 不可用: TRADEBRIDGE_ENABLE_TELEMETRY 在构建时被禁用\n";
+    return false;
+  }
+#endif
   if (options->start_date > options->end_date) {
     std::cerr << "开始日期不能晚于结束日期\n";
     return false;
@@ -1794,7 +1872,11 @@ bool WriteResult(const Options& options,
 
 bool Run(const Options& options, Summary* summary,
          tradebridge::RecoveryResult* recovery_output,
-         std::string* error) {
+         std::string* error,
+         telemetry::MetricsRegistry* metrics_registry) {
+#if !TRADEBRIDGE_ENABLE_TELEMETRY
+  static_cast<void>(metrics_registry);
+#endif
   tradebridge::AShareReplayOptions replay_options{
       .database_path = options.database_path,
       .start_date = options.start_date,
@@ -1895,6 +1977,13 @@ bool Run(const Options& options, Summary* summary,
       options.chaos_mode ? snapshot_backend.get() : nullptr;
   runtime_options.match_snapshot_interval =
       options.chaos_mode ? options.snapshot_interval : 0;
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  if (metrics_registry != nullptr) {
+    runtime_options.telemetry.metrics = metrics_registry;
+    runtime_options.telemetry.enable_latency_tracking = true;
+    runtime_options.telemetry.use_rdtsc = options.enable_rdtsc;
+  }
+#endif
   tradebridge::TradingRuntime runtime(
       config_client, risk_config, idempotency_store, order_ids,
       fees, working_store, report_sink, trade_ids,
@@ -2386,7 +2475,12 @@ bool ServiceStorageReady(const Options& options) {
          TcpReady(options.proxy_host, options.proxy_port);
 }
 
-int RunResidentService(const Options& options) {
+int RunResidentService(
+    const Options& options,
+    telemetry::MetricsRegistry* metrics_registry) {
+#if !TRADEBRIDGE_ENABLE_TELEMETRY
+  static_cast<void>(metrics_registry);
+#endif
   sigset_t signals;
   sigemptyset(&signals);
   sigaddset(&signals, SIGINT);
@@ -2513,6 +2607,13 @@ int RunResidentService(const Options& options) {
     runtime_options.match_snapshot_backend = &snapshot_store;
     runtime_options.match_snapshot_interval =
         options.snapshot_interval;
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    if (metrics_registry != nullptr) {
+      runtime_options.telemetry.metrics = metrics_registry;
+      runtime_options.telemetry.enable_latency_tracking = true;
+      runtime_options.telemetry.use_rdtsc = options.enable_rdtsc;
+    }
+#endif
     tradebridge::TradingRuntime runtime(
         config_client, persisted_config, idempotency_store,
         order_ids, fees, working_store, report_sink, trade_ids,
@@ -2755,8 +2856,33 @@ int main(int argc, char** argv) {
     }
     return 2;
   }
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  std::unique_ptr<telemetry::MetricsRegistry> metrics_registry;
+  std::unique_ptr<MetricsHttpServerGuard> metrics_server;
+  if (options.enable_telemetry || options.metrics_port > 0) {
+    metrics_registry = std::make_unique<telemetry::MetricsRegistry>();
+  }
+  if (options.metrics_port > 0) {
+    metrics_server = std::make_unique<MetricsHttpServerGuard>(
+        *metrics_registry,
+        telemetry::MetricsHttpServerOptions{
+            .bind_address = options.metrics_bind,
+            .port = options.metrics_port,
+            .nice_value = options.metrics_nice});
+    if (!metrics_server->Start()) {
+      std::cerr << "failed to start metrics HTTP server on "
+                << options.metrics_bind << ":"
+                << options.metrics_port << '\n';
+      return 1;
+    }
+  }
+#endif
+  telemetry::MetricsRegistry* active_metrics_registry = nullptr;
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  active_metrics_registry = metrics_registry.get();
+#endif
   if (options.service_mode) {
-    return RunResidentService(options);
+    return RunResidentService(options, active_metrics_registry);
   }
   if (options.probe_pd) {
     try {
@@ -2778,7 +2904,8 @@ int main(int argc, char** argv) {
     Summary summary;
     tradebridge::RecoveryResult recovery;
     std::string error;
-    if (!Run(options, &summary, &recovery, &error)) {
+    if (!Run(options, &summary, &recovery, &error,
+             active_metrics_registry)) {
       std::cerr << "TradeBridge "
                 << (options.chaos_mode ? "F3.3" : "F3.2")
                 << " 失败: " << error << '\n';
