@@ -48,7 +48,7 @@
 - **文件位置**：`include/te/net/base/blocking_queue.h`、`bounded_blocking_queue.h`、`thread_pool.h`、`src/base/thread_pool.cc`
 - **测试验收**：多生产者/消费者压测零丢任务、有界队列满时正确阻塞、优雅 `Stop()` 无死锁（TSan 零告警）。
 
-### [ ] F1.6 `FileUtil`、`LogFile` 与双缓冲异步日志 `AsyncLogging`
+### [x] F1.6 `FileUtil`、`LogFile` 与双缓冲异步日志 `AsyncLogging`
 
 - **目标**：实现带 64KB 用户态缓冲的 `AppendFile`（`FileUtil`）、按文件大小与按天滚动的 `LogFile`（**支持同秒多次滚动的序号后缀**；直接调用 `::gethostname`/`::getpid`）、以及 `AsyncLogging` 双缓冲后台写盘线程（**`Stop()` 持锁通知并在退出前排空剩余缓冲**，过载丢弃阈值可配置）。
 - **文件位置**：`include/te/net/base/file_util.h`、`log_file.h`、`async_logging.h`、`src/base/*.cc`

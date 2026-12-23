@@ -30,8 +30,11 @@ set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
 add_library(te_net STATIC
+    src/base/async_logging.cc
     src/base/countdown_latch.cc
     src/base/current_thread.cc
+    src/base/file_util.cc
+    src/base/log_file.cc
     src/base/log_stream.cc
     src/base/logging.cc
     src/base/thread.cc
