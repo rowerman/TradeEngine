@@ -1,0 +1,328 @@
+# TradeEngine 版本更新记录（CHANGELOG）
+
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前（`72b48b9`，2026-12-23）的 **全部 186 个 commit** 划分为 **12 个演进批次**，用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进及全链路可观测性接入的完整历程。
+
+## 演进路线总览
+
+```mermaid
+flowchart LR
+    B1["Batch 1: RaftKV\n(34 commits)"] --> B2["Batch 2: RaftPD\n(18 commits)"]
+    B2 --> B3["Batch 3: RaftProxy\n(21 commits)"]
+    B3 --> B4["Batch 4: common +\nMatchEngine (17)"]
+    B4 --> B5["Batch 5: FeedHub\n(10 commits)"]
+    B5 --> B6["Batch 6: RiskGate\n(15 commits)"]
+    B6 --> B7["Batch 7: OmsLedger\n(13 commits)"]
+    B7 --> B8["Batch 8: TradeBridge\n(11 commits)"]
+    B8 --> B9["Batch 9: Monorepo\n整合 (4)"]
+    B9 --> B10["Batch 10: V2 演进\nrefine/20261215 (29)"]
+    B10 --> B11["Batch 11: 学习文档\n(2 commits)"]
+    B11 --> B12["Batch 12: Telemetry 接入\nrefine/20261223 (12)"]
+```
+
+| 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
+| :--- | :--- | :--- | ---: | :--- |
+| **Batch 1** | `RaftKV`（分布式 Raft + LSM 存储引擎） | 2026-11-24 ~ 2026-11-29 | 34 | `a26864d` → `0c03a17` |
+| **Batch 2** | `RaftPD`（分布式调度、Lease 与 TSO 控制面） | 2026-11-29 ~ 2026-11-30 | 18 | `2ef400a` → `b357962` |
+| **Batch 3** | `RaftProxy`（协程 RESP 代理与 MVCC 事务） | 2026-12-01 | 21 | `2a72a0d` → `f27395e` |
+| **Batch 4** | `trading_common` 与 `MatchEngine`（撮合核心） | 2026-12-07 ~ 2026-12-08 | 17 | `cf1e71b` → `98f4437` |
+| **Batch 5** | `FeedHub`（低延迟行情分发与 L2/K 线） | 2026-12-08 ~ 2026-12-09 | 10 | `9f069ed` → `4572629` |
+| **Batch 6** | `PretradeRisk` / `RiskGate`（盘前风控） | 2026-12-09 | 15 | `2c518b9` → `2286cec` |
+| **Batch 7** | `OmsLedger`（协程 OMS 与清结算账本） | 2026-12-09 | 13 | `57366fc` → `18803d7` |
+| **Batch 8** | `TradeBridge`（一期四模块联调与混沌验收） | 2026-12-10 ~ 2026-12-15 | 11 | `48df7e9` → `21e0291` |
+| **Batch 9** | Monorepo 历史整合（合入 Raft 三件套） | 2026-12-15 | 4 | `ed1bf58` → `e4deb82` |
+| **Batch 10** | TradeEngine V2 演进（`refine/20261215`） | 2026-12-15 ~ 2026-12-21 | 29 | `bb74fc4` → `46ae18f` |
+| **Batch 11** | 学习文档与交互式拓扑图 | 2026-12-21 ~ 2026-12-22 | 2 | `abb83ab` → `dd96052` |
+| **Batch 12** | Telemetry 全链路观测接入（`refine/20261223`） | 2026-12-23 | 12 | `a583b63` → `72b48b9` |
+| **合计** | — | 2026-11-24 ~ 2026-12-23 | **186** | `a26864d` → `72b48b9` |
+
+---
+
+## Batch 1：`RaftKV` — 分布式 Raft + LSM 存储引擎（34 commits）
+
+从零构建非阻塞网络层、RPC 框架、LSM-Tree 持久化引擎、Raft 共识协议以及 KV 服务端/客户端与压测工具。
+
+- `a26864d` (2026-11-24) `Phase0: env setup`
+- `a7551ee` (2026-11-24) `feat: P1.1+P1.2, common struct`
+- `918c885` (2026-11-24) `feat: P1.3 logger+MPSC`
+- `0f850e1` (2026-11-24) `feat: P2.1 TCP Bytes buffer`
+- `2e8f87b` (2026-11-24) `feat: P2.2 Channel+Poller机制 实现非阻塞的文件读写`
+- `1be39e1` (2026-11-24) `feat: P2.3 Eventloop+TimerQueue 负责处理所有fd`
+- `361f7ca` (2026-11-24) `feat: P2.4 Tcpserver`
+- `6d1f13c` (2026-11-25) `feat: P2.5 tcpclient`
+- `c82f0ae` (2026-11-25) `feat: P2.6 proto and frame`
+- `1350ee9` (2026-11-25) `feat: P2.7 rpcclient+rpcserver`
+- `aa098a9` (2026-11-25) `feat: P3.1 skiplist and memtable`
+- `85c19fe` (2026-11-25) `feat: P3.2 wal: disk pre write`
+- `1bd541b` (2026-11-25) `feat: P3.3 bloom filter and lru cache`
+- `7d8f828` (2026-11-25) `feat: P3.4 sstable`
+- `95d5a04` (2026-11-26) `feat: P3.5 merging iterator`
+- `b8a3018` (2026-11-26) `feat: P3.6 VersionSet and Leveled Compaction`
+- `f676f57` (2026-11-27) `feat: P2.7 LSMTree(top wrapper)`
+- `cd9d021` (2026-11-27) `feat: P4.1 raft log`
+- `dd31fe7` (2026-11-27) `feat: P4.2 raft_transport layer`
+- `c86606b` (2026-11-27) `feat: P4.3 raft_node`
+- `bb3f12b` (2026-11-27) `feat: P4.4 raft vote priciple`
+- `d4994c2` (2026-11-27) `feat: P4.5 log copy and quick back`
+- `ac0ad96` (2026-11-28) `feat: P4.6 readindex`
+- `dd91788` (2026-11-28) `feat: P4.7 raft log snapshot zip and unzip`
+- `2b4602a` (2026-11-28) `feat: P4.8 dymanic node add and delete`
+- `2fdaf1f` (2026-11-28) `feat: P5.1 session table and kv state machine`
+- `2009c94` (2026-11-28) `feat: P5.2 real raft transport`
+- `274d8af` (2026-11-28) `feat: P5.3 kv server and executable`
+- `9bebda6` (2026-11-28) `feat: P5.4 kv client and cli`
+- `24475d5` (2026-11-29) `feat: P6.1 cluster demo and failover drill`
+- `db3bec4` (2026-11-29) `feat: P6.2 whole test`
+- `0e58bf5` (2026-11-29) `feat: P6.3.2-P6.3.6 压测前运行时工具`
+- `145beba` (2026-11-29) `feat: P6.3.7 benchmark and raft config optimization`
+- `0c03a17` (2026-11-29) `update readme`
+
+---
+
+## Batch 2：`RaftPD` — 分布式调度、Lease 与 TSO 控制面（18 commits）
+
+实现集群元数据状态机、ID 分配器、Leader Lease、TSO 时间戳分配、副本/均衡/分裂调度器，并与 `RaftKV` 完成联调。
+
+- `2ef400a` (2026-11-29) `feat: P0 project initial`
+- `b7f48ad` (2026-11-29) `feat: P1.2 region info`
+- `9c3873d` (2026-11-30) `feat: P1.3 cluster info--manage region & store read`
+- `87d93b7` (2026-11-30) `feat: P2.1 metadata_state_machine`
+- `62c83ec` (2026-11-30) `feat: P2.2 id allocator`
+- `d884859` (2026-11-30) `feat: P3.1 lease manager`
+- `53db64e` (2026-11-30) `feat: P3.2 tso allocator`
+- `689c6ab` (2026-11-30) `feat: P4.1 operator`
+- `ff1e235` (2026-11-30) `feat: P4.2 operator controller`
+- `d345f00` (2026-11-30) `feat: P4.3 replica checker`
+- `c26673b` (2026-11-30) `feat: P4.4 balance scheduler`
+- `d424e65` (2026-11-30) `feat: P4.5 split checker`
+- `87cf55d` (2026-11-30) `feat: P5.1 config`
+- `549fc40` (2026-11-30) `feat: P5.2 pd server`
+- `ce8de89` (2026-11-30) `feat: P6.1 pass`
+- `4435c0b` (2026-11-30) `feat: P6.2 tso pass`
+- `812caf4` (2026-11-30) `feat: support RaftPD integration`
+- `b357962` (2026-11-30) `feat: P6.3 integrate with RaftKV`
+
+---
+
+## Batch 3：`RaftProxy` — 协程 RESP 代理与 MVCC 分布式事务层（21 commits）
+
+基于 C++20 协程实现 `Task`/`Executor`/`WhenAll`、RESP 协议解析、PD 路由缓存、熔断后端客户端以及 MVCC 两阶段提交与锁解析。
+
+- `2a72a0d` (2026-12-01) `feat: P0 initial`
+- `96e4f5a` (2026-12-01) `feat: implement Task coroutine primitive`
+- `f7c671e` (2026-12-01) `feat: P1.2 executor`
+- `9ef37db` (2026-12-01) `feat: P1.3 whenall`
+- `fb2d365` (2026-12-01) `feat: P2.1 protocol resp value`
+- `1b60649` (2026-12-01) `feat: P2.2 protocol resp parser`
+- `7402b39` (2026-12-01) `feat: P3.1 status and rpc-waiter`
+- `5b35c96` (2026-12-01) `feat: P3.2 pd client`
+- `2bcf9dd` (2026-12-01) `feat: P3.3 region cache`
+- `0691de9` (2026-12-01) `fix: P3.2 GetRegionKey bug`
+- `cfe4cbf` (2026-12-01) `feat: P3.4 circuit_breaker and kv backend client`
+- `1b3e21c` (2026-12-01) `feat: P4.1 Key GET SET DEL`
+- `77aad49` (2026-12-01) `feat: P4.2 MGET MSET`
+- `cebbcc7` (2026-12-01) `feat: P5.1 mvcc batch write`
+- `1e4aff2` (2026-12-01) `feat: cooperation with RaftProxy`
+- `a325af6` (2026-12-01) `feat: P5.2 txn context snapshot read`
+- `a7efc96` (2026-12-01) `feat: conditional batch write for transactions`
+- `f4a7570` (2026-12-01) `feat: P5.3 transaction coordinator`
+- `f26d296` (2026-12-01) `feat: P5.4 lock resolver`
+- `3bba80b` (2026-12-01) `feat: P6.1 proxyserver`
+- `f27395e` (2026-12-01) `feat: P6.2 whole test`
+
+---
+
+## Batch 4：`trading_common` 与 `MatchEngine` — 公共契约与撮合核心（17 commits）
+
+定义跨模块公共交易类型与事件，构建无锁 SPSC/MPSC 队列、PMR 对象池、`OrderBook`、`Sequencer`、`MatchingShard`、`EgressRouter` 及快照/恢复适配器。
+
+- `cf1e71b` (2026-12-07) `feat: TradeEngine common define, which is used in all modules`
+- `03102f9` (2026-12-07) `feat-Match Engine: P0 architechture`
+- `a364365` (2026-12-07) `feat-Match Engine: P1.1 spsc`
+- `04644ee` (2026-12-07) `feat-Match Engine: P1.2 mpsc`
+- `bbc5908` (2026-12-07) `feat-Match Engine: P1.3 pmr object pool`
+- `97e4773` (2026-12-07) `feat-Match Engine: P2.1 OrderNode and PriceLevel`
+- `9e83ca4` (2026-12-07) `feat-Match Engine: P2.2 OrderBook`
+- `67ee1c3` (2026-12-07) `feat-Match Engine: P2.3 L2 Level Delta`
+- `d2b02a8` (2026-12-08) `feat-Match Engine: P3.1 matching shard and sequencer`
+- `8e69721` (2026-12-08) `feat: range id allocator`
+- `6fb894f` (2026-12-08) `update agents.md`
+- `36adfd0` (2026-12-08) `update agents.md`
+- `b2099fa` (2026-12-08) `feat-Match Engine: P3.2 EgressRouter and other three modules init`
+- `792a931` (2026-12-08) `feat-Match Engine: P3.3 compare speed between orderpool and allocator`
+- `41c333a` (2026-12-08) `feat-Match Engine: P3.4 adapter for raftpd's range id allocator`
+- `83181af` (2026-12-08) `feat-Match Engine: P4.1 snapshotBackend adapter`
+- `98f4437` (2026-12-08) `feat-Match Engine: P4.2 recoveryloader`
+
+---
+
+## Batch 5：`FeedHub` — 低延迟行情分发与 L2/K 线引擎（10 commits）
+
+实现行情协议解码、序列号缺口检测、SPMC 无锁广播环、`L2OrderBook`、K 线聚合器、KV/DuckDB 适配器以及追平恢复管理。
+
+- `9f069ed` (2026-12-08) `feat-Feedhub: P0 initial`
+- `24a22c2` (2026-12-09) `feat-FeedHub: P1.1 protocol and decoder`
+- `a8a469f` (2026-12-09) `feat-FeedHub: P1.2 SeqnumDetect`
+- `73af1be` (2026-12-09) `feat-FeedHub: P1.3 SPMC no lock ring buffer`
+- `882c6aa` (2026-12-09) `feat-FeedHub: P2.1 simple L2 Orderbook`
+- `2db8545` (2026-12-09) `feat-FeedHub: P2.2 K bar and trade tick`
+- `342bf65` (2026-12-09) `feat-FeedHub: P3.1 & P3.3 KVMarketStore and adaptor`
+- `2a633ff` (2026-12-09) `feat-FeedHub: P3.2 duckdb adapter`
+- `4aa16ad` (2026-12-09) `feat-FeedHub: P4.1 recovery manager`
+- `4572629` (2026-12-09) `feat-FeedHub: P4.2 three consumers Overrun`
+
+---
+
+## Batch 6：`PretradeRisk` / `RiskGate` — 盘前风控引擎（15 commits）
+
+实现 `DoubleBuffer` 热更新配置、滑动窗口计数、C++20 `RiskRule` Concept 静态流水线（限价/防自成交/限流/撤单比/资金持仓预冻结）与 `RiskShard`。
+
+- `2c518b9` (2026-12-09) `feat-RiskGate: P0 initial`
+- `62222d2` (2026-12-09) `feat-RiskGate: P1.1 doublebuffer`
+- `5c9b63b` (2026-12-09) `feat-RiskGate: P1.2 sliding windows counter`
+- `94f4807` (2026-12-09) `feat-RiskGate: P2.1 riskrule concept and riskpipeline`
+- `9238216` (2026-12-09) `feat-RiskGate: P2.2 price_limit_rule`
+- `fdf1cf1` (2026-12-09) `feat-RiskGate: P2.3 self trade prevention rule`
+- `da139c3` (2026-12-09) `feat-RiskGate: P2.4 rate limit and cancel ratio limit`
+- `62184fc` (2026-12-09) `feat-RiskGate: P2.5 cash and position pre froze`
+- `b383943` (2026-12-09) `feat-RiskGate: P3.1 cancel defroze and return cash`
+- `65577b9` (2026-12-09) `feat-RiskGate: add actual fee`
+- `173d0e6` (2026-12-09) `feat-RiskGate: P3.2 riskshard`
+- `4050e29` (2026-12-09) `feat-RiskGate: P3.3 matchcore egress event adaptor`
+- `d2c4c69` (2026-12-09) `feat-RiskGate: P4.1 loadinitialstate`
+- `05f45ce` (2026-12-09) `feat-RiskGate: P4.2 compare`
+- `2286cec` (2026-12-09) `fix: remove duplicate kNotFound case`
+
+---
+
+## Batch 7：`OmsLedger` — 协程 OMS 与清结算账本（13 commits）
+
+实现强类型订单状态机、幂等守卫、协程风控等待与流水线、`ReportDispatcher`、清算引擎、启动恢复与日终对账（`EodReconciler`）。
+
+- `57366fc` (2026-12-09) `feat-OmsLedger: P0.1 initialize project`
+- `21b36c7` (2026-12-09) `feat-OmsLedger: P1.1 add typed order state`
+- `e435484` (2026-12-09) `feat-OmsLedger: P1.2 Order state machine`
+- `357229d` (2026-12-09) `feat-OmsLedger: P1.3 IdempotencyGuard`
+- `e85e1d1` (2026-12-09) `feat-OmsLedger: P2.1 riskawaiter and pendingrisktable`
+- `a8f0144` (2026-12-09) `feat-OmsLedger: P2.2 OrderCoroPipeline`
+- `cba6f42` (2026-12-09) `feat-OmsLedger: P2.3 ReportDispatcher`
+- `04ef94c` (2026-12-09) `feat-OmsLedger: P2.4 Matchcore Egress callback adapter`
+- `12add69` (2026-12-09) `fix: serialize concurrent KV writes by session order`
+- `1818e06` (2026-12-09) `feat-OmsLedger: F3.1 settlement engine`
+- `9c004b3` (2026-12-09) `update doc`
+- `f215257` (2026-12-09) `feat-OmsLedger: P3.2 start recovery`
+- `18803d7` (2026-12-09) `feat-OmsLedger: P4.1 EodReconciler`
+
+---
+
+## Batch 8：`TradeBridge` — 一期四模块联调、A 股回放与运维入口（11 commits）
+
+打通 `OmsLedger`、`RiskGate`、`MatchCore`、`FeedHub` 全链路联动，构建 A 股日线合成订单流、不变量审计器、恢复编排、集群脚本与混沌演练。
+
+- `48df7e9` (2026-12-10) `feat-bridge: P1.1 four modules cooperation`
+- `34d55fd` (2026-12-10) `feat-bridge: P1.2 0 copy bridge and network replay adapter`
+- `37da6ae` (2026-12-10) `feat-bridge: P2.1 A daily bar make order stream`
+- `b432493` (2026-12-10) `feat-bridge: P2.2 SystemInvariantAuditor`
+- `d3a8c9d` (2026-12-10) `feat-bridge: P3.1 RecoveryOrchestrator`
+- `6cd0b7d` (2026-12-10) `feat-bridge: P3.2 run_full_trading_cluster.sh`
+- `132efd2` (2026-12-10) `feat-bridge: P3.3 chaos play`
+- `895ddaf` (2026-12-14) `feat: add manager entry`
+- `e55629f` (2026-12-14) `feat: entry and management script`
+- `48c6a62` (2026-12-15) `feat: add standalone runtime config and persist session table`
+- `21e0291` (2026-12-15) `feat: add kv agent config file support`
+
+---
+
+## Batch 9：Monorepo 历史整合（4 commits）
+
+将此前独立开发的 `RaftKV`、`RaftPD`、`RaftProxy` 带完整提交历史合入 `TradeEngine` 仓库，形成统一工程。
+
+- `ed1bf58` (2026-12-15) `feat: import RaftKV with full history`
+- `e6c831c` (2026-12-15) `feat: import RaftPD with full history`
+- `e8574fd` (2026-12-15) `feat: import RaftProxy with full history`
+- `e4deb82` (2026-12-15) `feat: integrate Raft modules into TradeEngine`
+
+---
+
+## Batch 10：TradeEngine V2 演进（`refine/20261215`，29 commits）
+
+按 7 个解耦阶段推进准生产级核心交易系统演进（详见 `refine/20261215/`）：
+
+### Phase 0 — 公共契约冻结与传输抽象（3 commits）
+- `bb74fc4` (2026-12-15) `feat-refine-20261215: add context to trading_common`
+- `0161335` (2026-12-15) `feat-refine-20261215: add QueueChannel for current no-lock queue`
+- `c9cbf2e` (2026-12-15) `feat-refine-20261215: add two mode and Cmake turn on/off`
+
+### Phase 1 — `telemetry` 独立观测库构建（4 commits）
+- `42f87d8` (2026-12-15) `feat-refine-20261215: low cost clock and LatencyTracker`
+- `94aa72e` (2026-12-15) `feat-refine-20261215: HdrHistogram`
+- `b99d5ba` (2026-12-15) `feat-refine-20261215: CPU affinity and mlockall`
+- `90bc027` (2026-12-15) `feat-refine-20261215: metrics registry`
+
+### Phase 2 — 四大核心模块热路径微架构性能优化（6 commits）
+- `3fd32e4` (2026-12-15) `feat-refine-20261215: riskgate pipeline refactor`
+- `62db618` (2026-12-15) `feat-refine-20261215: transform this_thread::yield to SpinWaitPolicy`
+- `45e0a94` (2026-12-15) `feat-refine-20261215: remove Omsledger lock and mutex`
+- `3da23de` (2026-12-15) `feat-refine-20261215: replace OmsLedger::ReportDispatcher condition_variable pending queue with no lock ring queue`
+- `2138dd3` (2026-12-15) `feat-refine-20261215: feedhub inline decode and L2OrderBook/BarAggregator remove lock and zero heap allocate`
+- `3aeeaf5` (2026-12-15) `feat-refine-20261215: matchcore and orderbook hot zone cache refine`
+
+### Phase 3 — 交易时段状态机、集合竞价与风控增强（4 commits）
+- `4e8018d` (2026-12-16) `feat-refine-20261215: TradingSessionFSM and timechange`
+- `837bd2a` (2026-12-16) `feat-refine-20261215: CallAuctionEngine`
+- `39eb3a8` (2026-12-16) `feat-refine-20261215: A price cage and bad cancel ratio control`
+- `b404d7f` (2026-12-16) `feat-refine-20261215: update AShareReplayDriver`
+
+### Phase 4 — SHM `mmap` 定序事件总线与确定性回放（4 commits）
+- `0713598` (2026-12-16) `feat-refine-20261215: SHM mmap ring log memory layout and ShmJournal`
+- `4190bb1` (2026-12-16) `feat-refine-20261215: SRMR SHM main bus`
+- `a20aa26` (2026-12-17) `feat-refine-20261215: fast journal async persistence`
+- `9852678` (2026-12-17) `feat-refine-20261215: deterministic journal replay`
+
+### Phase 5 — 对外二进制报盘网关、行情发布网关与 Drop Copy（5 commits）
+- `6c3d7b5` (2026-12-17) `feat-refine-20261215: binary wire protocol codecs`
+- `9b40c15` (2026-12-17) `feat-refine-20261215: epoll order entry gateway`
+- `c0fec97` (2026-12-17) `feat-refine-20261215: session rate limit and drop copy`
+- `cb6a70a` (2026-12-17) `feat-refine-20261215: market data gateway`
+- `5283fd7` (2026-12-21) `feat-refine-20261215: external mock client and stop order bot e2e test`
+
+### Phase 6 — 撮合主备热切换与 `RaftPD` 防脑裂仲裁（3 commits）
+- `92360c8` (2026-12-21) `feat-refine-20261215: leader lease client and RaftPD fencing token RPCs`
+- `94f2e99` (2026-12-21) `feat-refine-20261215: standby runner and silent egress gate`
+- `46ae18f` (2026-12-21) `feat-refine-20261215: EpochFence and HA failover chaos test`
+
+---
+
+## Batch 11：学习文档与交互式拓扑图（2 commits）
+
+沉淀项目交互式架构拓扑 HTML、设计哲学说明与数据结构/C++20 学习手册。
+
+- `abb83ab` (2026-12-21) `docs: add interactive topology, design philosophy, and data structures study guides`
+- `dd96052` (2026-12-22) `fix: docs/study/html`
+
+---
+
+## Batch 12：Telemetry 全链路观测接入（`refine/20261223`，12 commits）
+
+将此前独立未接入主链路的 `telemetry` 模块系统性接入交易核心引擎与 Raft 存储三件套（详见 `refine/20261223/` 与 `bridge/results/telemetry_integration_report.md`）：
+
+### Phase 0 — C++17 `telemetry::core` 分层与指标扩展（2 commits）
+- `a583b63` (2026-12-23) `feat(telemetry): split C++17 telemetry_core from C++20 telemetry target (F0.1)`
+- `359af9a` (2026-12-23) `feat(telemetry): extend MetricsRegistry with Raft and storage metrics (F0.2)`
+
+### Phase 1 — 交易核心引擎四阶段打点与可空 Hook 接入（3 commits）
+- `12bbb24` (2026-12-23) `feat(bridge): inject optional telemetry options into TradingRuntime (F1.1)`
+- `771a1dc` (2026-12-23) `feat(bridge): wire OMS ingress/egress latency and kOms metrics (F1.2)`
+- `0163e02` (2026-12-23) `feat(telemetry): add optional Risk, Match, and Feed hooks (F1.3)`
+
+### Phase 2 — 线程调优与 `TradeCore` Prometheus 服务装配（2 commits）
+- `ff41c68` (2026-12-23) `feat(bridge): add optional thread affinity, mlock, and RT tuning (F2.1)`
+- `92f28d4` (2026-12-23) `feat(bridge): wire MetricsHttpServer and telemetry CLI flags (F2.2)`
+
+### Phase 3 — Raft 存储底座接入 `telemetry::core`（3 commits）
+- `0b6140d` (2026-12-23) `feat(raftkv): integrate telemetry::core and /metrics endpoint (F3.1)`
+- `dc73c03` (2026-12-23) `feat(raftpd): integrate telemetry::core and /metrics endpoint (F3.2)`
+- `02b91dd` (2026-12-23) `feat(raftproxy): integrate telemetry::core and /metrics endpoint (F3.3)`
+
+### Phase 4 — 四端口集成测试与观测开销回归报告（2 commits）
+- `2b625e6` (2026-12-23) `test(bridge): add 4-endpoint Prometheus scrape integration test (F4.1)`
+- `72b48b9` (2026-12-23) `docs(bridge): add telemetry overhead and scrape jitter report (F4.2)`
