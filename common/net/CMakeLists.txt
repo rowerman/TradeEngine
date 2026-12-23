@@ -30,6 +30,9 @@ set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
 add_library(te_net STATIC
+    src/base/countdown_latch.cc
+    src/base/current_thread.cc
+    src/base/thread.cc
     src/base/timestamp.cc
     src/version.cc
 )

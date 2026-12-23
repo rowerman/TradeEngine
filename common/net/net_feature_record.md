@@ -23,7 +23,7 @@
 - **文件位置**：`include/te/net/base/noncopyable.h`、`copyable.h`、`timestamp.h`、`src/base/timestamp.cc`
 - **测试验收**：单测覆盖构造、比较、`AddTime`、`TimeDifference`、`ToFormattedString`。
 
-### [ ] F1.2 `CurrentThread`、`Thread` 与 `CountDownLatch`
+### [x] F1.2 `CurrentThread`、`Thread` 与 `CountDownLatch`
 
 - **目标**：封装线程名/TID 缓存（`thread_local`）、带启动同步语义的 `Thread`（创建后确保 `tid_` 可见）、基于 `std::mutex` + `std::condition_variable` 的 `CountDownLatch`。
 - **文件位置**：`include/te/net/base/current_thread.h`、`thread.h`、`countdown_latch.h`、`src/base/*.cc`
