@@ -21,6 +21,10 @@
 #include "raftkv/rpc/rpc_client.h"
 #include "rpc_kv.pb.h"
 
+#if RAFTKV_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace raftkv {
 namespace {
 
@@ -739,6 +743,100 @@ TEST(KVServerTest, ThreeNodesServeKvRequestsOverTcp) {
   }
   EXPECT_TRUE(failure.empty()) << failure;
 }
+
+#if RAFTKV_ENABLE_TELEMETRY
+TEST(KVServerTest, RecordsRaftKvMetrics) {
+  TempDir directory;
+  EventLoop loop;
+  telemetry::MetricsRegistry metrics;
+  std::unique_ptr<KVServer> server;
+  ASSERT_TRUE(KVServer::Create(
+      &loop, SingleNodeOptions(directory), &server).ok());
+  server->SetMetricsRegistry(&metrics);
+  ASSERT_TRUE(server->Start().ok());
+
+  RpcClient client(
+      &loop, "metrics-client", "127.0.0.1", server->Port());
+  client.Connect();
+
+  bool finished = false;
+  bool request_sent = false;
+  bool response_checked = false;
+  std::string failure;
+  const auto finish = [&] {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    client.Disconnect();
+    loop.Quit();
+  };
+  const auto fail = [&](const std::string& message) {
+    if (failure.empty()) {
+      failure = message;
+    }
+    finish();
+  };
+
+  auto ready_timer = std::make_shared<TimerId>(0);
+  *ready_timer = loop.RunEvery(
+      10, [&, ready_timer] {
+        if (finished || request_sent || !client.Connected() ||
+            server->GetRaftStatus().role != Role::kLeader) {
+          return;
+        }
+        request_sent = true;
+        loop.CancelTimer(*ready_timer);
+        proto::KvPutRequest request;
+        request.set_client_id(700);
+        request.set_seq_num(1);
+        request.set_key("metrics-key");
+        request.set_value("metrics-value");
+        client.Call(
+            kKvPutRpcMethod, request,
+            [&](Status status, const RpcFrame& frame) {
+              proto::KvPutResponse response;
+              if (!status.ok() ||
+                  !response.ParseFromString(frame.payload) ||
+                  response.status() != proto::STATUS_CODE_OK) {
+                fail("metrics put failed");
+                return;
+              }
+              response_checked = true;
+              finish();
+            },
+            3000);
+      });
+  loop.RunAfter(5000, [&] {
+    fail("metrics test timed out");
+  });
+  loop.Loop();
+
+  ASSERT_TRUE(server->Stop().ok());
+  ASSERT_TRUE(failure.empty()) << failure;
+  ASSERT_TRUE(response_checked);
+  EXPECT_EQ(
+      metrics.LatencySampleCount(
+          telemetry::MetricsLatency::kRaftCommit),
+      1U);
+  EXPECT_EQ(
+      metrics.LatencySampleCount(
+          telemetry::MetricsLatency::kRaftApply),
+      1U);
+
+  const std::string exported = metrics.ExportPrometheus();
+  EXPECT_NE(
+      exported.find(
+          "tradeengine_module_events_total"
+          "{module=\"raftkv\"} 1\n"),
+      std::string::npos);
+  EXPECT_NE(
+      exported.find(
+          "tradeengine_queue_depth"
+          "{module=\"raftkv\"} 0\n"),
+      std::string::npos);
+}
+#endif
 
 }  // namespace
 }  // namespace raftkv

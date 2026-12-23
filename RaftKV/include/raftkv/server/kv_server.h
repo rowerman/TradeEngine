@@ -11,6 +11,12 @@
 #include "raftkv/server/real_raft_transport.h"
 #include "raftkv/storage/lsm_tree.h"
 
+#if RAFTKV_ENABLE_TELEMETRY
+namespace telemetry {
+class MetricsRegistry;
+}
+#endif
+
 namespace raftkv {
 
 class EventLoop;
@@ -56,6 +62,11 @@ class KVServer final {
 
   // 线程安全地返回 Raft 状态镜像。
   RaftNodeStatus GetRaftStatus() const;
+
+#if RAFTKV_ENABLE_TELEMETRY
+  // 必须在 Start 前设置；注册表生命周期需覆盖服务。
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics);
+#endif
 
  private:
   struct Impl;

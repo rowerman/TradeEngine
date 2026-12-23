@@ -31,6 +31,10 @@
 #include "raftkv/common/mpsc_queue.h"
 #include "raftkv/raft/snapshot_bundle.h"
 
+#if RAFTKV_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace raftkv {
 namespace {
 
@@ -672,7 +676,8 @@ struct RaftNode::Impl {
   Status ReplicateToPeer(uint32_t peer_id);
   Status AppendNoop();
   Status HandlePropose(const ProposeEvent& event);
-  Status HandleSinglePropose(const ProposeEvent& event);
+  Status HandleSinglePropose(
+      const ProposeEvent& event, Clock::time_point started);
   Status FlushGroupCommit();
   void FailPendingGroupCommit(const Status& status);
   bool GroupCommitDeadlineReached(Clock::time_point now) const;
@@ -865,6 +870,16 @@ struct RaftNode::Impl {
   struct PendingGroupProposal {
     std::string command;
     ProposeCallback done;
+#if RAFTKV_ENABLE_TELEMETRY
+    Clock::time_point started{};
+#endif
+  };
+
+  struct PendingProposal {
+    ProposeCallback done;
+#if RAFTKV_ENABLE_TELEMETRY
+    Clock::time_point started{};
+#endif
   };
 
   struct PendingConfChange {
@@ -891,7 +906,7 @@ struct RaftNode::Impl {
   };
 
   std::unordered_map<uint32_t, PeerReplicationState> replication_;
-  std::map<uint64_t, ProposeCallback> pending_proposals_;
+  std::map<uint64_t, PendingProposal> pending_proposals_;
   std::map<uint64_t, PendingRead> pending_reads_;
   std::map<uint64_t, PendingLogRead> pending_log_reads_;
   std::vector<PendingGroupProposal> pending_group_commit_;
@@ -902,6 +917,9 @@ struct RaftNode::Impl {
   uint64_t next_append_sequence_ = 1;
   uint64_t next_read_ctx_id_ = 1;
   uint64_t next_snapshot_sequence_ = 1;
+#if RAFTKV_ENABLE_TELEMETRY
+  telemetry::MetricsRegistry* metrics = nullptr;
+#endif
 };
 
 void RaftNode::Impl::InstallHandlers() {
@@ -1573,13 +1591,25 @@ Status RaftNode::Impl::AppendNoop() {
 
 Status RaftNode::Impl::HandlePropose(const ProposeEvent& event) {
   if (role != Role::kLeader) {
+#if RAFTKV_ENABLE_TELEMETRY
+    if (metrics != nullptr) {
+      metrics->RecordBackpressure(
+          telemetry::MetricsModule::kRaftKv);
+    }
+#endif
     if (event.done != nullptr) {
       event.done(Status::NotLeader("raft node is not leader"));
     }
     return Status::OK();
   }
+#if RAFTKV_ENABLE_TELEMETRY
+  const Clock::time_point started =
+      metrics == nullptr ? Clock::time_point{} : Clock::now();
+#else
+  const Clock::time_point started{};
+#endif
   if (!options.group_commit_enabled) {
-    return HandleSinglePropose(event);
+    return HandleSinglePropose(event, started);
   }
   const uint64_t last_index = log->LastIndex();
   if (last_index >=
@@ -1601,8 +1631,19 @@ Status RaftNode::Impl::HandlePropose(const ProposeEvent& event) {
         std::chrono::microseconds(
             options.group_commit_max_delay_us);
   }
-  pending_group_commit_.push_back(
-      PendingGroupProposal{event.command, event.done});
+  PendingGroupProposal proposal{event.command, event.done};
+#if RAFTKV_ENABLE_TELEMETRY
+  proposal.started = started;
+#endif
+  pending_group_commit_.push_back(std::move(proposal));
+#if RAFTKV_ENABLE_TELEMETRY
+  if (metrics != nullptr) {
+    metrics->SetQueueDepth(
+        telemetry::MetricsModule::kRaftKv,
+        pending_proposals_.size() +
+            pending_group_commit_.size());
+  }
+#endif
   if (pending_group_commit_.size() >=
       options.group_commit_max_entries) {
     return FlushGroupCommit();
@@ -1611,7 +1652,10 @@ Status RaftNode::Impl::HandlePropose(const ProposeEvent& event) {
 }
 
 Status RaftNode::Impl::HandleSinglePropose(
-    const ProposeEvent& event) {
+    const ProposeEvent& event, Clock::time_point started) {
+#if !RAFTKV_ENABLE_TELEMETRY
+  static_cast<void>(started);
+#endif
   if (log->LastIndex() >=
       std::numeric_limits<uint64_t>::max() - 1) {
     const Status status =
@@ -1639,9 +1683,25 @@ Status RaftNode::Impl::HandleSinglePropose(
   }
   configuration_.index = index;
 
-  if (event.done != nullptr) {
-    pending_proposals_[index] = event.done;
+  if (event.done != nullptr
+#if RAFTKV_ENABLE_TELEMETRY
+      || metrics != nullptr
+#endif
+  ) {
+    PendingProposal proposal{event.done};
+#if RAFTKV_ENABLE_TELEMETRY
+    proposal.started = started;
+#endif
+    pending_proposals_[index] = std::move(proposal);
   }
+#if RAFTKV_ENABLE_TELEMETRY
+  if (metrics != nullptr) {
+    metrics->SetQueueDepth(
+        telemetry::MetricsModule::kRaftKv,
+        pending_proposals_.size() +
+            pending_group_commit_.size());
+  }
+#endif
   PublishStatus();
   for (uint32_t peer_id : configuration_.voters) {
     if (peer_id == options.node_id) {
@@ -1701,6 +1761,13 @@ Status RaftNode::Impl::FlushGroupCommit() {
 
   Status status = log->Append(std::move(entries));
   if (!status.ok()) {
+#if RAFTKV_ENABLE_TELEMETRY
+    if (metrics != nullptr) {
+      metrics->SetQueueDepth(
+          telemetry::MetricsModule::kRaftKv,
+          pending_proposals_.size());
+    }
+#endif
     for (PendingGroupProposal& proposal : pending) {
       if (proposal.done != nullptr) {
         proposal.done(status);
@@ -1713,10 +1780,25 @@ Status RaftNode::Impl::FlushGroupCommit() {
   index = last_index;
   for (PendingGroupProposal& proposal : pending) {
     ++index;
-    if (proposal.done != nullptr) {
-      pending_proposals_[index] = std::move(proposal.done);
+    if (proposal.done != nullptr
+#if RAFTKV_ENABLE_TELEMETRY
+        || metrics != nullptr
+#endif
+    ) {
+      PendingProposal completed{std::move(proposal.done)};
+#if RAFTKV_ENABLE_TELEMETRY
+      completed.started = proposal.started;
+#endif
+      pending_proposals_[index] = std::move(completed);
     }
   }
+#if RAFTKV_ENABLE_TELEMETRY
+  if (metrics != nullptr) {
+    metrics->SetQueueDepth(
+        telemetry::MetricsModule::kRaftKv,
+        pending_proposals_.size());
+  }
+#endif
   PublishStatus();
   for (uint32_t peer_id : configuration_.voters) {
     if (peer_id == options.node_id) {
@@ -1736,6 +1818,13 @@ void RaftNode::Impl::FailPendingGroupCommit(
       std::move(pending_group_commit_);
   pending_group_commit_.clear();
   group_commit_deadline_ = Clock::time_point{};
+#if RAFTKV_ENABLE_TELEMETRY
+  if (metrics != nullptr) {
+    metrics->SetQueueDepth(
+        telemetry::MetricsModule::kRaftKv,
+        pending_proposals_.size());
+  }
+#endif
   for (PendingGroupProposal& proposal : pending) {
     if (proposal.done != nullptr) {
       proposal.done(status);
@@ -1745,12 +1834,18 @@ void RaftNode::Impl::FailPendingGroupCommit(
 
 void RaftNode::Impl::FailPendingProposals(const Status& status) {
   FailPendingGroupCommit(status);
-  std::map<uint64_t, ProposeCallback> pending =
+  std::map<uint64_t, PendingProposal> pending =
       std::move(pending_proposals_);
   pending_proposals_.clear();
+#if RAFTKV_ENABLE_TELEMETRY
+  if (metrics != nullptr) {
+    metrics->SetQueueDepth(
+        telemetry::MetricsModule::kRaftKv, 0);
+  }
+#endif
   for (auto& entry : pending) {
-    if (entry.second != nullptr) {
-      entry.second(status);
+    if (entry.second.done != nullptr) {
+      entry.second.done(status);
     }
   }
 }
@@ -2190,8 +2285,17 @@ Status RaftNode::Impl::ApplyCommitted() {
 
     const auto pending = pending_proposals_.find(index);
     if (pending != pending_proposals_.end()) {
-      ProposeCallback done = std::move(pending->second);
+      ProposeCallback done =
+          std::move(pending->second.done);
       pending_proposals_.erase(pending);
+#if RAFTKV_ENABLE_TELEMETRY
+      if (metrics != nullptr) {
+        metrics->SetQueueDepth(
+            telemetry::MetricsModule::kRaftKv,
+            pending_proposals_.size() +
+                pending_group_commit_.size());
+      }
+#endif
       if (done != nullptr) {
         done(Status::OK());
       }
@@ -2229,8 +2333,34 @@ Status RaftNode::Impl::AdvanceCommitIndex(uint64_t candidate_index) {
     return Status::InvalidArgument(
         "raft commit index exceeds last log index");
   }
+#if RAFTKV_ENABLE_TELEMETRY
+  const uint64_t previous_commit_index = commit_index;
+#endif
   commit_index = candidate_index;
   status_commit.store(commit_index, std::memory_order_relaxed);
+#if RAFTKV_ENABLE_TELEMETRY
+  if (metrics != nullptr) {
+    // 按本节点已接受但尚未完成的提案统计提交延迟。
+    for (uint64_t index = previous_commit_index + 1;
+         index <= commit_index; ++index) {
+      const auto proposal = pending_proposals_.find(index);
+      if (proposal == pending_proposals_.end() ||
+          proposal->second.started == Clock::time_point{}) {
+        continue;
+      }
+      const auto elapsed = Clock::now() -
+                           proposal->second.started;
+      const uint64_t latency_ns =
+          static_cast<uint64_t>(
+              std::chrono::duration_cast<std::chrono::nanoseconds>(
+                  elapsed)
+                  .count());
+      metrics->RecordLatency(
+          telemetry::MetricsLatency::kRaftCommit,
+          latency_ns);
+    }
+  }
+#endif
   Status status = ApplyCommitted();
   if (!status.ok()) {
     return status;
@@ -4092,5 +4222,18 @@ RaftNodeStatus RaftNode::GetStatus() const {
 bool RaftNode::IsActorThread() const {
   return impl_->IsActorThread();
 }
+
+#if RAFTKV_ENABLE_TELEMETRY
+void RaftNode::SetMetricsRegistry(
+    telemetry::MetricsRegistry* metrics) {
+  impl_->metrics = metrics;
+  if (metrics != nullptr) {
+    metrics->SetQueueDepth(
+        telemetry::MetricsModule::kRaftKv,
+        impl_->pending_proposals_.size() +
+            impl_->pending_group_commit_.size());
+  }
+}
+#endif
 
 }  // namespace raftkv

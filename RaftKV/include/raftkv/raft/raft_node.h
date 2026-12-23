@@ -14,6 +14,12 @@
 #include "raftkv/raft/state_machine.h"
 #include "raftkv/raft/transport.h"
 
+#if RAFTKV_ENABLE_TELEMETRY
+namespace telemetry {
+class MetricsRegistry;
+}
+#endif
+
 namespace raftkv {
 
 enum class Role {
@@ -214,6 +220,11 @@ class RaftNode final {
 
   // 用于确认回调或测试代码是否运行在 Actor 线程。
   bool IsActorThread() const;
+
+#if RAFTKV_ENABLE_TELEMETRY
+  // 必须在 Start 前设置；注册表生命周期需覆盖本对象。
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics);
+#endif
 
  private:
   struct Impl;

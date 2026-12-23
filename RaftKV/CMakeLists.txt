@@ -21,6 +21,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ENABLE_ASAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(ENABLE_TSAN "Enable ThreadSanitizer" OFF)
+option(RAFTKV_ENABLE_TELEMETRY
+  "Enable telemetry::core metrics integration" OFF)
 
 if(ENABLE_ASAN AND ENABLE_TSAN)
   message(FATAL_ERROR "ENABLE_ASAN and ENABLE_TSAN cannot be enabled together")
@@ -34,6 +36,27 @@ endif()
 find_package(Protobuf REQUIRED)
 find_package(GTest REQUIRED)
 find_package(Threads REQUIRED)
+
+if(RAFTKV_ENABLE_TELEMETRY AND NOT TARGET telemetry::core)
+  set(RAFTKV_BUILD_TESTING_WAS_DEFINED FALSE)
+  if(DEFINED BUILD_TESTING)
+    set(RAFTKV_BUILD_TESTING_WAS_DEFINED TRUE)
+    set(RAFTKV_BUILD_TESTING_SAVED "${BUILD_TESTING}")
+  endif()
+  set(BUILD_TESTING OFF)
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../telemetry"
+    "${CMAKE_CURRENT_BINARY_DIR}/_deps/telemetry"
+    EXCLUDE_FROM_ALL
+  )
+  if(RAFTKV_BUILD_TESTING_WAS_DEFINED)
+    set(BUILD_TESTING "${RAFTKV_BUILD_TESTING_SAVED}")
+  else()
+    unset(BUILD_TESTING)
+  endif()
+  unset(RAFTKV_BUILD_TESTING_SAVED)
+  unset(RAFTKV_BUILD_TESTING_WAS_DEFINED)
+endif()
 
 add_library(raftkv_build_options INTERFACE)
 target_compile_options(raftkv_build_options INTERFACE
@@ -157,6 +180,19 @@ add_executable(raftkv_server
 target_link_libraries(raftkv_server PRIVATE
   raftkv_server_lib
 )
+
+if(RAFTKV_ENABLE_TELEMETRY)
+  target_compile_definitions(raftkv_raft PUBLIC
+    RAFTKV_ENABLE_TELEMETRY=1
+  )
+  target_link_libraries(raftkv_raft PRIVATE telemetry::core)
+  target_link_libraries(raftkv_server_lib PRIVATE telemetry::core)
+  target_link_libraries(raftkv_server PRIVATE telemetry::core)
+else()
+  target_compile_definitions(raftkv_raft PUBLIC
+    RAFTKV_ENABLE_TELEMETRY=0
+  )
+endif()
 
 add_library(raftkv_rpc STATIC
   src/rpc/frame_codec.cc
@@ -352,6 +388,9 @@ target_link_libraries(kv_server_test PRIVATE
   raftkv_server_lib
   GTest::gtest_main
 )
+if(RAFTKV_ENABLE_TELEMETRY)
+  target_link_libraries(kv_server_test PRIVATE telemetry::core)
+endif()
 
 add_executable(server_config_test tests/server_config_test.cc)
 target_link_libraries(server_config_test PRIVATE

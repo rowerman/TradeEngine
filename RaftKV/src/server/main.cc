@@ -15,6 +15,11 @@
 #include "raftkv/server/kv_server.h"
 #include "raftkv/server/server_config.h"
 
+#if RAFTKV_ENABLE_TELEMETRY
+#include "telemetry/metrics_http_server.h"
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace raftkv {
 namespace {
 
@@ -28,6 +33,9 @@ struct CommandLineOptions {
   int rpc_io_threads = 0;
   bool has_rpc_io_threads = false;
   std::string server_config;
+  std::string metrics_bind = "127.0.0.1";
+  uint16_t metrics_port = 0;
+  int metrics_nice = 19;
 };
 
 void PrintUsage(const char* program) {
@@ -37,7 +45,9 @@ void PrintUsage(const char* program) {
       << " --peers=<id@host:port,...> --data-dir=<path>"
       << " [--voters=<id,...>]"
       << " [--listen-ip=<ip>] [--rpc-io-threads=<n>]"
-      << " [--config=<path>]\n";
+      << " [--config=<path>]"
+      << " [--metrics-bind=<addr>] [--metrics-port=<port>]"
+      << " [--metrics-nice=<n>]\n";
 }
 
 bool StartsWith(const std::string& value, const char* prefix) {
@@ -220,6 +230,58 @@ Status ParseCommandLine(
         return Status::InvalidArgument("invalid --rpc-io-threads");
       }
       options->has_rpc_io_threads = true;
+    } else if (StartsWith(argument, "--metrics-bind=")) {
+      options->metrics_bind = argument.substr(15);
+      if (options->metrics_bind.empty()) {
+        return Status::InvalidArgument("--metrics-bind is empty");
+      }
+    } else if (argument == "--metrics-bind") {
+      if (index + 1 >= argc ||
+          argv[index + 1] == nullptr ||
+          std::string(argv[index + 1]).empty()) {
+        return Status::InvalidArgument(
+            "--metrics-bind requires a value");
+      }
+      options->metrics_bind = argv[++index];
+    } else if (StartsWith(argument, "--metrics-port=")) {
+      uint32_t port = 0;
+      Status status =
+          ParseUint32(argument.substr(15), &port);
+      if (!status.ok() || port > 65535) {
+        return Status::InvalidArgument(
+            "--metrics-port must be in 0..65535");
+      }
+      options->metrics_port = static_cast<uint16_t>(port);
+    } else if (argument == "--metrics-port") {
+      if (index + 1 >= argc || argv[index + 1] == nullptr) {
+        return Status::InvalidArgument(
+            "--metrics-port requires a value");
+      }
+      uint32_t port = 0;
+      Status status = ParseUint32(argv[++index], &port);
+      if (!status.ok() || port > 65535) {
+        return Status::InvalidArgument(
+            "--metrics-port must be in 0..65535");
+      }
+      options->metrics_port = static_cast<uint16_t>(port);
+    } else if (StartsWith(argument, "--metrics-nice=")) {
+      Status status = ParseInt(
+          argument.substr(15), &options->metrics_nice);
+      if (!status.ok()) {
+        return Status::InvalidArgument(
+            "invalid --metrics-nice");
+      }
+    } else if (argument == "--metrics-nice") {
+      if (index + 1 >= argc || argv[index + 1] == nullptr) {
+        return Status::InvalidArgument(
+            "--metrics-nice requires a value");
+      }
+      Status status = ParseInt(
+          argv[++index], &options->metrics_nice);
+      if (!status.ok()) {
+        return Status::InvalidArgument(
+            "invalid --metrics-nice");
+      }
     } else if (StartsWith(argument, "--config=")) {
       options->server_config = argument.substr(9);
       if (options->server_config.empty()) {
@@ -230,6 +292,12 @@ Status ParseCommandLine(
           "unknown command line option: " + argument);
     }
   }
+#if !RAFTKV_ENABLE_TELEMETRY
+  if (options->metrics_port > 0) {
+    return Status::InvalidArgument(
+        "--metrics-port requires RAFTKV_ENABLE_TELEMETRY=ON");
+  }
+#endif
   if (!has_id || !has_addr || !has_peers || !has_data) {
     return Status::InvalidArgument(
         "--id, --addr, --peers and --data-dir are required");
@@ -322,6 +390,10 @@ int main(int argc, char** argv) {
     options.rpc_io_threads = command_line.rpc_io_threads;
   }
 
+#if RAFTKV_ENABLE_TELEMETRY
+  std::unique_ptr<telemetry::MetricsRegistry> metrics_registry;
+  std::unique_ptr<telemetry::MetricsHttpServer> metrics_server;
+#endif
   std::unique_ptr<KVServer> server;
   status = KVServer::Create(&loop, std::move(options), &server);
   if (!status.ok()) {
@@ -329,10 +401,41 @@ int main(int argc, char** argv) {
     pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
     return 1;
   }
+#if RAFTKV_ENABLE_TELEMETRY
+  if (command_line.metrics_port > 0) {
+    metrics_registry =
+        std::make_unique<telemetry::MetricsRegistry>();
+    telemetry::MetricsHttpServerOptions metrics_options;
+    metrics_options.bind_address =
+        command_line.metrics_bind;
+    metrics_options.port = command_line.metrics_port;
+    metrics_options.nice_value =
+        command_line.metrics_nice;
+    metrics_server =
+        std::make_unique<telemetry::MetricsHttpServer>(
+            *metrics_registry, metrics_options);
+    // 导出端先于业务服务启动，业务请求开始时指标已可用。
+    if (!metrics_server->Start()) {
+      std::cerr
+          << "failed to start metrics HTTP server on "
+          << command_line.metrics_bind << ":"
+          << command_line.metrics_port << '\n';
+      server->Stop();
+      pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
+      return 1;
+    }
+    server->SetMetricsRegistry(metrics_registry.get());
+  }
+#endif
   status = server->Start();
   if (!status.ok()) {
     std::cerr << status.ToString() << '\n';
     server->Stop();
+#if RAFTKV_ENABLE_TELEMETRY
+    if (metrics_server != nullptr) {
+      metrics_server->Stop();
+    }
+#endif
     pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
     return 1;
   }
@@ -349,6 +452,11 @@ int main(int argc, char** argv) {
   loop.Loop();
 
   server->Stop();
+#if RAFTKV_ENABLE_TELEMETRY
+  if (metrics_server != nullptr) {
+    metrics_server->Stop();
+  }
+#endif
   signal_thread.join();
   pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
   return 0;

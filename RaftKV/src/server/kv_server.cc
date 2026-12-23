@@ -21,6 +21,10 @@
 #include "raftkv/rpc/rpc_server.h"
 #include "raftkv/server/kv_state_machine.h"
 
+#if RAFTKV_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace raftkv {
 namespace {
 
@@ -220,15 +224,37 @@ struct KVServer::Impl
        std::unordered_map<uint32_t, std::string> addresses,
        std::unique_ptr<LSMTree> storage,
        std::unique_ptr<RpcServer> rpc,
-       std::unique_ptr<RaftNode> raft)
+       std::unique_ptr<RaftNode> raft,
+       KVStateMachine* state_machine)
       : loop(event_loop),
         local_node(std::move(local)),
         leader_addresses(std::move(addresses)),
         lsm_tree(std::move(storage)),
         rpc_server(std::move(rpc)),
-        raft_node(std::move(raft)) {}
+        raft_node(std::move(raft))
+#if RAFTKV_ENABLE_TELEMETRY
+        ,
+        state_machine(state_machine)
+#endif
+  {
+#if !RAFTKV_ENABLE_TELEMETRY
+    static_cast<void>(state_machine);
+#endif
+  }
 
   ~Impl() { Stop(); }
+
+#if RAFTKV_ENABLE_TELEMETRY
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics) {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex);
+    if (started || stopping || stopped) {
+      return;
+    }
+    metrics_registry = metrics;
+    state_machine->SetMetricsRegistry(metrics);
+    raft_node->SetMetricsRegistry(metrics);
+  }
+#endif
 
   Status RegisterClientRpcMethods() {
     const std::weak_ptr<Impl> weak = weak_from_this();
@@ -444,6 +470,12 @@ struct KVServer::Impl
     const Status post_status = raft_node->PostEvent(
         ProposeEvent{std::move(payload), completion});
     if (!post_status.ok()) {
+#if RAFTKV_ENABLE_TELEMETRY
+      if (metrics_registry != nullptr) {
+        metrics_registry->RecordBackpressure(
+            telemetry::MetricsModule::kRaftKv);
+      }
+#endif
       completion(post_status);
     }
   }
@@ -464,6 +496,12 @@ struct KVServer::Impl
   }
 
   void HandlePut(const RpcFrame& frame, RpcReplyCallback done) {
+#if RAFTKV_ENABLE_TELEMETRY
+    if (metrics_registry != nullptr) {
+      metrics_registry->RecordEvent(
+          telemetry::MetricsModule::kRaftKv);
+    }
+#endif
     proto::KvPutRequest request;
     if (!request.ParseFromString(frame.payload)) {
       done(Status::InvalidArgument("invalid put request"), nullptr);
@@ -483,6 +521,12 @@ struct KVServer::Impl
   }
 
   void HandleDelete(const RpcFrame& frame, RpcReplyCallback done) {
+#if RAFTKV_ENABLE_TELEMETRY
+    if (metrics_registry != nullptr) {
+      metrics_registry->RecordEvent(
+          telemetry::MetricsModule::kRaftKv);
+    }
+#endif
     proto::KvDeleteRequest request;
     if (!request.ParseFromString(frame.payload)) {
       done(Status::InvalidArgument("invalid delete request"), nullptr);
@@ -503,6 +547,12 @@ struct KVServer::Impl
 
   void HandleBatchWrite(
       const RpcFrame& frame, RpcReplyCallback done) {
+#if RAFTKV_ENABLE_TELEMETRY
+    if (metrics_registry != nullptr) {
+      metrics_registry->RecordEvent(
+          telemetry::MetricsModule::kRaftKv);
+    }
+#endif
     proto::KvBatchWriteRequest request;
     if (!request.ParseFromString(frame.payload)) {
       done(Status::InvalidArgument(
@@ -591,6 +641,12 @@ struct KVServer::Impl
   }
 
   void HandleGet(const RpcFrame& frame, RpcReplyCallback done) {
+#if RAFTKV_ENABLE_TELEMETRY
+    if (metrics_registry != nullptr) {
+      metrics_registry->RecordEvent(
+          telemetry::MetricsModule::kRaftKv);
+    }
+#endif
     proto::KvGetRequest request;
     if (!request.ParseFromString(frame.payload)) {
       done(Status::InvalidArgument("invalid get request"), nullptr);
@@ -720,6 +776,12 @@ struct KVServer::Impl
   }
 
   void HandleScan(const RpcFrame& frame, RpcReplyCallback done) {
+#if RAFTKV_ENABLE_TELEMETRY
+    if (metrics_registry != nullptr) {
+      metrics_registry->RecordEvent(
+          telemetry::MetricsModule::kRaftKv);
+    }
+#endif
     proto::KvScanRequest request;
     if (!request.ParseFromString(frame.payload)) {
       done(Status::InvalidArgument("invalid scan request"), nullptr);
@@ -812,6 +874,12 @@ struct KVServer::Impl
 
   void HandleStatus(
       const RpcFrame& frame, RpcReplyCallback done) {
+#if RAFTKV_ENABLE_TELEMETRY
+    if (metrics_registry != nullptr) {
+      metrics_registry->RecordEvent(
+          telemetry::MetricsModule::kRaftKv);
+    }
+#endif
     proto::KvStatusRequest request;
     if (!request.ParseFromString(frame.payload)) {
       done(Status::InvalidArgument("invalid status request"), nullptr);
@@ -849,6 +917,12 @@ struct KVServer::Impl
 
   void HandleAdmin(
       const RpcFrame& frame, RpcReplyCallback done) {
+#if RAFTKV_ENABLE_TELEMETRY
+    if (metrics_registry != nullptr) {
+      metrics_registry->RecordEvent(
+          telemetry::MetricsModule::kRaftKv);
+    }
+#endif
     proto::KvAdminRequest request;
     if (!request.ParseFromString(frame.payload)) {
       done(Status::InvalidArgument(
@@ -951,6 +1025,10 @@ struct KVServer::Impl
   bool stopping = false;
   bool stopped = false;
   Status stop_status;
+#if RAFTKV_ENABLE_TELEMETRY
+  KVStateMachine* state_machine = nullptr;
+  telemetry::MetricsRegistry* metrics_registry = nullptr;
+#endif
 };
 
 Status KVServer::Create(
@@ -977,6 +1055,7 @@ Status KVServer::Create(
   auto state_machine = std::make_unique<KVStateMachine>(
       lsm_tree.get(),
       JoinPath(options.data_directory, "session_table.bin"));
+  KVStateMachine* state_machine_pointer = state_machine.get();
   status = state_machine->LoadSessionTable();
   if (!status.ok()) {
     return status;
@@ -1037,7 +1116,7 @@ Status KVServer::Create(
   auto impl = std::make_shared<Impl>(
       loop, options.local_node, std::move(addresses),
       std::move(lsm_tree), std::move(rpc_server),
-      std::move(raft_node));
+      std::move(raft_node), state_machine_pointer);
   status = impl->RegisterClientRpcMethods();
   if (!status.ok()) {
     return status;
@@ -1067,5 +1146,12 @@ uint16_t KVServer::Port() const {
 RaftNodeStatus KVServer::GetRaftStatus() const {
   return impl_->GetRaftStatus();
 }
+
+#if RAFTKV_ENABLE_TELEMETRY
+void KVServer::SetMetricsRegistry(
+    telemetry::MetricsRegistry* metrics) {
+  impl_->SetMetricsRegistry(metrics);
+}
+#endif
 
 }  // namespace raftkv

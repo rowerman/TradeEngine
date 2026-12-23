@@ -1,6 +1,7 @@
 #include "raftkv/server/kv_state_machine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -15,10 +16,45 @@
 #include "rpc_kv.pb.h"
 #include "raftkv/rpc/kv_methods.h"
 
+#if RAFTKV_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace raftkv {
 namespace {
 
 namespace fs = std::filesystem;
+
+#if RAFTKV_ENABLE_TELEMETRY
+// 覆盖 Apply 的全部返回路径，统一记录一次应用耗时。
+class ApplyLatencyScope {
+ public:
+  explicit ApplyLatencyScope(
+      telemetry::MetricsRegistry* metrics)
+      : metrics_(metrics),
+        started_(metrics == nullptr
+                     ? std::chrono::steady_clock::time_point{}
+                     : std::chrono::steady_clock::now()) {}
+
+  ~ApplyLatencyScope() {
+    if (metrics_ == nullptr) {
+      return;
+    }
+    const uint64_t latency_ns =
+        static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - started_)
+                .count());
+    metrics_->RecordLatency(
+        telemetry::MetricsLatency::kRaftApply,
+        latency_ns);
+  }
+
+ private:
+  telemetry::MetricsRegistry* metrics_;
+  std::chrono::steady_clock::time_point started_;
+};
+#endif
 
 std::string JoinPath(const fs::path& parent, const char* child) {
   return (parent / child).string();
@@ -307,6 +343,9 @@ Status KVStateMachine::PersistSessionTable() {
 
 Status KVStateMachine::Apply(
     uint64_t, const std::string& command) {
+#if RAFTKV_ENABLE_TELEMETRY
+  const ApplyLatencyScope latency_scope(metrics_);
+#endif
   if (storage_ == nullptr) {
     return Status::InvalidArgument(
         "kv state machine storage is null");
@@ -397,6 +436,13 @@ Status KVStateMachine::Apply(
       decoded.client_id(), decoded.seq_num());
   return PersistSessionTable();
 }
+
+#if RAFTKV_ENABLE_TELEMETRY
+void KVStateMachine::SetMetricsRegistry(
+    telemetry::MetricsRegistry* metrics) {
+  metrics_ = metrics;
+}
+#endif
 
 Status KVStateMachine::TakeSnapshot(
     uint64_t, const std::string& directory) {

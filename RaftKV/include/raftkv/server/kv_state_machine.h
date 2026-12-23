@@ -8,6 +8,12 @@
 #include "raftkv/server/session_table.h"
 #include "raftkv/storage/lsm_tree.h"
 
+#if RAFTKV_ENABLE_TELEMETRY
+namespace telemetry {
+class MetricsRegistry;
+}
+#endif
+
 namespace raftkv {
 
 // 将已提交的 KV 命令幂等应用到存储引擎。
@@ -30,12 +36,20 @@ class KVStateMachine final : public StateMachine {
 
   Status LoadSnapshot(const std::string& directory) override;
 
+#if RAFTKV_ENABLE_TELEMETRY
+  // 注册表生命周期需覆盖状态机。
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics);
+#endif
+
  private:
   Status PersistSessionTable();
 
   StorageEngine* storage_;
   std::string session_table_path_;
   SessionTable session_table_;
+#if RAFTKV_ENABLE_TELEMETRY
+  telemetry::MetricsRegistry* metrics_ = nullptr;
+#endif
 };
 
 }  // namespace raftkv
