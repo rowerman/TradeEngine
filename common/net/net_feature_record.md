@@ -42,7 +42,7 @@
 - **文件位置**：`include/te/net/base/weak_callback.h`、`singleton.h`、`thread_local.h`、`thread_local_singleton.h`
 - **测试验收**：单测验证 `WeakCallback` 在对象销毁后不触发调用、`ThreadLocal` 多线程隔离与析构回收。
 
-### [ ] F1.5 `BlockingQueue`、`BoundedBlockingQueue` 与通用 `ThreadPool`
+### [x] F1.5 `BlockingQueue`、`BoundedBlockingQueue` 与通用 `ThreadPool`
 
 - **目标**：使用 `std::deque` + 环形缓冲替代 `boost::circular_buffer`，实现阻塞队列与可配置队列上限的计算型 `ThreadPool`（区别于 `EventLoopThreadPool`）。
 - **文件位置**：`include/te/net/base/blocking_queue.h`、`bounded_blocking_queue.h`、`thread_pool.h`、`src/base/thread_pool.cc`

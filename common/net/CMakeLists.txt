@@ -35,6 +35,7 @@ add_library(te_net STATIC
     src/base/log_stream.cc
     src/base/logging.cc
     src/base/thread.cc
+    src/base/thread_pool.cc
     src/base/timestamp.cc
     src/version.cc
 )
