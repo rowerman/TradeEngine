@@ -29,7 +29,7 @@
 - **文件位置**：`include/te/net/base/current_thread.h`、`thread.h`、`countdown_latch.h`、`src/base/*.cc`
 - **测试验收**：多线程并发验证 `Tid()` 唯一性、`Thread` 异常安全析构与 `CountDownLatch` 同步，TSan 零告警。
 
-### [ ] F1.3 `LogStream` 与同步前端 `Logging`
+### [x] F1.3 `LogStream` 与同步前端 `Logging`
 
 - **目标**：实现定长栈缓冲区 `FixedBuffer<N>`、零动态分配格式化流 `LogStream`（支持整数/浮点/指针/`std::string_view`）以及日志级别过滤 `LOG_TRACE`..`LOG_FATAL`。
 - **文件位置**：`include/te/net/base/log_stream.h`、`logging.h`、`src/base/log_stream.cc`、`logging.cc`
