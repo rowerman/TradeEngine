@@ -46,6 +46,15 @@ static_assert(std::is_trivially_copyable_v<SequencedCommand>);
 static_assert(sizeof(SequencedCommand) == 192);
 static_assert(alignof(SequencedCommand) == 64);
 
+// 可选可空观测回调，保持 MatchEngine 与 telemetry 零依赖解耦。
+struct MatchTelemetryHooks {
+  void* context{nullptr};
+  void (*on_event)(void* context,
+                   trading::TraceAndOrderMeta& meta){nullptr};
+  void (*on_backpressure)(void* context){nullptr};
+  void (*on_queue_depth)(void* context, std::size_t depth){nullptr};
+};
+
 // 订单入口适配器保持 Push(OrderCommand) 契约，同时允许运行时提交控制命令。
 template <std::size_t Capacity>
 class SequencerInputQueue {
@@ -66,6 +75,10 @@ class SequencerInputQueue {
   std::size_t PopBatch(std::vector<SequencerInput>& output,
                        std::size_t max_items) {
     return queue_.PopBatch(output, max_items);
+  }
+
+  [[nodiscard]] std::size_t ApproxSize() const noexcept {
+    return queue_.ApproxSize();
   }
 
  private:
@@ -105,6 +118,10 @@ class Sequencer {
 
   [[nodiscard]] static constexpr size_type shard_count() noexcept {
     return ShardCount;
+  }
+
+  void SetTelemetryHooks(MatchTelemetryHooks hooks) noexcept {
+    telemetry_hooks_ = hooks;
   }
 
   // 多个上游线程调用；入口满时返回 false，由调用方重试。
@@ -149,6 +166,10 @@ class Sequencer {
     const size_type batch_limit =
         std::min(max_commands, input_batch_.capacity());
     const size_type received = input_.PopBatch(input_batch_, batch_limit);
+    if (received > 0 && telemetry_hooks_.on_queue_depth != nullptr) {
+      telemetry_hooks_.on_queue_depth(telemetry_hooks_.context,
+                                      input_.ApproxSize());
+    }
 
     for (const SequencerInput& input : input_batch_) {
       const trading::SeqNum seq_num = next_seq_num_++;
@@ -161,6 +182,9 @@ class Sequencer {
       if (input.kind == SequencerCommandKind::kSessionTransition) {
         for (OutputQueue& target : shard_queues_) {
           while (!target.TryPush(sequenced)) {
+            if (telemetry_hooks_.on_backpressure != nullptr) {
+              telemetry_hooks_.on_backpressure(telemetry_hooks_.context);
+            }
             wait_.Wait();
           }
         }
@@ -168,6 +192,9 @@ class Sequencer {
         OutputQueue& target =
             shard_queues_[input.command.symbol_id % ShardCount];
         while (!target.TryPush(sequenced)) {
+          if (telemetry_hooks_.on_backpressure != nullptr) {
+            telemetry_hooks_.on_backpressure(telemetry_hooks_.context);
+          }
           wait_.Wait();
         }
       }
@@ -216,6 +243,7 @@ class Sequencer {
   std::atomic<trading::SeqNum> last_dispatched_seq_num_{0};
   std::vector<SequencerInput> input_batch_;
   trading::SpinWait wait_;
+  MatchTelemetryHooks telemetry_hooks_{};
 };
 
 }  // namespace matchcore

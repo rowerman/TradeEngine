@@ -149,6 +149,7 @@ struct FeedBridge::Impl {
   void Publish(const trading::MarketFeedFrame& frame) {
     if (closed_.load(std::memory_order_acquire)) {
       send_failures_.fetch_add(1, std::memory_order_relaxed);
+      NotifyBackpressure();
       return;
     }
 
@@ -156,12 +157,14 @@ struct FeedBridge::Impl {
     if (options_.mode == FeedBridgeMode::kInProcess) {
       output_.Publish(frame);
       published_frames_.fetch_add(1, std::memory_order_relaxed);
+      NotifyEvent();
       return;
     }
 
     // 回环协议沿用 FeedHub 的定长行情格式，只能承载当前 Egress 帧字段。
     if (frame.snapshot_id != 0) {
       unsupported_frames_.fetch_add(1, std::memory_order_relaxed);
+      NotifyBackpressure();
       return;
     }
     const feedhub::RawTickWire wire = EncodeFrame(frame);
@@ -173,6 +176,7 @@ struct FeedBridge::Impl {
     } else if (sendto(send_fd_, bytes.data(), bytes.size(), 0, nullptr,
                       0) != static_cast<ssize_t>(bytes.size())) {
       send_failures_.fetch_add(1, std::memory_order_relaxed);
+      NotifyBackpressure();
       return;
     } else {
       network_bytes_sent_.fetch_add(bytes.size(),
@@ -272,6 +276,7 @@ struct FeedBridge::Impl {
                MSG_NOSIGNAL);
       if (count <= 0) {
         send_failures_.fetch_add(1, std::memory_order_relaxed);
+        NotifyBackpressure();
         return false;
       }
       sent += static_cast<std::size_t>(count);
@@ -306,12 +311,14 @@ struct FeedBridge::Impl {
       if (count == 0) {
         if (!pending.empty()) {
           invalid_frames_.fetch_add(1, std::memory_order_relaxed);
+          NotifyBackpressure();
         }
         break;
       }
       if (count < 0) {
         if (errno != EINTR) {
           receive_failures_.fetch_add(1, std::memory_order_relaxed);
+          NotifyBackpressure();
           break;
         }
         continue;
@@ -329,11 +336,13 @@ struct FeedBridge::Impl {
       if (consumed == 0 &&
           pending.size() >= sizeof(feedhub::RawTickWire)) {
         invalid_frames_.fetch_add(1, std::memory_order_relaxed);
+        NotifyBackpressure();
         break;
       }
       pending.erase(
           pending.begin(),
           pending.begin() + static_cast<std::ptrdiff_t>(consumed));
+      NotifyQueueDepth(pending.size() / sizeof(feedhub::RawTickWire));
     }
     closed_.store(true, std::memory_order_release);
   }
@@ -345,6 +354,7 @@ struct FeedBridge::Impl {
       if (count <= 0) {
         if (count < 0 && errno != EINTR) {
           receive_failures_.fetch_add(1, std::memory_order_relaxed);
+          NotifyBackpressure();
         }
         break;
       }
@@ -367,6 +377,7 @@ struct FeedBridge::Impl {
           });
       if (consumed != datagram.size()) {
         invalid_frames_.fetch_add(1, std::memory_order_relaxed);
+        NotifyBackpressure();
       }
     }
     closed_.store(true, std::memory_order_release);
@@ -376,10 +387,32 @@ struct FeedBridge::Impl {
     trading::MarketFeedFrame frame;
     if (!DecodeFrame(wire, frame)) {
       invalid_frames_.fetch_add(1, std::memory_order_relaxed);
+      NotifyBackpressure();
       return;
     }
     output_.Publish(frame);
     decoded_frames_.fetch_add(1, std::memory_order_relaxed);
+    NotifyEvent();
+  }
+
+  void NotifyEvent() const noexcept {
+    if (options_.telemetry_hooks.on_event != nullptr) {
+      options_.telemetry_hooks.on_event(options_.telemetry_hooks.context);
+    }
+  }
+
+  void NotifyBackpressure() const noexcept {
+    if (options_.telemetry_hooks.on_backpressure != nullptr) {
+      options_.telemetry_hooks.on_backpressure(
+          options_.telemetry_hooks.context);
+    }
+  }
+
+  void NotifyQueueDepth(std::size_t depth) const noexcept {
+    if (options_.telemetry_hooks.on_queue_depth != nullptr) {
+      options_.telemetry_hooks.on_queue_depth(
+          options_.telemetry_hooks.context, depth);
+    }
   }
 
   FeedBridgeStats Stats() const noexcept {

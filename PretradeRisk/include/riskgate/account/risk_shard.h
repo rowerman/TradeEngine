@@ -41,6 +41,16 @@ using RiskShardTask =
     std::variant<trading::RiskOrderRequest, AccountTradeTask,
                  RiskOrderLifecycleEvent>;
 
+// 可选可空观测回调，保持 PretradeRisk 与 telemetry 零依赖解耦。
+struct RiskTelemetryHooks {
+  void* context{nullptr};
+  void (*on_decision)(void* context, std::uint64_t req_id,
+                      trading::TraceAndOrderMeta& meta,
+                      bool accepted){nullptr};
+  void (*on_backpressure)(void* context){nullptr};
+  void (*on_queue_depth)(void* context, std::size_t depth){nullptr};
+};
+
 template <typename Queue>
 concept RiskDecisionQueue = requires(Queue& queue,
                                      const trading::RiskDecision& decision) {
@@ -67,6 +77,10 @@ class RiskShard {
 
   RiskShard(const RiskShard&) = delete;
   RiskShard& operator=(const RiskShard&) = delete;
+
+  void SetTelemetryHooks(RiskTelemetryHooks hooks) noexcept {
+    telemetry_hooks_ = hooks;
+  }
 
   bool RegisterAccount(trading::AccountId account_id,
                        std::int64_t available_cash) {
@@ -109,6 +123,10 @@ class RiskShard {
   std::size_t ProcessAvailable(std::size_t max_requests) {
     const std::size_t received =
         input_.PopBatch(input_batch_, max_requests);
+    if (received > 0 && telemetry_hooks_.on_queue_depth != nullptr) {
+      telemetry_hooks_.on_queue_depth(telemetry_hooks_.context,
+                                      input_.ApproxSize());
+    }
     for (const RiskShardTask& task : input_batch_) {
       ProcessTask(task);
     }
@@ -176,6 +194,9 @@ class RiskShard {
 
   void PublishDecision(const trading::RiskDecision& decision) {
     while (!decisions_.Push(decision)) {
+      if (telemetry_hooks_.on_backpressure != nullptr) {
+        telemetry_hooks_.on_backpressure(telemetry_hooks_.context);
+      }
       wait_.Wait();
     }
     wait_.Reset();
@@ -187,7 +208,14 @@ class RiskShard {
           using Task = std::decay_t<decltype(value)>;
           if constexpr (std::is_same_v<Task,
                                       trading::RiskOrderRequest>) {
-            PublishDecision(Evaluate(value));
+            const trading::RiskDecision decision = Evaluate(value);
+            if (telemetry_hooks_.on_decision != nullptr) {
+              trading::TraceAndOrderMeta meta = value.command.meta;
+              telemetry_hooks_.on_decision(
+                  telemetry_hooks_.context, value.command.req_id,
+                  meta, decision.approved);
+            }
+            PublishDecision(decision);
           } else if constexpr (std::is_same_v<Task,
                                              AccountTradeTask>) {
             ApplyTrade(value);
@@ -265,6 +293,7 @@ class RiskShard {
                 PriceCageRule{}, SelfTradePreventionRule{},
                 BalanceRule{}};
   trading::SpinWait wait_;
+  RiskTelemetryHooks telemetry_hooks_{};
 };
 
 }  // namespace riskgate

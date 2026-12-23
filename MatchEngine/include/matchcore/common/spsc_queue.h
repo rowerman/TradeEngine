@@ -49,6 +49,12 @@ class alignas(64) SpscRingBuffer {
     return Capacity - 1;
   }
 
+  [[nodiscard]] size_type ApproxSize() const noexcept {
+    const size_type tail = tail_.load(std::memory_order_relaxed);
+    const size_type head = head_.load(std::memory_order_relaxed);
+    return tail >= head ? (tail - head) : 0;
+  }
+
   template <typename U>
     requires std::constructible_from<T, U&&>
   [[nodiscard]] bool TryPush(U&& value) noexcept(

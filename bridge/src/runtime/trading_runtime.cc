@@ -84,6 +84,65 @@ std::unique_ptr<telemetry::LatencyTracker> MakeLatencyTracker(
   }
   return std::make_unique<telemetry::LatencyTracker>();
 }
+
+FeedBridgeOptions MakeFeedBridgeOptions(
+    FeedBridgeMode mode, telemetry::MetricsRegistry* metrics) noexcept {
+  FeedBridgeOptions options{.mode = mode};
+  if (metrics != nullptr) {
+    options.telemetry_hooks = {
+        .context = metrics,
+        .on_event =
+            [](void* context) {
+              static_cast<telemetry::MetricsRegistry*>(context)
+                  ->RecordEvent(telemetry::MetricsModule::kFeedHub);
+            },
+        .on_backpressure =
+            [](void* context) {
+              static_cast<telemetry::MetricsRegistry*>(context)
+                  ->RecordBackpressure(
+                      telemetry::MetricsModule::kFeedHub);
+            },
+        .on_queue_depth =
+            [](void* context, std::size_t depth) {
+              static_cast<telemetry::MetricsRegistry*>(context)
+                  ->SetQueueDepth(telemetry::MetricsModule::kFeedHub,
+                                  depth);
+            },
+    };
+  }
+  return options;
+}
+
+class RiskTimestampTable {
+ public:
+  void Store(std::uint64_t req_id, std::uint64_t ts_risk_ns) {
+    if (req_id == 0 || ts_risk_ns == 0) {
+      return;
+    }
+    std::lock_guard lock(mutex_);
+    timestamps_.insert_or_assign(req_id, ts_risk_ns);
+  }
+
+  std::uint64_t Take(std::uint64_t req_id) {
+    std::lock_guard lock(mutex_);
+    const auto it = timestamps_.find(req_id);
+    if (it == timestamps_.end()) {
+      return 0;
+    }
+    const std::uint64_t ts = it->second;
+    timestamps_.erase(it);
+    return ts;
+  }
+
+  void Erase(std::uint64_t req_id) {
+    std::lock_guard lock(mutex_);
+    timestamps_.erase(req_id);
+  }
+
+ private:
+  std::mutex mutex_;
+  std::unordered_map<std::uint64_t, std::uint64_t> timestamps_;
+};
 #endif
 
 std::unique_ptr<matchcore::AsyncSnapshotWriter> MakeSnapshotWriter(
@@ -147,15 +206,40 @@ std::uint64_t FastJournalInitialSequence(
 
 class RuntimeMatchCoreSink final : public oms::MatchCoreCommandSink {
  public:
-  explicit RuntimeMatchCoreSink(RiskGateway& risk_gateway)
-      : risk_gateway_(risk_gateway) {}
+  explicit RuntimeMatchCoreSink(
+      RiskGateway& risk_gateway
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+      ,
+      RiskTimestampTable* risk_timestamps = nullptr
+#endif
+      )
+      : risk_gateway_(risk_gateway)
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+        ,
+        risk_timestamps_(risk_timestamps)
+#endif
+  {}
 
   bool Publish(const trading::OrderCommand& command) override {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    if (risk_timestamps_ != nullptr && command.meta.ts_risk_ns == 0) {
+      if (const std::uint64_t ts_risk_ns =
+              risk_timestamps_->Take(command.req_id);
+          ts_risk_ns != 0) {
+        trading::OrderCommand stamped = command;
+        stamped.meta.ts_risk_ns = ts_risk_ns;
+        return risk_gateway_.PublishToMatchCore(stamped);
+      }
+    }
+#endif
     return risk_gateway_.PublishToMatchCore(command);
   }
 
  private:
   RiskGateway& risk_gateway_;
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  RiskTimestampTable* risk_timestamps_{nullptr};
+#endif
 };
 
 class RuntimeOmsEventSink final : public matchcore::MatchEventSink {
@@ -356,10 +440,20 @@ struct TradingRuntime::Impl {
          matchcore::SnapshotPersistenceSink* persistence,
          std::size_t snapshot_interval,
          trading::SessionPhase initial_session_phase,
-         CallAuctionWaiter& call_auction_waiter)
+         CallAuctionWaiter& call_auction_waiter
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+         ,
+         RiskTimestampTable* risk_timestamps = nullptr
+#endif
+         )
         : sequencer(first_order_seq_num),
           risk_gateway(config_store, sequencer.input_queue()),
-          matchcore_sink(risk_gateway),
+          matchcore_sink(risk_gateway
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+                         ,
+                         risk_timestamps
+#endif
+                         ),
           order_pipeline(
               idempotency, pending_risk,
               [this](const trading::RiskOrderRequest& request) {
@@ -455,8 +549,15 @@ struct TradingRuntime::Impl {
                              ),
         idempotency(idempotency_store, order_id_allocator),
         pending_risk(),
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+        latency_tracker_(MakeLatencyTracker(options.telemetry)),
+        metrics_(options.telemetry.metrics),
+        feed_bridge(feed_bus, MakeFeedBridgeOptions(
+                                  options.feed_transport, metrics_)),
+#else
         feed_bridge(feed_bus,
                     {.mode = options.feed_transport}),
+#endif
         oms_event_sink(report_dispatcher, trade_volume_mutex,
                        matchcore_trade_qty
 #if TRADEBRIDGE_ENABLE_TELEMETRY
@@ -480,7 +581,12 @@ struct TradingRuntime::Impl {
             trade_id_allocator, options.first_order_seq_num,
             options.first_feed_seq_num, snapshot_writer.get(),
             options.match_snapshot_interval,
-            options.initial_session_phase, call_auction_waiter)),
+            options.initial_session_phase, call_auction_waiter
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+            ,
+            latency_tracker_ != nullptr ? &risk_timestamps_ : nullptr
+#endif
+            )),
         gap_detector(std::make_unique<feedhub::GapDetector>(
             options.first_feed_seq_num)),
         initial_order_seq_num(options.first_order_seq_num),
@@ -488,13 +594,110 @@ struct TradingRuntime::Impl {
         cursor{
             .next_order_seq_num = options.first_order_seq_num,
             .next_feed_seq_num = options.first_feed_seq_num,
-        }
+        } {
 #if TRADEBRIDGE_ENABLE_TELEMETRY
-        ,
-        latency_tracker_(MakeLatencyTracker(options.telemetry)),
-        metrics_(options.telemetry.metrics)
+    InstallCoreTelemetryHooks(*core);
 #endif
-  {}
+  }
+
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  void InstallCoreTelemetryHooks(Core& target_core) {
+    if (latency_tracker_ == nullptr && metrics_ == nullptr) {
+      return;
+    }
+
+    riskgate::RiskTelemetryHooks risk_hooks{};
+    risk_hooks.context = this;
+    risk_hooks.on_decision = [](void* context, std::uint64_t req_id,
+                                trading::TraceAndOrderMeta& meta,
+                                bool accepted) {
+      auto* self = static_cast<Impl*>(context);
+      if (self->latency_tracker_ != nullptr) {
+        self->latency_tracker_->RecordStage(
+            meta, telemetry::Stage::kRisk);
+        if (meta.ts_ingress_ns > 0 &&
+            meta.ts_risk_ns >= meta.ts_ingress_ns) {
+          const std::uint64_t risk_ns =
+              meta.ts_risk_ns - meta.ts_ingress_ns;
+          {
+            std::lock_guard lock(self->latency_histograms_mutex_);
+            self->latency_histograms_.Record(
+                telemetry::LatencyMetric::kRisk, risk_ns);
+          }
+          if (self->metrics_ != nullptr) {
+            self->metrics_->RecordLatency(
+                telemetry::MetricsLatency::kRisk, risk_ns);
+          }
+        }
+        if (accepted && meta.ts_risk_ns > 0) {
+          self->risk_timestamps_.Store(req_id, meta.ts_risk_ns);
+        }
+      }
+      if (self->metrics_ != nullptr) {
+        self->metrics_->RecordEvent(
+            telemetry::MetricsModule::kRiskGate);
+        self->metrics_->RecordRiskDecision(accepted);
+      }
+    };
+    if (metrics_ != nullptr) {
+      risk_hooks.on_backpressure = [](void* context) {
+        static_cast<Impl*>(context)->metrics_->RecordBackpressure(
+            telemetry::MetricsModule::kRiskGate);
+      };
+      risk_hooks.on_queue_depth = [](void* context,
+                                     std::size_t depth) {
+        static_cast<Impl*>(context)->metrics_->SetQueueDepth(
+            telemetry::MetricsModule::kRiskGate, depth);
+      };
+    }
+    target_core.risk_gateway.SetTelemetryHooks(risk_hooks);
+
+    matchcore::MatchTelemetryHooks match_hooks{};
+    match_hooks.context = this;
+    match_hooks.on_event = [](void* context,
+                              trading::TraceAndOrderMeta& meta) {
+      auto* self = static_cast<Impl*>(context);
+      if (self->latency_tracker_ != nullptr) {
+        self->latency_tracker_->RecordStage(
+            meta, telemetry::Stage::kMatch);
+        if (meta.ts_risk_ns > 0 &&
+            meta.ts_match_ns >= meta.ts_risk_ns) {
+          const std::uint64_t match_ns =
+              meta.ts_match_ns - meta.ts_risk_ns;
+          {
+            std::lock_guard lock(self->latency_histograms_mutex_);
+            self->latency_histograms_.Record(
+                telemetry::LatencyMetric::kMatch, match_ns);
+          }
+          if (self->metrics_ != nullptr) {
+            self->metrics_->RecordLatency(
+                telemetry::MetricsLatency::kMatch, match_ns);
+          }
+        }
+      }
+      if (self->metrics_ != nullptr) {
+        self->metrics_->RecordEvent(
+            telemetry::MetricsModule::kMatchCore);
+      }
+    };
+    if (metrics_ != nullptr) {
+      match_hooks.on_backpressure = [](void* context) {
+        static_cast<Impl*>(context)->metrics_->RecordBackpressure(
+            telemetry::MetricsModule::kMatchCore);
+      };
+      match_hooks.on_queue_depth = [](void* context,
+                                      std::size_t depth) {
+        static_cast<Impl*>(context)->metrics_->SetQueueDepth(
+            telemetry::MetricsModule::kMatchCore, depth);
+      };
+    }
+    target_core.sequencer.SetTelemetryHooks(match_hooks);
+    for (const std::unique_ptr<MatchShard>& shard :
+         target_core.shards) {
+      shard->SetTelemetryHooks(match_hooks);
+    }
+  }
+#endif
 
 #if TRADEBRIDGE_ENABLE_TELEMETRY
   std::size_t OmsQueueDepth() const noexcept {
@@ -704,27 +907,42 @@ struct TradingRuntime::Impl {
   raftproxy::Task<void> RunSubmission(
       oms::OrderSubmitRequest request,
       std::shared_ptr<SubmissionState> state) {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    const std::uint64_t req_id = request.command.req_id;
+#endif
     try {
       oms::OrderPipelineResult result =
           co_await core->order_pipeline.Submit(std::move(request));
 #if TRADEBRIDGE_ENABLE_TELEMETRY
       if (latency_tracker_ != nullptr) {
+        if (result.status != oms::OrderPipelineStatus::kAccepted) {
+          risk_timestamps_.Erase(req_id);
+        }
         latency_tracker_->RecordStage(
             result.meta, telemetry::Stage::kEgress);
-        {
-          std::lock_guard lock(latency_histograms_mutex_);
-          latency_histograms_.Record(result.meta);
-        }
-        if (metrics_ != nullptr && result.meta.ts_ingress_ns > 0 &&
+        if (result.meta.ts_ingress_ns > 0 &&
             result.meta.ts_egress_ns >= result.meta.ts_ingress_ns) {
-          metrics_->RecordLatency(
-              telemetry::MetricsLatency::kEndToEnd,
-              result.meta.ts_egress_ns - result.meta.ts_ingress_ns);
+          const std::uint64_t e2e_ns =
+              result.meta.ts_egress_ns - result.meta.ts_ingress_ns;
+          {
+            std::lock_guard lock(latency_histograms_mutex_);
+            latency_histograms_.Record(
+                telemetry::LatencyMetric::kEndToEnd, e2e_ns);
+          }
+          if (metrics_ != nullptr) {
+            metrics_->RecordLatency(
+                telemetry::MetricsLatency::kEndToEnd, e2e_ns);
+          }
         }
       }
 #endif
       state->promise.set_value(std::move(result));
     } catch (...) {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+      if (latency_tracker_ != nullptr) {
+        risk_timestamps_.Erase(req_id);
+      }
+#endif
       state->promise.set_exception(std::current_exception());
     }
     EndSubmission();
@@ -766,10 +984,25 @@ struct TradingRuntime::Impl {
           feed_cursor->TryRead(frame);
       if (status == feedhub::BroadcastReadStatus::kRead) {
         ProcessFrame(frame);
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+        if (metrics_ != nullptr) {
+          const std::uint64_t write_seq = feed_bus.write_seq();
+          const std::uint64_t read_seq = feed_cursor->read_seq();
+          metrics_->SetQueueDepth(
+              telemetry::MetricsModule::kFeedHub,
+              write_seq > read_seq ? (write_seq - read_seq) : 0);
+        }
+#endif
         continue;
       }
       if (status == feedhub::BroadcastReadStatus::kOverrun) {
         feed_overruns.fetch_add(1, std::memory_order_relaxed);
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+        if (metrics_ != nullptr) {
+          metrics_->RecordBackpressure(
+              telemetry::MetricsModule::kFeedHub);
+        }
+#endif
         continue;
       }
       if (feed_bridge.IsClosed()) {
@@ -786,6 +1019,12 @@ struct TradingRuntime::Impl {
     if (gap_detector->OnSequence(frame.feed_seq_num) ==
         feedhub::GapStatus::kGapDetected) {
       feed_gaps.fetch_add(1, std::memory_order_relaxed);
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+      if (metrics_ != nullptr) {
+        metrics_->RecordBackpressure(
+            telemetry::MetricsModule::kFeedHub);
+      }
+#endif
     }
 
     std::lock_guard lock(feed_mutex);
@@ -994,7 +1233,15 @@ struct TradingRuntime::Impl {
           trade_id_allocator_, next_order_seq_num,
           next_feed_seq_num, snapshot_writer.get(),
           match_snapshot_interval, session_fsm.phase(),
-          call_auction_waiter);
+          call_auction_waiter
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+          ,
+          latency_tracker_ != nullptr ? &risk_timestamps_ : nullptr
+#endif
+      );
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+      InstallCoreTelemetryHooks(*rebuilt);
+#endif
     } catch (...) {
       return false;
     }
@@ -1301,6 +1548,14 @@ struct TradingRuntime::Impl {
   oms::IdempotencyGuard idempotency;
   oms::PendingRiskTable pending_risk;
 
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  std::unique_ptr<telemetry::LatencyTracker> latency_tracker_;
+  telemetry::MetricsRegistry* metrics_{nullptr};
+  mutable std::mutex latency_histograms_mutex_;
+  telemetry::LatencyHistogramSet latency_histograms_;
+  RiskTimestampTable risk_timestamps_;
+#endif
+
   FeedBus feed_bus;
   FeedBridge feed_bridge;
   mutable std::mutex trade_volume_mutex;
@@ -1324,13 +1579,6 @@ struct TradingRuntime::Impl {
   const trading::SeqNum initial_order_seq_num;
   const trading::SeqNum initial_feed_seq_num;
   TradingRuntimeRecoveryCursor cursor;
-
-#if TRADEBRIDGE_ENABLE_TELEMETRY
-  std::unique_ptr<telemetry::LatencyTracker> latency_tracker_;
-  telemetry::MetricsRegistry* metrics_{nullptr};
-  mutable std::mutex latency_histograms_mutex_;
-  telemetry::LatencyHistogramSet latency_histograms_;
-#endif
 
   mutable std::mutex feed_mutex;
   std::unordered_map<trading::SymbolId,

@@ -84,6 +84,11 @@ class MatchingShard {
     call_auction_completion_ = std::move(sink);
   }
 
+  void SetTelemetryHooks(MatchTelemetryHooks hooks) noexcept {
+    telemetry_hooks_ = hooks;
+    sink_.SetTelemetryHooks(hooks);
+  }
+
   // 启动前安装恢复后的订单簿和已有快照世代。
   void RestoreBook(trading::SymbolId symbol_id,
                    std::unique_ptr<Book> book,
@@ -125,6 +130,10 @@ class MatchingShard {
       }
       return false;
     }
+    if (telemetry_hooks_.on_queue_depth != nullptr) {
+      telemetry_hooks_.on_queue_depth(telemetry_hooks_.context,
+                                      input_.ApproxSize());
+    }
 
     if (sequenced.kind ==
         SequencerCommandKind::kSessionTransition) {
@@ -155,7 +164,9 @@ class MatchingShard {
     }
 
     sink_.SetSequence(sequenced.seq_num);
+    sink_.SetCommandMeta(sequenced.command.meta);
     ProcessOrderCommand(sequenced);
+    sink_.SetCommandMeta(trading::TraceAndOrderMeta{});
     last_seq_num_.store(sequenced.seq_num, std::memory_order_relaxed);
     processed_count_.fetch_add(1, std::memory_order_relaxed);
     ++commands_since_snapshot_;
@@ -235,8 +246,40 @@ class MatchingShard {
       seq_num_ = seq_num;
     }
 
+    void SetCommandMeta(
+        const trading::TraceAndOrderMeta& meta) noexcept {
+      current_meta_ = meta;
+    }
+
+    void SetTelemetryHooks(MatchTelemetryHooks hooks) noexcept {
+      telemetry_hooks_ = hooks;
+    }
+
     void OnMatchEvent(const trading::MatchEvent& event) {
-      Push({.seq_num = seq_num_, .payload = event});
+      if (telemetry_hooks_.on_event == nullptr &&
+          current_meta_.ts_ingress_ns == 0 &&
+          current_meta_.ts_risk_ns == 0) {
+        Push({.seq_num = seq_num_, .payload = event});
+        return;
+      }
+      trading::MatchEvent stamped = event;
+      std::visit(
+          [this](auto& payload) {
+            if (payload.meta.ts_ingress_ns == 0 &&
+                current_meta_.ts_ingress_ns != 0) {
+              payload.meta.ts_ingress_ns = current_meta_.ts_ingress_ns;
+            }
+            if (payload.meta.ts_risk_ns == 0 &&
+                current_meta_.ts_risk_ns != 0) {
+              payload.meta.ts_risk_ns = current_meta_.ts_risk_ns;
+            }
+            if (telemetry_hooks_.on_event != nullptr) {
+              telemetry_hooks_.on_event(telemetry_hooks_.context,
+                                        payload.meta);
+            }
+          },
+          stamped);
+      Push({.seq_num = seq_num_, .payload = stamped});
     }
 
     void OnL2Delta(const trading::L2LevelDelta& delta) {
@@ -244,8 +287,11 @@ class MatchingShard {
     }
 
    private:
-    void Push(ShardOutput output) {
-      while (!output_.TryPush(std::move(output))) {
+    void Push(const ShardOutput& output) {
+      while (!output_.TryPush(output)) {
+        if (telemetry_hooks_.on_backpressure != nullptr) {
+          telemetry_hooks_.on_backpressure(telemetry_hooks_.context);
+        }
         wait_.Wait();
       }
       wait_.Reset();
@@ -253,7 +299,9 @@ class MatchingShard {
 
     OutputQueue& output_;
     trading::SeqNum seq_num_{0};
+    trading::TraceAndOrderMeta current_meta_{};
     trading::SpinWait wait_;
+    MatchTelemetryHooks telemetry_hooks_{};
   };
 
   [[nodiscard]] Book& BookFor(trading::SymbolId symbol_id) {
@@ -297,6 +345,7 @@ class MatchingShard {
 
   void ProcessCallAuction(const SequencedCommand& sequenced) {
     sink_.SetSequence(sequenced.seq_num);
+    sink_.SetCommandMeta(trading::TraceAndOrderMeta{});
     CallAuctionResult result;
     const trading::OrderCommand& command = sequenced.command;
     const auto book = books_.find(command.symbol_id);
@@ -417,6 +466,7 @@ class MatchingShard {
   std::atomic<size_type> processed_count_{0};
   std::atomic<trading::SeqNum> last_seq_num_{0};
   trading::SpinWait wait_;
+  MatchTelemetryHooks telemetry_hooks_{};
 };
 
 }  // namespace matchcore

@@ -20,8 +20,16 @@ enum class FeedBridgeMode : std::uint8_t {
   kLoopbackUdp,
 };
 
+struct FeedTelemetryHooks {
+  void* context{nullptr};
+  void (*on_event)(void* context){nullptr};
+  void (*on_backpressure)(void* context){nullptr};
+  void (*on_queue_depth)(void* context, std::size_t depth){nullptr};
+};
+
 struct FeedBridgeOptions {
   FeedBridgeMode mode{FeedBridgeMode::kInProcess};
+  FeedTelemetryHooks telemetry_hooks{};
 };
 
 struct FeedBridgeStats {

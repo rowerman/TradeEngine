@@ -53,6 +53,13 @@ class RiskGateway : public MatchEventRouter {
 
   ~RiskGateway() override { Stop(); }
 
+  void SetTelemetryHooks(RiskTelemetryHooks hooks) noexcept {
+    telemetry_hooks_ = hooks;
+    for (const std::unique_ptr<Shard>& shard : shards_) {
+      shard->SetTelemetryHooks(hooks);
+    }
+  }
+
   static constexpr std::size_t ShardIndexForAccount(
       trading::AccountId account_id) noexcept {
     return account_id % ShardCount;
@@ -203,6 +210,9 @@ class RiskGateway : public MatchEventRouter {
       return false;
     }
     while (!matchcore_input_.Push(command)) {
+      if (telemetry_hooks_.on_backpressure != nullptr) {
+        telemetry_hooks_.on_backpressure(telemetry_hooks_.context);
+      }
       if (!started_.load(std::memory_order_acquire) ||
           stopped_.load(std::memory_order_acquire)) {
         return false;
@@ -235,11 +245,18 @@ class RiskGateway : public MatchEventRouter {
     ShardQueue& queue =
         shard_inputs_[ShardIndexForAccount(account_id)];
     while (!queue.Push(task)) {
+      if (telemetry_hooks_.on_backpressure != nullptr) {
+        telemetry_hooks_.on_backpressure(telemetry_hooks_.context);
+      }
       if (!started_.load(std::memory_order_acquire) ||
           stopped_.load(std::memory_order_acquire)) {
         return false;
       }
       std::this_thread::yield();
+    }
+    if (telemetry_hooks_.on_queue_depth != nullptr) {
+      telemetry_hooks_.on_queue_depth(telemetry_hooks_.context,
+                                      queue.ApproxSize());
     }
     return true;
   }
@@ -252,6 +269,7 @@ class RiskGateway : public MatchEventRouter {
   std::array<std::jthread, ShardCount> workers_;
   std::atomic<bool> started_{false};
   std::atomic<bool> stopped_{false};
+  RiskTelemetryHooks telemetry_hooks_{};
 };
 
 }  // namespace riskgate

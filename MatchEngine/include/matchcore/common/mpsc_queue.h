@@ -39,7 +39,7 @@ class alignas(64) MpscQueue {
   MpscQueue& operator=(MpscQueue&&) = delete;
 
   ~MpscQueue() {
-    auto position = dequeue_position_;
+    auto position = dequeue_position_.load(std::memory_order_relaxed);
     while (true) {
       Cell& cell = CellAt(position);
       if (cell.sequence.load(std::memory_order_acquire) != position + 1) {
@@ -57,6 +57,12 @@ class alignas(64) MpscQueue {
 
   [[nodiscard]] static constexpr size_type usable_capacity() noexcept {
     return Capacity;
+  }
+
+  [[nodiscard]] size_type ApproxSize() const noexcept {
+    const size_type enq = enqueue_position_.load(std::memory_order_relaxed);
+    const size_type deq = dequeue_position_.load(std::memory_order_relaxed);
+    return enq >= deq ? (enq - deq) : 0;
   }
 
   // 队列满时返回 false；成功预约的槽位不会因构造异常而留下空洞。
@@ -89,7 +95,7 @@ class alignas(64) MpscQueue {
     requires std::assignable_from<T&, T&&> &&
              std::is_nothrow_assignable_v<T&, T&&>
   {
-    const auto position = dequeue_position_;
+    const auto position = dequeue_position_.load(std::memory_order_relaxed);
     Cell& cell = CellAt(position);
     if (cell.sequence.load(std::memory_order_acquire) != position + 1) {
       return false;
@@ -99,7 +105,7 @@ class alignas(64) MpscQueue {
     value = std::move(*data);
     std::destroy_at(data);
     cell.sequence.store(position + Capacity, std::memory_order_release);
-    dequeue_position_ = position + 1;
+    dequeue_position_.store(position + 1, std::memory_order_relaxed);
     return true;
   }
 
@@ -114,7 +120,7 @@ class alignas(64) MpscQueue {
       output.reserve(max_batch);
     }
 
-    auto position = dequeue_position_;
+    auto position = dequeue_position_.load(std::memory_order_relaxed);
     size_type count = 0;
     while (count < max_batch) {
       Cell& cell = CellAt(position);
@@ -130,7 +136,7 @@ class alignas(64) MpscQueue {
       ++count;
     }
 
-    dequeue_position_ = position;
+    dequeue_position_.store(position, std::memory_order_relaxed);
     return count;
   }
 
@@ -155,7 +161,7 @@ class alignas(64) MpscQueue {
   std::array<Cell, Capacity> cells_{};
 
   // 唯一消费者独占出口位置。
-  alignas(64) size_type dequeue_position_{0};
+  alignas(64) std::atomic<size_type> dequeue_position_{0};
 };
 
 }  // namespace matchcore

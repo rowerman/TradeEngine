@@ -737,6 +737,107 @@ TEST(TradingRuntimeTest, OmsIngressEgressLatencyAndMetrics) {
   EXPECT_EQ(metrics.LatencySampleCount(telemetry::MetricsLatency::kEndToEnd),
             kOrderCount);
 }
+
+TEST(TradingRuntimeTest, FullPipelineTelemetryHooksAndRiskRejections) {
+  telemetry::MetricsRegistry metrics;
+  tradebridge::TradingRuntimeOptions options;
+  options.telemetry.metrics = &metrics;
+  options.telemetry.enable_latency_tracking = true;
+  options.telemetry.use_rdtsc = false;
+
+  Harness harness(options);
+  tradebridge::TradingRuntime& runtime = harness.runtime_;
+  ASSERT_TRUE(runtime.RegisterAccount(kBuyerAccount, 100'000'000'000));
+  ASSERT_TRUE(runtime.RegisterAccount(kSellerAccount, 0));
+  ASSERT_TRUE(runtime.SetAvailablePosition(kSellerAccount, kSymbolId, 100));
+  ASSERT_TRUE(runtime.Start());
+
+  constexpr std::size_t kAcceptedCount = 10;
+  constexpr std::size_t kRejectedCount = 4;
+  std::vector<std::future<oms::OrderPipelineResult>> futures;
+  futures.reserve(kAcceptedCount + kRejectedCount);
+
+  for (std::uint64_t req_id = 1; req_id <= kAcceptedCount; ++req_id) {
+    const bool is_sell = (req_id % 2 == 1);
+    futures.push_back(runtime.Submit(NewOrder(
+        req_id, is_sell ? kSellerAccount : kBuyerAccount,
+        is_sell ? trading::Side::kSell : trading::Side::kBuy,
+        trading::OrderType::kLimit, trading::ToFixedPrice(10.0))));
+  }
+
+  // 提交超出涨停价（11.0）的限价买单，触发 RiskGate 拒单。
+  for (std::uint64_t index = 0; index < kRejectedCount; ++index) {
+    futures.push_back(runtime.Submit(NewOrder(
+        100 + index, kBuyerAccount, trading::Side::kBuy,
+        trading::OrderType::kLimit, trading::ToFixedPrice(12.0))));
+  }
+
+  for (std::size_t index = 0; index < futures.size(); ++index) {
+    ASSERT_EQ(futures[index].wait_for(std::chrono::seconds(20)),
+              std::future_status::ready);
+    const oms::OrderPipelineResult result = futures[index].get();
+    if (index < kAcceptedCount) {
+      EXPECT_EQ(result.status, oms::OrderPipelineStatus::kAccepted);
+    } else {
+      EXPECT_EQ(result.status, oms::OrderPipelineStatus::kRiskRejected);
+    }
+  }
+
+  runtime.Shutdown();
+
+  const std::size_t total_decisions = kAcceptedCount + kRejectedCount;
+  EXPECT_EQ(metrics.LatencySampleCount(telemetry::MetricsLatency::kRisk),
+            total_decisions);
+  EXPECT_GE(metrics.LatencySampleCount(telemetry::MetricsLatency::kMatch),
+            kAcceptedCount);
+  EXPECT_EQ(metrics.LatencySampleCount(telemetry::MetricsLatency::kEndToEnd),
+            total_decisions);
+
+  std::ostringstream oss;
+  runtime.ExportLatencyReport(oss);
+  const std::string report = oss.str();
+  EXPECT_NE(report.find("| T_risk | " + std::to_string(total_decisions) + " |"),
+            std::string::npos)
+      << report;
+  EXPECT_NE(report.find("| T_match | "), std::string::npos) << report;
+  EXPECT_EQ(report.find("| T_match | 0 |"), std::string::npos) << report;
+  EXPECT_NE(report.find("| T_e2e | " + std::to_string(total_decisions) + " |"),
+            std::string::npos)
+      << report;
+
+  const std::string prometheus = metrics.ExportPrometheus();
+  EXPECT_NE(prometheus.find(
+                "tradeengine_module_events_total{module=\"riskgate\"} " +
+                std::to_string(total_decisions) + "\n"),
+            std::string::npos)
+      << prometheus;
+  EXPECT_EQ(prometheus.find(
+                "tradeengine_module_events_total{module=\"matchcore\"} 0\n"),
+            std::string::npos)
+      << prometheus;
+  EXPECT_NE(prometheus.find(
+                "tradeengine_module_events_total{module=\"matchcore\"} "),
+            std::string::npos)
+      << prometheus;
+  EXPECT_EQ(prometheus.find(
+                "tradeengine_module_events_total{module=\"feedhub\"} 0\n"),
+            std::string::npos)
+      << prometheus;
+  EXPECT_NE(prometheus.find(
+                "tradeengine_module_events_total{module=\"feedhub\"} "),
+            std::string::npos)
+      << prometheus;
+  EXPECT_NE(prometheus.find(
+                "tradeengine_risk_decisions_total " +
+                std::to_string(total_decisions) + "\n"),
+            std::string::npos)
+      << prometheus;
+  EXPECT_NE(prometheus.find(
+                "tradeengine_risk_rejections_total " +
+                std::to_string(kRejectedCount) + "\n"),
+            std::string::npos)
+      << prometheus;
+}
 #endif
 
 }  // namespace
