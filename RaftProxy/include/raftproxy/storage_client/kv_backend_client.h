@@ -17,6 +17,12 @@ namespace raftkv {
 class EventLoop;
 }
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+namespace telemetry {
+class MetricsRegistry;
+}
+#endif
+
 namespace raftproxy {
 
 class RegionCache;
@@ -110,6 +116,11 @@ class KvBackendClient {
 
   KvBackendClient(const KvBackendClient&) = delete;
   KvBackendClient& operator=(const KvBackendClient&) = delete;
+
+#if RAFTPROXY_ENABLE_TELEMETRY
+  // 必须在开始处理 RPC 前设置；注册表生命周期需覆盖客户端。
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics);
+#endif
 
   // 物理 Key 同时作为路由 Key。
   Task<StatusOr<KvResponse>> ExecuteOnKey(

@@ -18,6 +18,9 @@ struct ProxyConfig {
   std::size_t rate_capacity{100000};
   double rate_refill{100000.0};
   std::uint64_t lock_ttl_ms{3000};
+  std::string metrics_bind{"127.0.0.1"};
+  std::uint16_t metrics_port{0};
+  int metrics_nice{19};
 };
 
 raftkv::Status ParseProxyCommandLine(

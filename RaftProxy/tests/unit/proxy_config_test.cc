@@ -102,5 +102,43 @@ TEST(ProxyConfigTest, RejectsConflictingEndpointSources) {
             raftkv::Code::kInvalidArgument);
 }
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+TEST(ProxyConfigTest, ParsesMetricsOptionsInBothForms) {
+  std::vector<std::string> storage;
+  std::vector<char*> arguments = Arguments(
+      {"raftproxy", "--pd=127.0.0.1:19001", "--metrics-bind",
+       "0.0.0.0", "--metrics-port", "9103", "--metrics-nice=10"},
+      &storage);
+  ProxyConfig config;
+  bool help = false;
+  const raftkv::Status status =
+      ParseProxyCommandLine(
+          static_cast<int>(arguments.size()),
+          arguments.data(), &config, &help);
+  ASSERT_TRUE(status.ok()) << status.ToString();
+  EXPECT_EQ(config.metrics_bind, "0.0.0.0");
+  EXPECT_EQ(config.metrics_port, 9103U);
+  EXPECT_EQ(config.metrics_nice, 10);
+}
+#else
+TEST(ProxyConfigTest, RejectsMetricsPortWhenTelemetryIsDisabled) {
+  std::vector<std::string> storage;
+  std::vector<char*> arguments = Arguments(
+      {"raftproxy", "--pd=127.0.0.1:19001", "--metrics-port",
+       "9103"},
+      &storage);
+  ProxyConfig config;
+  bool help = false;
+  const raftkv::Status status =
+      ParseProxyCommandLine(
+          static_cast<int>(arguments.size()),
+          arguments.data(), &config, &help);
+  EXPECT_EQ(status.code(), raftkv::Code::kInvalidArgument);
+  EXPECT_NE(
+      status.ToString().find("RAFTPROXY_ENABLE_TELEMETRY"),
+      std::string::npos);
+}
+#endif
+
 }  // namespace
 }  // namespace raftproxy

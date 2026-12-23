@@ -14,6 +14,12 @@
 #include "raftproxy/txn/lock_resolver.h"
 #include "raftproxy/txn/txn_context.h"
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+namespace telemetry {
+class MetricsRegistry;
+}
+#endif
+
 namespace raftproxy {
 
 class KvBackendClient;
@@ -94,6 +100,11 @@ class TxnCoordinator {
   TxnCoordinator(const TxnCoordinator&) = delete;
   TxnCoordinator& operator=(const TxnCoordinator&) = delete;
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+  // 必须在开始处理事务前设置；注册表生命周期需覆盖协调器。
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics);
+#endif
+
   // 并发抢占全部 Key 的 Lock 并写入待提交 Data。
   Task<raftkv::Status> Prewrite(TxnContext* ctx);
 
@@ -106,6 +117,10 @@ class TxnCoordinator {
       const std::vector<std::string>& keys);
 
  private:
+#if RAFTPROXY_ENABLE_TELEMETRY
+  Task<raftkv::Status> PrewriteInternal(TxnContext* ctx);
+  Task<raftkv::Status> CommitInternal(TxnContext* ctx);
+#endif
   Task<raftkv::Status> RollbackKeysInternal(
       std::uint64_t start_ts,
       const std::vector<std::string>& keys);
@@ -114,6 +129,9 @@ class TxnCoordinator {
   TxnCoordinatorBackend* backend_;
   TxnLockResolver* lock_resolver_;
   TxnCoordinatorOptions options_;
+#if RAFTPROXY_ENABLE_TELEMETRY
+  telemetry::MetricsRegistry* metrics_ = nullptr;
+#endif
 };
 
 }  // namespace raftproxy

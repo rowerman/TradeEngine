@@ -24,6 +24,12 @@
 #include "raftproxy/protocol/resp_value.h"
 #include "raftproxy/server/rate_limiter.h"
 #include "raftproxy/server/session_handler.h"
+#include "raftproxy/storage_client/kv_backend_client.h"
+#include "raftproxy/txn/txn_coordinator.h"
+
+#if RAFTPROXY_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
 
 namespace raftproxy {
 
@@ -105,6 +111,21 @@ class ProxyServer::Impl {
 
   uint16_t Port() const { return tcp_server_.Port(); }
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+  void SetMetricsRegistry(
+      telemetry::MetricsRegistry* metrics,
+      TxnCoordinator* coordinator,
+      KvBackendClient* backend) {
+    metrics_ = metrics;
+    if (coordinator != nullptr) {
+      coordinator->SetMetricsRegistry(metrics);
+    }
+    if (backend != nullptr) {
+      backend->SetMetricsRegistry(metrics);
+    }
+  }
+#endif
+
  private:
   class ConnectionState
       : public std::enable_shared_from_this<ConnectionState> {
@@ -114,11 +135,17 @@ class ProxyServer::Impl {
         raftkv::TcpConnectionPtr connection,
         std::unique_ptr<SessionHandler> handler,
         TokenBucketRateLimiter* rate_limiter,
+#if RAFTPROXY_ENABLE_TELEMETRY
+        Impl* owner,
+#endif
         std::function<void()> remove_callback)
         : loop_(loop),
           connection_(std::move(connection)),
           handler_(std::move(handler)),
           rate_limiter_(rate_limiter),
+#if RAFTPROXY_ENABLE_TELEMETRY
+          owner_(owner),
+#endif
           remove_callback_(std::move(remove_callback)) {}
 
     void OnMessage(raftkv::Buffer* input) {
@@ -188,6 +215,62 @@ class ProxyServer::Impl {
       drain_task_->Resume();
     }
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+    class CommandScopeGuard {
+     public:
+      explicit CommandScopeGuard(Impl* owner)
+          : owner_(owner), metrics_(owner->metrics_) {
+        if (metrics_ == nullptr) {
+          return;
+        }
+        const std::uint64_t depth =
+            owner_->inflight_commands_.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+        metrics_->SetQueueDepth(
+            telemetry::MetricsModule::kRaftProxy, depth);
+        active_.store(true, std::memory_order_relaxed);
+      }
+
+      ~CommandScopeGuard() {
+        // 协程中途销毁时只回收计数，不伪造命令结果。
+        if (active_.exchange(false, std::memory_order_relaxed)) {
+          Release();
+        }
+      }
+
+      CommandScopeGuard(const CommandScopeGuard&) = delete;
+      CommandScopeGuard& operator=(const CommandScopeGuard&) = delete;
+      CommandScopeGuard(CommandScopeGuard&&) = delete;
+      CommandScopeGuard& operator=(CommandScopeGuard&&) = delete;
+
+      void Finish(bool succeeded) {
+        if (!active_.exchange(false, std::memory_order_relaxed)) {
+          return;
+        }
+        if (succeeded) {
+          metrics_->RecordEvent(telemetry::MetricsModule::kRaftProxy);
+        } else {
+          metrics_->RecordBackpressure(
+              telemetry::MetricsModule::kRaftProxy);
+        }
+        Release();
+      }
+
+     private:
+      void Release() {
+        const std::uint64_t depth =
+            owner_->inflight_commands_.fetch_sub(
+                1, std::memory_order_relaxed) - 1;
+        metrics_->SetQueueDepth(
+            telemetry::MetricsModule::kRaftProxy, depth);
+      }
+
+      Impl* owner_;
+      telemetry::MetricsRegistry* metrics_;
+      std::atomic_bool active_{false};
+    };
+#endif
+
     Task<void> Drain() {
       while (!closing_ && connection_->Connected() &&
              !commands_.empty()) {
@@ -195,8 +278,14 @@ class ProxyServer::Impl {
         commands_.pop_front();
 
         RespValue response;
+#if RAFTPROXY_ENABLE_TELEMETRY
+        CommandScopeGuard command_scope(owner_);
+#endif
         if (rate_limiter_ != nullptr && !rate_limiter_->Allow()) {
           response = MakeError("ERR rate limit exceeded");
+#if RAFTPROXY_ENABLE_TELEMETRY
+          command_scope.Finish(false);
+#endif
         } else {
           try {
             response = co_await handler_->Execute(command);
@@ -208,6 +297,10 @@ class ProxyServer::Impl {
             response = MakeError(
                 "ERR session execution failed");
           }
+#if RAFTPROXY_ENABLE_TELEMETRY
+          command_scope.Finish(
+              response.type != RespType::kError);
+#endif
         }
         Send(response);
       }
@@ -242,6 +335,9 @@ class ProxyServer::Impl {
     raftkv::TcpConnectionPtr connection_;
     std::unique_ptr<SessionHandler> handler_;
     TokenBucketRateLimiter* rate_limiter_;
+#if RAFTPROXY_ENABLE_TELEMETRY
+    Impl* owner_;
+#endif
     std::function<void()> remove_callback_;
     std::deque<RespValue> commands_;
     std::optional<Task<void>> drain_task_;
@@ -284,6 +380,9 @@ class ProxyServer::Impl {
     const std::string connection_name = connection->Name();
     auto session = std::make_shared<ConnectionState>(
         loop_, connection, std::move(handler), rate_limiter_,
+#if RAFTPROXY_ENABLE_TELEMETRY
+        this,
+#endif
         [this, connection_name] {
           std::lock_guard<std::mutex> lock(sessions_mutex_);
           sessions_.erase(connection_name);
@@ -332,6 +431,11 @@ class ProxyServer::Impl {
   SessionFactory session_factory_;
   TokenBucketRateLimiter* rate_limiter_;
   raftkv::TcpServer tcp_server_;
+#if RAFTPROXY_ENABLE_TELEMETRY
+  // 连接状态先析构，让仍在协程中的守卫可以释放计数。
+  telemetry::MetricsRegistry* metrics_ = nullptr;
+  std::atomic<std::uint64_t> inflight_commands_{0};
+#endif
   std::mutex sessions_mutex_;
   SessionMap sessions_;
   std::atomic<bool> started_{false};
@@ -352,6 +456,15 @@ ProxyServer::ProxyServer(
           rate_limiter)) {}
 
 ProxyServer::~ProxyServer() = default;
+
+#if RAFTPROXY_ENABLE_TELEMETRY
+void ProxyServer::SetMetricsRegistry(
+    telemetry::MetricsRegistry* metrics,
+    TxnCoordinator* coordinator,
+    KvBackendClient* backend) {
+  impl_->SetMetricsRegistry(metrics, coordinator, backend);
+}
+#endif
 
 raftkv::Status ProxyServer::Start() {
   return impl_->Start();

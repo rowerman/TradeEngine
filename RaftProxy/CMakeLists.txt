@@ -24,6 +24,9 @@ option(ENABLE_TSAN "启用 ThreadSanitizer" OFF)
 option(RAFTPROXY_ENABLE_FULL_CLUSTER_TEST
   "启用真实三件套故障与压测测试" ON
 )
+option(RAFTPROXY_ENABLE_TELEMETRY
+  "Enable telemetry::core metrics integration" OFF
+)
 
 if(ENABLE_ASAN AND ENABLE_TSAN)
   message(FATAL_ERROR "ENABLE_ASAN 与 ENABLE_TSAN 不能同时启用")
@@ -67,6 +70,27 @@ endif()
 find_package(Protobuf REQUIRED)
 find_package(GTest REQUIRED)
 find_package(Threads REQUIRED)
+
+if(RAFTPROXY_ENABLE_TELEMETRY AND NOT TARGET telemetry::core)
+  set(RAFTPROXY_BUILD_TESTING_WAS_DEFINED FALSE)
+  if(DEFINED BUILD_TESTING)
+    set(RAFTPROXY_BUILD_TESTING_WAS_DEFINED TRUE)
+    set(RAFTPROXY_BUILD_TESTING_SAVED "${BUILD_TESTING}")
+  endif()
+  set(BUILD_TESTING OFF)
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../telemetry"
+    "${CMAKE_CURRENT_BINARY_DIR}/_deps/telemetry"
+    EXCLUDE_FROM_ALL
+  )
+  if(RAFTPROXY_BUILD_TESTING_WAS_DEFINED)
+    set(BUILD_TESTING "${RAFTPROXY_BUILD_TESTING_SAVED}")
+  else()
+    unset(BUILD_TESTING)
+  endif()
+  unset(RAFTPROXY_BUILD_TESTING_SAVED)
+  unset(RAFTPROXY_BUILD_TESTING_WAS_DEFINED)
+endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV/CMakeLists.txt")
   set(RAFTKV_DEFAULT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV")
@@ -187,6 +211,15 @@ target_compile_options(raftproxy_options INTERFACE
   -Wextra
   -Wpedantic
 )
+if(RAFTPROXY_ENABLE_TELEMETRY)
+  target_compile_definitions(raftproxy_options INTERFACE
+    RAFTPROXY_ENABLE_TELEMETRY=1
+  )
+else()
+  target_compile_definitions(raftproxy_options INTERFACE
+    RAFTPROXY_ENABLE_TELEMETRY=0
+  )
+endif()
 
 if(ENABLE_ASAN)
   target_compile_options(raftproxy_options INTERFACE
@@ -373,6 +406,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/txn/mvcc_codec.cc")
     raftproxy_region_cache
     raftproxy_storage_client
   )
+  if(RAFTPROXY_ENABLE_TELEMETRY)
+    target_link_libraries(raftproxy_txn PRIVATE telemetry::core)
+  endif()
 
   add_executable(mvcc_codec_test
     tests/unit/mvcc_codec_test.cc
@@ -561,6 +597,9 @@ target_link_libraries(raftproxy_storage_client PUBLIC
   raftproxy_region_cache
   raftproxy_circuit_breaker
 )
+if(RAFTPROXY_ENABLE_TELEMETRY)
+  target_link_libraries(raftproxy_storage_client PRIVATE telemetry::core)
+endif()
 
 add_executable(kv_backend_client_test
   tests/unit/kv_backend_client_test.cc
@@ -603,6 +642,9 @@ target_link_libraries(raftproxy_server PUBLIC
   raftproxy_storage_client
   raftproxy_txn
 )
+if(RAFTPROXY_ENABLE_TELEMETRY)
+  target_link_libraries(raftproxy_server PRIVATE telemetry::core)
+endif()
 
 add_executable(command_dispatcher_test
   tests/unit/command_dispatcher_test.cc
@@ -719,6 +761,23 @@ add_executable(raftproxy
 target_link_libraries(raftproxy PRIVATE
   raftproxy_server
 )
+if(RAFTPROXY_ENABLE_TELEMETRY)
+  target_link_libraries(raftproxy PRIVATE telemetry::core)
+
+  add_executable(raftproxy_telemetry_test
+    tests/unit/raftproxy_telemetry_test.cc
+  )
+  target_link_libraries(raftproxy_telemetry_test PRIVATE
+    raftproxy_server
+    telemetry::core
+    GTest::gtest_main
+  )
+  add_test(
+    NAME raftproxy_telemetry_test
+    COMMAND raftproxy_telemetry_test
+  )
+  set_tests_properties(raftproxy_telemetry_test PROPERTIES TIMEOUT 30)
+endif()
 
 if(RAFTPROXY_ENABLE_FULL_CLUSTER_TEST)
   add_executable(full_cluster_txn_test

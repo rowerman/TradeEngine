@@ -17,6 +17,10 @@
 #include "raftproxy/route/region_cache.h"
 #include "raftproxy/txn/mvcc_codec.h"
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace raftproxy {
 namespace {
 
@@ -445,8 +449,35 @@ TxnCoordinator::TxnCoordinator(
   }
 }
 
+#if RAFTPROXY_ENABLE_TELEMETRY
 Task<raftkv::Status> TxnCoordinator::Prewrite(
     TxnContext* ctx) {
+  const bool measured = metrics_ != nullptr;
+  std::chrono::steady_clock::time_point started;
+  if (measured) {
+    started = std::chrono::steady_clock::now();
+  }
+  const raftkv::Status status = co_await PrewriteInternal(ctx);
+  if (measured && !status.ok()) {
+    const auto elapsed = std::chrono::duration_cast<
+        std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - started);
+    metrics_->RecordLatency(
+        telemetry::MetricsLatency::kStorageTxn,
+        static_cast<std::uint64_t>(elapsed.count()));
+    metrics_->RecordEvent(telemetry::MetricsModule::kRaftProxy);
+    metrics_->RecordBackpressure(
+        telemetry::MetricsModule::kRaftProxy);
+  }
+  co_return status;
+}
+
+Task<raftkv::Status> TxnCoordinator::PrewriteInternal(
+    TxnContext* ctx) {
+#else
+Task<raftkv::Status> TxnCoordinator::Prewrite(
+    TxnContext* ctx) {
+#endif
   if (ctx == nullptr || !ctx->active()) {
     co_return raftkv::Status::InvalidArgument(
         "Prewrite 需要活动事务");
@@ -505,8 +536,37 @@ Task<raftkv::Status> TxnCoordinator::Prewrite(
   co_return raftkv::Status::OK();
 }
 
+#if RAFTPROXY_ENABLE_TELEMETRY
 Task<raftkv::Status> TxnCoordinator::Commit(
     TxnContext* ctx) {
+  const bool measured = metrics_ != nullptr;
+  std::chrono::steady_clock::time_point started;
+  if (measured) {
+    started = std::chrono::steady_clock::now();
+  }
+  const raftkv::Status status = co_await CommitInternal(ctx);
+  if (measured) {
+    const auto elapsed = std::chrono::duration_cast<
+        std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - started);
+    metrics_->RecordLatency(
+        telemetry::MetricsLatency::kStorageTxn,
+        static_cast<std::uint64_t>(elapsed.count()));
+    metrics_->RecordEvent(telemetry::MetricsModule::kRaftProxy);
+    if (!status.ok()) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftProxy);
+    }
+  }
+  co_return status;
+}
+
+Task<raftkv::Status> TxnCoordinator::CommitInternal(
+    TxnContext* ctx) {
+#else
+Task<raftkv::Status> TxnCoordinator::Commit(
+    TxnContext* ctx) {
+#endif
   if (ctx == nullptr || !ctx->active()) {
     co_return raftkv::Status::InvalidArgument(
         "Commit 需要活动事务");
@@ -594,5 +654,12 @@ Task<void> TxnCoordinator::RollbackKeys(
   static_cast<void>(
       co_await RollbackKeysInternal(start_ts, keys));
 }
+
+#if RAFTPROXY_ENABLE_TELEMETRY
+void TxnCoordinator::SetMetricsRegistry(
+    telemetry::MetricsRegistry* metrics) {
+  metrics_ = metrics;
+}
+#endif
 
 }  // namespace raftproxy

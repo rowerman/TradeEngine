@@ -19,6 +19,11 @@
 #include "raftproxy/txn/lock_resolver.h"
 #include "raftproxy/txn/txn_coordinator.h"
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+#include "telemetry/metrics_http_server.h"
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace {
 
 class TsoTimestampOracle final : public raftproxy::TxnTimestampOracle {
@@ -66,6 +71,10 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+  std::unique_ptr<telemetry::MetricsRegistry> metrics_registry;
+  std::unique_ptr<telemetry::MetricsHttpServer> metrics_server;
+#endif
   raftkv::EventLoop loop;
   raftproxy::PdClientOptions pd_options;
   pd_options.endpoint = config.pd_endpoint;
@@ -103,9 +112,37 @@ int main(int argc, char** argv) {
       },
       &rate_limiter);
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+  if (config.metrics_port > 0) {
+    metrics_registry =
+        std::make_unique<telemetry::MetricsRegistry>();
+    telemetry::MetricsHttpServerOptions metrics_options;
+    metrics_options.bind_address = config.metrics_bind;
+    metrics_options.port = config.metrics_port;
+    metrics_options.nice_value = config.metrics_nice;
+    metrics_server =
+        std::make_unique<telemetry::MetricsHttpServer>(
+            *metrics_registry, std::move(metrics_options));
+    if (!metrics_server->Start()) {
+      std::cerr
+          << "failed to start metrics HTTP server on "
+          << config.metrics_bind << ":" << config.metrics_port
+          << '\n';
+      pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
+      return 1;
+    }
+    server.SetMetricsRegistry(
+        metrics_registry.get(), &coordinator, &kv_client);
+  }
+#endif
   const raftkv::Status start_status = server.Start();
   if (!start_status.ok()) {
     std::cerr << start_status.ToString() << '\n';
+#if RAFTPROXY_ENABLE_TELEMETRY
+    if (metrics_server != nullptr) {
+      metrics_server->Stop();
+    }
+#endif
     pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
     return 1;
   }
@@ -121,6 +158,11 @@ int main(int argc, char** argv) {
   loop.Loop();
 
   server.RequestStop();
+#if RAFTPROXY_ENABLE_TELEMETRY
+  if (metrics_server != nullptr) {
+    metrics_server->Stop();
+  }
+#endif
   signal_thread.join();
   pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
   return 0;

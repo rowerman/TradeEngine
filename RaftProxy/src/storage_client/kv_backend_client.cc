@@ -25,6 +25,10 @@
 #include "raftproxy/route/region_cache.h"
 #include "raftproxy/storage_client/rpc_awaiter.h"
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+#include "telemetry/metrics_registry.h"
+#endif
+
 namespace raftproxy {
 namespace {
 
@@ -286,6 +290,17 @@ raftkv::Status ValidateConditions(
   return raftkv::Status::OK();
 }
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+template <typename T>
+bool IsBackendFailure(const StatusOr<T>& result) {
+  if (!result.ok()) {
+    return true;
+  }
+  return result.value().status != KvResponseStatus::kOk &&
+         result.value().status != KvResponseStatus::kNotFound;
+}
+#endif
+
 raftkv::proto::KvWriteConditionType ToProtoConditionType(
     KvConditionType type) {
   switch (type) {
@@ -324,6 +339,21 @@ class KvBackendClient::Impl {
     }
     ValidateOptions(options_);
   }
+
+#if RAFTPROXY_ENABLE_TELEMETRY
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics) {
+    metrics_ = metrics;
+  }
+
+  bool HasMetrics() const { return metrics_ != nullptr; }
+
+  void RecordBackpressure() {
+    if (metrics_ != nullptr) {
+      metrics_->RecordBackpressure(
+          telemetry::MetricsModule::kRaftProxy);
+    }
+  }
+#endif
 
   Task<StatusOr<KvResponse>> ExecuteOnKey(
       std::string_view routing_key,
@@ -387,6 +417,11 @@ class KvBackendClient::Impl {
       }
       StoreChannel* store = store_result.value();
       if (!store->breaker.AllowRequest()) {
+#if RAFTPROXY_ENABLE_TELEMETRY
+        if (!last_attempt) {
+          RecordBackpressure();
+        }
+#endif
         if (last_attempt) {
           co_return raftkv::Status::Timeout(
               "RaftKV Store 熔断中: " + address);
@@ -560,6 +595,11 @@ class KvBackendClient::Impl {
       }
       StoreChannel* store = store_result.value();
       if (!store->breaker.AllowRequest()) {
+#if RAFTPROXY_ENABLE_TELEMETRY
+        if (!last_attempt) {
+          RecordBackpressure();
+        }
+#endif
         if (last_attempt) {
           co_return raftkv::Status::Timeout(
               "RaftKV Store 熔断中: " + address);
@@ -727,6 +767,11 @@ class KvBackendClient::Impl {
       }
       StoreChannel* store = store_result.value();
       if (!store->breaker.AllowRequest()) {
+#if RAFTPROXY_ENABLE_TELEMETRY
+        if (!last_attempt) {
+          RecordBackpressure();
+        }
+#endif
         if (last_attempt) {
           co_return raftkv::Status::Timeout(
               "RaftKV Store 熔断中: " + address);
@@ -872,6 +917,11 @@ class KvBackendClient::Impl {
       }
       StoreChannel* store = store_result.value();
       if (!store->breaker.AllowRequest()) {
+#if RAFTPROXY_ENABLE_TELEMETRY
+        if (!last_attempt) {
+          RecordBackpressure();
+        }
+#endif
         if (last_attempt) {
           co_return raftkv::Status::Timeout(
               "RaftKV Store 熔断中: " + address);
@@ -1252,6 +1302,9 @@ class KvBackendClient::Impl {
   WriteGate write_gate_;
   std::unordered_map<std::string, std::unique_ptr<StoreChannel>>
       stores_;
+#if RAFTPROXY_ENABLE_TELEMETRY
+  telemetry::MetricsRegistry* metrics_ = nullptr;
+#endif
 };
 
 KvBackendClient::KvBackendClient(
@@ -1262,6 +1315,13 @@ KvBackendClient::KvBackendClient(
           loop, region_cache, std::move(options))) {}
 
 KvBackendClient::~KvBackendClient() = default;
+
+#if RAFTPROXY_ENABLE_TELEMETRY
+void KvBackendClient::SetMetricsRegistry(
+    telemetry::MetricsRegistry* metrics) {
+  impl_->SetMetricsRegistry(metrics);
+}
+#endif
 
 Task<StatusOr<KvResponse>> KvBackendClient::ExecuteOnKey(
     std::string_view key,
@@ -1278,14 +1338,27 @@ Task<StatusOr<KvResponse>> KvBackendClient::ExecuteOnKey(
     KvOperation operation,
     std::string_view value,
     bool linearizable) {
-  co_return co_await impl_->ExecuteOnKey(
-      routing_key, key, operation, value, linearizable);
+  StatusOr<KvResponse> result =
+      co_await impl_->ExecuteOnKey(
+          routing_key, key, operation, value, linearizable);
+#if RAFTPROXY_ENABLE_TELEMETRY
+  if (impl_->HasMetrics() && IsBackendFailure(result)) {
+    impl_->RecordBackpressure();
+  }
+#endif
+  co_return result;
 }
 
 Task<StatusOr<KvResponse>> KvBackendClient::ExecuteBatchWrite(
     std::vector<KvWriteEntry> writes) {
-  co_return co_await impl_->ExecuteBatchWrite(
-      std::move(writes));
+  StatusOr<KvResponse> result =
+      co_await impl_->ExecuteBatchWrite(std::move(writes));
+#if RAFTPROXY_ENABLE_TELEMETRY
+  if (impl_->HasMetrics() && IsBackendFailure(result)) {
+    impl_->RecordBackpressure();
+  }
+#endif
+  co_return result;
 }
 
 Task<StatusOr<KvResponse>>
@@ -1293,8 +1366,15 @@ KvBackendClient::ExecuteCheckAndBatchWrite(
     std::string_view routing_key,
     std::vector<KvWriteEntry> writes,
     std::vector<KvCondition> conditions) {
-  co_return co_await impl_->ExecuteCheckAndBatchWrite(
-      routing_key, std::move(writes), std::move(conditions));
+  StatusOr<KvResponse> result =
+      co_await impl_->ExecuteCheckAndBatchWrite(
+          routing_key, std::move(writes), std::move(conditions));
+#if RAFTPROXY_ENABLE_TELEMETRY
+  if (impl_->HasMetrics() && IsBackendFailure(result)) {
+    impl_->RecordBackpressure();
+  }
+#endif
+  co_return result;
 }
 
 Task<StatusOr<KvScanResult>> KvBackendClient::ExecuteScan(
@@ -1310,8 +1390,15 @@ Task<StatusOr<KvScanResult>> KvBackendClient::ExecuteScan(
     std::string_view start_key,
     std::string_view end_key,
     std::size_t limit) {
-  co_return co_await impl_->ExecuteScan(
-      routing_key, start_key, end_key, limit);
+  StatusOr<KvScanResult> result =
+      co_await impl_->ExecuteScan(
+          routing_key, start_key, end_key, limit);
+#if RAFTPROXY_ENABLE_TELEMETRY
+  if (impl_->HasMetrics() && IsBackendFailure(result)) {
+    impl_->RecordBackpressure();
+  }
+#endif
+  co_return result;
 }
 
 }  // namespace raftproxy

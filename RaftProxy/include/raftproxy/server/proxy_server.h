@@ -13,10 +13,18 @@ namespace raftkv {
 class EventLoop;
 }
 
+#if RAFTPROXY_ENABLE_TELEMETRY
+namespace telemetry {
+class MetricsRegistry;
+}
+#endif
+
 namespace raftproxy {
 
+class KvBackendClient;
 class SessionHandler;
 class TokenBucketRateLimiter;
+class TxnCoordinator;
 
 struct ProxyServerOptions {
   std::string listen_ip = "127.0.0.1";
@@ -38,6 +46,13 @@ class ProxyServer {
 
   ProxyServer(const ProxyServer&) = delete;
   ProxyServer& operator=(const ProxyServer&) = delete;
+
+#if RAFTPROXY_ENABLE_TELEMETRY
+  // 必须在 Start 前设置，并同时覆盖已创建的协调器和后端客户端。
+  void SetMetricsRegistry(telemetry::MetricsRegistry* metrics,
+                          TxnCoordinator* coordinator,
+                          KvBackendClient* backend);
+#endif
 
   raftkv::Status Start();
 

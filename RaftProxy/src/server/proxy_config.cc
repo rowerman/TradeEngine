@@ -152,6 +152,26 @@ raftkv::Status ApplyConfigValue(
     }
     return raftkv::Status::OK();
   }
+  if (key == "metrics_bind") {
+    config->metrics_bind = std::string(value);
+    return raftkv::Status::OK();
+  }
+  if (key == "metrics_port") {
+    std::uint32_t port = 0;
+    if (!ParseInteger(value, &port) || port > 65535) {
+      return raftkv::Status::InvalidArgument(
+          "raftproxy metrics_port is invalid");
+    }
+    config->metrics_port = static_cast<std::uint16_t>(port);
+    return raftkv::Status::OK();
+  }
+  if (key == "metrics_nice") {
+    if (!ParseInteger(value, &config->metrics_nice)) {
+      return raftkv::Status::InvalidArgument(
+          "raftproxy metrics_nice is invalid");
+    }
+    return raftkv::Status::OK();
+  }
   return raftkv::Status::InvalidArgument(
       "raftproxy config key is unknown: " + key);
 }
@@ -165,7 +185,8 @@ void PrintProxyUsage(const char* program) {
       << " [--pd-endpoints=HOST:PORT,...]"
       << " [--listen-ip=IP] [--port=PORT]"
       << " [--rate-capacity=N] [--rate-refill=N]"
-      << " [--lock-ttl-ms=N]\n";
+      << " [--lock-ttl-ms=N] [--metrics-bind=ADDR]"
+      << " [--metrics-port=PORT] [--metrics-nice=N]\n";
 }
 
 raftkv::Status ParseProxyCommandLine(
@@ -250,13 +271,24 @@ raftkv::Status ParseProxyCommandLine(
           "raftproxy option must start with --");
     }
     const std::size_t separator = argument.find('=');
-    if (separator == std::string_view::npos ||
-        separator == 2 || separator + 1 == argument.size()) {
-      return raftkv::Status::InvalidArgument(
-          "raftproxy option format is invalid");
+    std::string_view name;
+    std::string_view value;
+    if (separator == std::string_view::npos) {
+      if (index + 1 >= argc || argv[index + 1] == nullptr) {
+        return raftkv::Status::InvalidArgument(
+            "raftproxy option value is missing: " +
+            std::string(argument));
+      }
+      name = argument.substr(2);
+      value = argv[++index];
+    } else {
+      if (separator == 2 || separator + 1 == argument.size()) {
+        return raftkv::Status::InvalidArgument(
+            "raftproxy option format is invalid");
+      }
+      name = argument.substr(2, separator - 2);
+      value = argument.substr(separator + 1);
     }
-    const std::string_view name = argument.substr(2, separator - 2);
-    const std::string_view value = argument.substr(separator + 1);
     std::string key(name);
     if (key == "pd") {
       key = "pd_endpoint";
@@ -270,6 +302,12 @@ raftkv::Status ParseProxyCommandLine(
       key = "rate_refill";
     } else if (key == "lock-ttl-ms") {
       key = "lock_ttl_ms";
+    } else if (key == "metrics-bind") {
+      key = "metrics_bind";
+    } else if (key == "metrics-port") {
+      key = "metrics_port";
+    } else if (key == "metrics-nice") {
+      key = "metrics_nice";
     }
     const std::string seen_key =
         key == "pd_endpoint" || key == "pd_endpoints"
@@ -287,6 +325,12 @@ raftkv::Status ParseProxyCommandLine(
     }
   }
 
+#if !RAFTPROXY_ENABLE_TELEMETRY
+  if (parsed.metrics_port > 0) {
+    return raftkv::Status::InvalidArgument(
+        "--metrics-port requires RAFTPROXY_ENABLE_TELEMETRY=ON");
+  }
+#endif
   if ((parsed.pd_endpoint.empty() &&
        parsed.pd_endpoints.empty()) ||
       (!parsed.pd_endpoint.empty() &&
