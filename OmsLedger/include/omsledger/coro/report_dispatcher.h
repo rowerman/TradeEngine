@@ -71,6 +71,8 @@ class ReportDispatcher {
 
   // 队列满时无锁退避等待；按值接收以复制调用方事件。
   void Enqueue(trading::MatchEvent event);
+  // 队列满时无锁退避等待，返回本次入队发生的背压重试次数。
+  std::uint64_t EnqueueCountingBackpressure(trading::MatchEvent event);
   // 非阻塞读取队首事件。
   [[nodiscard]] bool TryPop(trading::MatchEvent& event);
   // 无数据时自旋退避，收到停止请求后返回空值。

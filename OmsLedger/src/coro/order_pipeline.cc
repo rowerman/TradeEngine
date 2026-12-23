@@ -52,6 +52,7 @@ OrderPipelineResult Rejected(OrderPipelineStatus status,
       .status = status,
       .order_id = command.order_id,
       .risk_decision = decision,
+      .meta = command.meta,
   };
 }
 
@@ -142,6 +143,7 @@ raftproxy::Task<OrderPipelineResult> OrderCoroPipeline::Submit(
 
   result.status = OrderPipelineStatus::kAccepted;
   result.risk_decision = decision;
+  result.meta = command.meta;
   co_return result;
 }
 

@@ -681,4 +681,62 @@ TEST(TradingRuntimeTest, TelemetryOptionsAndExportLatencyReport) {
   }
 }
 
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+TEST(TradingRuntimeTest, OmsIngressEgressLatencyAndMetrics) {
+  telemetry::MetricsRegistry metrics;
+  tradebridge::TradingRuntimeOptions options;
+  options.telemetry.metrics = &metrics;
+  options.telemetry.enable_latency_tracking = true;
+  options.telemetry.use_rdtsc = false;
+
+  Harness harness(options);
+  tradebridge::TradingRuntime& runtime = harness.runtime_;
+  ASSERT_TRUE(runtime.RegisterAccount(kBuyerAccount, 100'000'000'000));
+  ASSERT_TRUE(runtime.RegisterAccount(kSellerAccount, 0));
+  ASSERT_TRUE(runtime.SetAvailablePosition(kSellerAccount, kSymbolId, 100));
+  ASSERT_TRUE(runtime.Start());
+
+  constexpr std::size_t kOrderCount = 12;
+  std::vector<std::future<oms::OrderPipelineResult>> futures;
+  futures.reserve(kOrderCount);
+  for (std::uint64_t req_id = 1; req_id <= kOrderCount; ++req_id) {
+    const bool is_sell = (req_id % 2 == 1);
+    futures.push_back(runtime.Submit(NewOrder(
+        req_id, is_sell ? kSellerAccount : kBuyerAccount,
+        is_sell ? trading::Side::kSell : trading::Side::kBuy,
+        trading::OrderType::kLimit, trading::ToFixedPrice(10.0))));
+  }
+
+  for (auto& future : futures) {
+    ASSERT_EQ(future.wait_for(std::chrono::seconds(20)),
+              std::future_status::ready);
+    const oms::OrderPipelineResult result = future.get();
+    EXPECT_EQ(result.status, oms::OrderPipelineStatus::kAccepted);
+    EXPECT_GT(result.meta.ts_ingress_ns, 0U);
+    EXPECT_GE(result.meta.ts_egress_ns, result.meta.ts_ingress_ns);
+  }
+
+  runtime.Shutdown();
+
+  std::ostringstream oss;
+  runtime.ExportLatencyReport(oss);
+  const std::string report = oss.str();
+  EXPECT_NE(report.find("| T_e2e | " + std::to_string(kOrderCount) + " |"),
+            std::string::npos)
+      << report;
+
+  const std::string prometheus = metrics.ExportPrometheus();
+  EXPECT_NE(prometheus.find(
+                "tradeengine_module_events_total{module=\"oms\"} " +
+                std::to_string(kOrderCount) + "\n"),
+            std::string::npos)
+      << prometheus;
+  EXPECT_NE(prometheus.find("tradeengine_queue_depth{module=\"oms\"} 0\n"),
+            std::string::npos)
+      << prometheus;
+  EXPECT_EQ(metrics.LatencySampleCount(telemetry::MetricsLatency::kEndToEnd),
+            kOrderCount);
+}
+#endif
+
 }  // namespace

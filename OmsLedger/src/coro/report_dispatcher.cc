@@ -146,10 +146,18 @@ const OrderStateMachine* ReportDispatcher::FindOrder(
 }
 
 void ReportDispatcher::Enqueue(trading::MatchEvent event) {
+  static_cast<void>(EnqueueCountingBackpressure(std::move(event)));
+}
+
+std::uint64_t ReportDispatcher::EnqueueCountingBackpressure(
+    trading::MatchEvent event) {
   trading::SpinWait wait;
+  std::uint64_t backpressure_retries = 0;
   while (!TryEnqueue(std::move(event))) {
+    ++backpressure_retries;
     wait.Wait();
   }
+  return backpressure_retries;
 }
 
 bool ReportDispatcher::TryPop(trading::MatchEvent& event) {
@@ -205,11 +213,11 @@ std::size_t ReportDispatcher::size() const {
                ? 0
                : 1;
   }
-  const std::size_t enqueued =
-      enqueue_position_.load(std::memory_order_acquire);
   const std::size_t dequeued =
       dequeue_position_.load(std::memory_order_acquire);
-  return enqueued - dequeued;
+  const std::size_t enqueued =
+      enqueue_position_.load(std::memory_order_acquire);
+  return enqueued >= dequeued ? enqueued - dequeued : 0;
 }
 
 bool ReportDispatcher::empty() const {

@@ -160,12 +160,25 @@ class RuntimeMatchCoreSink final : public oms::MatchCoreCommandSink {
 
 class RuntimeOmsEventSink final : public matchcore::MatchEventSink {
  public:
-  RuntimeOmsEventSink(oms::ReportDispatcher& reports,
-                      std::mutex& trade_mutex,
-                      std::map<trading::SymbolId, trading::Qty>& trade_qty)
+  RuntimeOmsEventSink(
+      oms::ReportDispatcher& reports,
+      std::mutex& trade_mutex,
+      std::map<trading::SymbolId, trading::Qty>& trade_qty
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+      ,
+      const std::atomic<std::size_t>& pending_submissions,
+      telemetry::MetricsRegistry* metrics = nullptr
+#endif
+      )
       : reports_(reports),
         trade_mutex_(trade_mutex),
-        trade_qty_(trade_qty) {}
+        trade_qty_(trade_qty)
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+        ,
+        pending_submissions_(pending_submissions),
+        metrics_(metrics)
+#endif
+  {}
 
   void PublishMatchEvent(const trading::MatchEvent& event) override {
     if (const auto* trade =
@@ -173,13 +186,32 @@ class RuntimeOmsEventSink final : public matchcore::MatchEventSink {
       std::lock_guard lock(trade_mutex_);
       trade_qty_[trade->symbol_id] += trade->exec_qty;
     }
-    reports_.Enqueue(event);
+    const std::uint64_t backpressure =
+        reports_.EnqueueCountingBackpressure(event);
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    if (metrics_ != nullptr) {
+      if (backpressure > 0) {
+        metrics_->RecordBackpressure(
+            telemetry::MetricsModule::kOms, backpressure);
+      }
+      metrics_->SetQueueDepth(
+          telemetry::MetricsModule::kOms,
+          pending_submissions_.load(std::memory_order_relaxed) +
+              reports_.size());
+    }
+#else
+    static_cast<void>(backpressure);
+#endif
   }
 
  private:
   oms::ReportDispatcher& reports_;
   std::mutex& trade_mutex_;
   std::map<trading::SymbolId, trading::Qty>& trade_qty_;
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  const std::atomic<std::size_t>& pending_submissions_;
+  telemetry::MetricsRegistry* metrics_{nullptr};
+#endif
 };
 
 class RuntimeWorkingStore final : public oms::OrderWorkingStore {
@@ -188,11 +220,21 @@ class RuntimeWorkingStore final : public oms::OrderWorkingStore {
                       oms::ReportDispatcher& reports,
                       std::mutex& report_mutex,
                       event_bus::ShmPublisher<
-                          oms::WorkingOrderCommit>* journal)
+                          oms::WorkingOrderCommit>* journal
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+                      ,
+                      telemetry::MetricsRegistry* metrics = nullptr
+#endif
+                      )
       : downstream_(downstream),
         reports_(reports),
         report_mutex_(report_mutex),
-        journal_(journal) {}
+        journal_(journal)
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+        ,
+        metrics_(metrics)
+#endif
+  {}
 
   raftproxy::Task<oms::OrderCommitStatus> CommitWorking(
       const oms::WorkingOrderCommit& commit) override {
@@ -203,6 +245,12 @@ class RuntimeWorkingStore final : public oms::OrderWorkingStore {
       if (!journal_->TryPush(commit)) {
         working_journal_append_failures_.fetch_add(
             1, std::memory_order_relaxed);
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+        if (metrics_ != nullptr) {
+          metrics_->RecordBackpressure(
+              telemetry::MetricsModule::kOms);
+        }
+#endif
         co_return oms::OrderCommitStatus::kError;
       }
       working_journal_appends_.fetch_add(
@@ -249,6 +297,9 @@ class RuntimeWorkingStore final : public oms::OrderWorkingStore {
   oms::ReportDispatcher& reports_;
   std::mutex& report_mutex_;
   event_bus::ShmPublisher<oms::WorkingOrderCommit>* journal_;
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  telemetry::MetricsRegistry* metrics_{nullptr};
+#endif
   std::atomic<std::uint64_t> working_journal_appends_{0};
   std::atomic<std::uint64_t> working_journal_append_failures_{0};
 };
@@ -396,13 +447,24 @@ struct TradingRuntime::Impl {
                       })),
         working_store_bridge(working_store, report_dispatcher,
                              report_mutex,
-                             working_order_journal.get()),
+                             working_order_journal.get()
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+                             ,
+                             options.telemetry.metrics
+#endif
+                             ),
         idempotency(idempotency_store, order_id_allocator),
         pending_risk(),
         feed_bridge(feed_bus,
                     {.mode = options.feed_transport}),
         oms_event_sink(report_dispatcher, trade_volume_mutex,
-                       matchcore_trade_qty),
+                       matchcore_trade_qty
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+                       ,
+                       pending_submissions,
+                       options.telemetry.metrics
+#endif
+                       ),
         feed_cursor(std::make_unique<FeedBus::ConsumerCursor>(feed_bus)),
         trade_id_allocator_(trade_id_allocator),
         fee_terms_(fee_terms),
@@ -434,16 +496,33 @@ struct TradingRuntime::Impl {
 #endif
   {}
 
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  std::size_t OmsQueueDepth() const noexcept {
+    return pending_submissions.load(std::memory_order_relaxed) +
+           report_dispatcher.size();
+  }
+#endif
+
   bool BeginSubmission() {
     std::lock_guard lock(submission_mutex);
     if (!accepting.load(std::memory_order_acquire)) {
       return false;
     }
     ++outstanding_submissions;
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    pending_submissions.fetch_add(1, std::memory_order_relaxed);
+#endif
     return true;
   }
 
   void EndSubmission() {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+    pending_submissions.fetch_sub(1, std::memory_order_relaxed);
+    if (metrics_ != nullptr) {
+      metrics_->SetQueueDepth(
+          telemetry::MetricsModule::kOms, OmsQueueDepth());
+    }
+#endif
     {
       std::lock_guard lock(submission_mutex);
       --outstanding_submissions;
@@ -590,6 +669,12 @@ struct TradingRuntime::Impl {
         oms::RiskCompletionStatus status =
             pending_risk.Complete(decision);
         while (status == oms::RiskCompletionStatus::kBackpressured) {
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+          if (metrics_ != nullptr) {
+            metrics_->RecordBackpressure(
+                telemetry::MetricsModule::kOms);
+          }
+#endif
           static_cast<void>(pending_risk.RunCallbacks());
           status = pending_risk.Complete(decision);
         }
@@ -620,8 +705,25 @@ struct TradingRuntime::Impl {
       oms::OrderSubmitRequest request,
       std::shared_ptr<SubmissionState> state) {
     try {
-      state->promise.set_value(
-          co_await core->order_pipeline.Submit(std::move(request)));
+      oms::OrderPipelineResult result =
+          co_await core->order_pipeline.Submit(std::move(request));
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+      if (latency_tracker_ != nullptr) {
+        latency_tracker_->RecordStage(
+            result.meta, telemetry::Stage::kEgress);
+        {
+          std::lock_guard lock(latency_histograms_mutex_);
+          latency_histograms_.Record(result.meta);
+        }
+        if (metrics_ != nullptr && result.meta.ts_ingress_ns > 0 &&
+            result.meta.ts_egress_ns >= result.meta.ts_ingress_ns) {
+          metrics_->RecordLatency(
+              telemetry::MetricsLatency::kEndToEnd,
+              result.meta.ts_egress_ns - result.meta.ts_ingress_ns);
+        }
+      }
+#endif
+      state->promise.set_value(std::move(result));
     } catch (...) {
       state->promise.set_exception(std::current_exception());
     }
@@ -632,6 +734,12 @@ struct TradingRuntime::Impl {
     while (const std::optional<trading::MatchEvent> event =
                report_dispatcher.WaitPop(stop_token)) {
       oms_reports.fetch_add(1, std::memory_order_relaxed);
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+      if (metrics_ != nullptr) {
+        metrics_->SetQueueDepth(
+            telemetry::MetricsModule::kOms, OmsQueueDepth());
+      }
+#endif
       oms::ReportDispatchStatus status =
           oms::ReportDispatchStatus::kInvalidEvent;
       try {
@@ -1239,6 +1347,9 @@ struct TradingRuntime::Impl {
   std::unordered_set<trading::AccountId> account_ids;
   std::condition_variable submissions_empty;
   std::atomic<bool> accepting{false};
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  std::atomic<std::size_t> pending_submissions{0};
+#endif
   std::size_t outstanding_submissions{0};
   std::vector<std::unique_ptr<raftproxy::Task<void>>> submission_tasks;
   bool started{false};
@@ -1361,11 +1472,24 @@ std::future<oms::OrderPipelineResult> TradingRuntime::Submit(
     oms::OrderPipelineResult rejected;
     rejected.status = oms::OrderPipelineStatus::kPublishError;
     rejected.order_id = request.command.order_id;
+    rejected.meta = request.command.meta;
     std::promise<oms::OrderPipelineResult> promise;
     std::future<oms::OrderPipelineResult> future = promise.get_future();
     promise.set_value(rejected);
     return future;
   }
+
+#if TRADEBRIDGE_ENABLE_TELEMETRY
+  if (impl_->latency_tracker_ != nullptr) {
+    impl_->latency_tracker_->RecordStage(
+        request.command.meta, telemetry::Stage::kIngress);
+  }
+  if (impl_->metrics_ != nullptr) {
+    impl_->metrics_->RecordEvent(telemetry::MetricsModule::kOms);
+    impl_->metrics_->SetQueueDepth(
+        telemetry::MetricsModule::kOms, impl_->OmsQueueDepth());
+  }
+#endif
 
   auto state = std::make_shared<SubmissionState>();
   std::future<oms::OrderPipelineResult> future =

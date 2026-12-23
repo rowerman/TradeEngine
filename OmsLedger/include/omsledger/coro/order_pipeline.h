@@ -34,6 +34,7 @@ struct OrderPipelineResult {
   trading::OrderId order_id{0};
   trading::RiskDecision risk_decision{};
   bool idempotency_reused{false};
+  trading::TraceAndOrderMeta meta{};
 
   [[nodiscard]] bool ok() const noexcept {
     return status == OrderPipelineStatus::kAccepted;
