@@ -2,15 +2,129 @@
 
 #include <cassert>
 #include <coroutine>
+#include <cstddef>
 #include <exception>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <variant>
 
+// GCC at -O0 or under ASan/TSan may suppress tail-call optimization for
+// symmetric transfer (`await_suspend` returning `std::coroutine_handle<>`).
+// Enable a zero-allocation thread_local trampoline fallback automatically in
+// those configurations; users may explicitly override with 0 or 1.
+#ifndef TE_CORO_USE_TRAMPOLINE
+#if defined(__has_feature)
+#define TE_CORO_DETAIL_HAS_ASAN __has_feature(address_sanitizer)
+#define TE_CORO_DETAIL_HAS_TSAN __has_feature(thread_sanitizer)
+#else
+#define TE_CORO_DETAIL_HAS_ASAN 0
+#define TE_CORO_DETAIL_HAS_TSAN 0
+#endif
+#if !defined(__OPTIMIZE__) || defined(__SANITIZE_ADDRESS__) || \
+    defined(__SANITIZE_THREAD__) || TE_CORO_DETAIL_HAS_ASAN || \
+    TE_CORO_DETAIL_HAS_TSAN
+#define TE_CORO_USE_TRAMPOLINE 1
+#else
+#define TE_CORO_USE_TRAMPOLINE 0
+#endif
+#undef TE_CORO_DETAIL_HAS_ASAN
+#undef TE_CORO_DETAIL_HAS_TSAN
+#endif
+
 namespace te::coro {
 
 namespace detail {
+
+class Trampoline {
+public:
+    static std::coroutine_handle<> Transfer(
+        std::coroutine_handle<> target) noexcept {
+#if TE_CORO_USE_TRAMPOLINE
+        if (!target || target == std::noop_coroutine()) {
+            return std::noop_coroutine();
+        }
+        auto& state = State();
+        if (state.active) {
+            if (state.Push(target)) {
+                return std::noop_coroutine();
+            }
+            // Extremely unlikely overflow fallback (64+ simultaneous nested
+            // transfers inside a single await_suspend step): resume directly
+            // rather than dropping a continuation.
+            return target;
+        }
+        state.active = true;
+        struct ActiveGuard {
+            bool& active;
+            ~ActiveGuard() noexcept { active = false; }
+        } guard{state.active};
+
+        // Drain the first target directly, then loop through any subsequent
+        // transfers enqueued while resuming.
+        std::coroutine_handle<> current = target;
+        while (current) {
+            current.resume();
+            current = state.Pop();
+        }
+        return std::noop_coroutine();
+#else
+        return target ? target : std::noop_coroutine();
+#endif
+    }
+
+    // Optional helper for top-level drivers that explicitly want to launch a
+    // coroutine inside the trampoline loop.
+    static void Resume(std::coroutine_handle<> target) {
+        if (!target || target.done()) {
+            return;
+        }
+#if TE_CORO_USE_TRAMPOLINE
+        (void)Transfer(target);
+#else
+        target.resume();
+#endif
+    }
+
+private:
+#if TE_CORO_USE_TRAMPOLINE
+    struct ThreadState {
+        static constexpr std::size_t kCapacity = 64;
+
+        std::coroutine_handle<> queue[kCapacity]{};
+        std::size_t head = 0;
+        std::size_t tail = 0;
+        std::size_t count = 0;
+        bool active = false;
+
+        bool Push(std::coroutine_handle<> handle) noexcept {
+            if (count == kCapacity) {
+                return false;
+            }
+            queue[tail] = handle;
+            tail = (tail + 1) % kCapacity;
+            ++count;
+            return true;
+        }
+
+        std::coroutine_handle<> Pop() noexcept {
+            if (count == 0) {
+                return {};
+            }
+            const auto handle = queue[head];
+            queue[head] = {};
+            head = (head + 1) % kCapacity;
+            --count;
+            return handle;
+        }
+    };
+
+    static ThreadState& State() noexcept {
+        thread_local ThreadState state{};
+        return state;
+    }
+#endif
+};
 
 class TaskPromiseBase {
 public:
@@ -20,8 +134,7 @@ public:
         template <typename Promise>
         std::coroutine_handle<> await_suspend(
             std::coroutine_handle<Promise> handle) const noexcept {
-            const auto continuation = handle.promise().continuation();
-            return continuation ? continuation : std::noop_coroutine();
+            return Trampoline::Transfer(handle.promise().continuation());
         }
 
         void await_resume() const noexcept {}
@@ -121,7 +234,7 @@ public:
             std::coroutine_handle<> continuation) noexcept {
             handle.promise().SetContinuation(continuation);
             started = true;
-            return handle;
+            return detail::Trampoline::Transfer(handle);
         }
 
         T await_resume() {
@@ -129,6 +242,17 @@ public:
                 throw std::logic_error(
                     "Cannot resume an empty or moved-from Task");
             }
+            struct DestroyGuard {
+                handle_type& handle;
+                bool& started;
+                ~DestroyGuard() noexcept {
+                    if (handle) {
+                        handle.destroy();
+                        handle = {};
+                        started = false;
+                    }
+                }
+            } guard{handle, started};
             return handle.promise().ConsumeResult();
         }
     };
@@ -243,7 +367,7 @@ public:
             std::coroutine_handle<> continuation) noexcept {
             handle.promise().SetContinuation(continuation);
             started = true;
-            return handle;
+            return detail::Trampoline::Transfer(handle);
         }
 
         void await_resume() {
@@ -251,6 +375,17 @@ public:
                 throw std::logic_error(
                     "Cannot resume an empty or moved-from Task");
             }
+            struct DestroyGuard {
+                handle_type& handle;
+                bool& started;
+                ~DestroyGuard() noexcept {
+                    if (handle) {
+                        handle.destroy();
+                        handle = {};
+                        started = false;
+                    }
+                }
+            } guard{handle, started};
             handle.promise().ConsumeResult();
         }
     };

@@ -25,7 +25,7 @@
 - **文件位置**：`include/te/coro/task.h`
 - **测试验收**：覆盖值返回、move-only 返回、花括号返回、异常原样重抛、移动空任务抛 `std::logic_error`、未执行即析构无泄漏（ASan）。
 
-### [ ] F1.2 对称转移（Symmetric Transfer）与 Debug/ASan Trampoline 兜底
+### [x] F1.2 对称转移（Symmetric Transfer）与 Debug/ASan Trampoline 兜底
 
 - **目标**：`FinalAwaiter` 全方法 `noexcept`，返回 `continuation_`（或 `std::noop_coroutine()`）；针对 GCC 13.3.0 在 `-O0`/ASan 下抑制尾调用优化的问题，提供 `thread_local` trampoline 队列兜底。
 - **文件位置**：`include/te/coro/task.h`
