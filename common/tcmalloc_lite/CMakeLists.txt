@@ -72,7 +72,7 @@ target_link_libraries(
     te_tcmalloc_lite
     PUBLIC
         Threads::Threads
-        te_tcmalloc_lite_sanitizers
+        $<BUILD_INTERFACE:te_tcmalloc_lite_sanitizers>
 )
 
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)

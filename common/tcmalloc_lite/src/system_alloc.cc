@@ -77,7 +77,7 @@ void* SystemAllocAligned(
     }
 
     const std::size_t mapped_bytes =
-        (effective_size + kPageSize - 1) & ~(kPageSize - 1);
+        (effective_size + (kPageSize - 1)) & ~(kPageSize - 1);
     const std::size_t effective_alignment =
         alignment < kPageSize ? kPageSize : alignment;
 
@@ -100,13 +100,15 @@ void* SystemAllocAligned(
     }
 
     const auto base = reinterpret_cast<std::uintptr_t>(mapping);
-    if (base > max_size - (effective_alignment - 1)) {
+    if (base >
+        std::numeric_limits<std::uintptr_t>::max() -
+            (effective_alignment - 1)) {
         (void)munmap(mapping, total_bytes);
         return nullptr;
     }
 
     const auto aligned_address =
-        (base + effective_alignment - 1) &
+        (base + (static_cast<std::uintptr_t>(effective_alignment - 1))) &
         ~(effective_alignment - 1);
     const std::uintptr_t prefix = aligned_address - base;
     if (prefix > overage) {

@@ -8,7 +8,6 @@
 #include <cstring>
 #include <limits>
 #include <new>
-#include <type_traits>
 #include <utility>
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -50,6 +49,14 @@ private:
         AlignUp(sizeof(BlockHeader), kSlotAlign);
     static constexpr std::size_t kMinimumBlockBytes =
         kHeaderAlignedSize + kSlotSize;
+    static_assert(
+        BlockBytes <=
+            std::numeric_limits<std::size_t>::max() - (kPageSize - 1),
+        "ObjectPool block size overflows when page aligned");
+    static_assert(
+        kMinimumBlockBytes <=
+            std::numeric_limits<std::size_t>::max() - (kPageSize - 1),
+        "ObjectPool minimum block size overflows when page aligned");
     static constexpr std::size_t kBlockBytes =
         AlignUp(BlockBytes > kMinimumBlockBytes ? BlockBytes
                                                 : kMinimumBlockBytes,
@@ -58,10 +65,6 @@ private:
 
     static_assert(kSlotAlign <= kPageSize,
                   "ObjectPool slot alignment must not exceed the page size");
-    static_assert(
-        kBlockBytes <= std::numeric_limits<std::size_t>::max() - kPageSize +
-                           std::size_t{1},
-        "ObjectPool block size overflows");
     static_assert(kBlockBytes % kPageSize == 0,
                   "ObjectPool block size must be page aligned");
     static_assert(kBlockBytes > kHeaderAlignedSize,

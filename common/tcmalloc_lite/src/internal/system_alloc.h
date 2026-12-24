@@ -8,6 +8,7 @@ namespace te::mem::internal {
 inline constexpr std::size_t kPageShift = 12;
 inline constexpr std::size_t kPageSize = std::size_t{1} << kPageShift;
 
+// A failed mapping must return MAP_FAILED rather than nullptr.
 using MmapFn = void* (*)(std::size_t bytes) noexcept;
 
 void* SystemAlloc(std::size_t kpages) noexcept;

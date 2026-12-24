@@ -1,5 +1,6 @@
 #include "te/mem/tcmalloc_lite.h"
 
 int main() {
-    return te::mem::Version() == nullptr;
+    const char* version = te::mem::Version();
+    return (version != nullptr && version[0] != '\0') ? 0 : 1;
 }

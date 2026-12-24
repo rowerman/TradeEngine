@@ -1,6 +1,7 @@
 #include "internal/system_alloc.h"
 
 #include <cstddef>
+#include <cstdio>
 #include <cstdint>
 #include <limits>
 
@@ -40,9 +41,12 @@ int g_failures = 0;
     } while (false)
 
 void FailingCheck(const char* file, int line, const char* expression) {
-    (void)file;
-    (void)line;
-    (void)expression;
+    std::fprintf(
+        stderr,
+        "%s:%d: CHECK failed: %s\n",
+        file,
+        line,
+        expression);
     ++g_failures;
 }
 
@@ -93,8 +97,10 @@ void TestOverAlignedAllocAndFree() {
                 continue;
             }
             CHECK(reinterpret_cast<std::uintptr_t>(ptr) % alignment == 0);
-            CHECK(mapped_bytes >= size);
-            CHECK(mapped_bytes % kPageSize == 0);
+            const std::size_t effective_size = size == 0 ? 1 : size;
+            const std::size_t expected_mapped_bytes =
+                (effective_size + (kPageSize - 1)) & ~(kPageSize - 1);
+            CHECK(mapped_bytes == expected_mapped_bytes);
             CHECK(GetOsAllocatedBytes() ==
                   allocated_before + mapped_bytes);
             CheckPattern(ptr, size, static_cast<std::uint8_t>(size));
@@ -102,6 +108,40 @@ void TestOverAlignedAllocAndFree() {
             SystemFreeBytes(ptr, mapped_bytes);
             CHECK(GetOsFreedBytes() == freed_before + mapped_bytes);
         }
+    }
+}
+
+void TestNormalAllocationVariants() {
+    std::size_t mapped_bytes = 0;
+    void* ptr =
+        SystemAllocAligned(0, 64 * kPageSize, &mapped_bytes);
+    CHECK(ptr != nullptr);
+    if (ptr != nullptr) {
+        CHECK(reinterpret_cast<std::uintptr_t>(ptr) % (64 * kPageSize) == 0);
+        CHECK(mapped_bytes == kPageSize);
+        SystemFreeBytes(ptr, mapped_bytes);
+    }
+
+    mapped_bytes = 0;
+    const std::size_t expected_mapped_bytes =
+        (5000 + (kPageSize - 1)) & ~(kPageSize - 1);
+    ptr = SystemAllocAligned(5000, 64, &mapped_bytes);
+    CHECK(ptr != nullptr);
+    if (ptr != nullptr) {
+        CHECK(reinterpret_cast<std::uintptr_t>(ptr) % kPageSize == 0);
+        CHECK(mapped_bytes == expected_mapped_bytes);
+        CheckPattern(ptr, 5000, 5);
+        SystemFreeBytes(ptr, mapped_bytes);
+    }
+
+    mapped_bytes = 0;
+    ptr = SystemAllocAligned(5000, kPageSize, &mapped_bytes);
+    CHECK(ptr != nullptr);
+    if (ptr != nullptr) {
+        CHECK(reinterpret_cast<std::uintptr_t>(ptr) % kPageSize == 0);
+        CHECK(mapped_bytes == expected_mapped_bytes);
+        CheckPattern(ptr, 5000, 6);
+        SystemFreeBytes(ptr, mapped_bytes);
     }
 }
 
@@ -145,12 +185,28 @@ void* FailMmap(std::size_t) noexcept {
     return MAP_FAILED;
 }
 
+class MmapHookGuard {
+public:
+    explicit MmapHookGuard(te::mem::internal::MmapFn hook) noexcept
+        : previous_hook_(
+              te::mem::internal::SetMmapHookForTesting(hook)) {}
+
+    ~MmapHookGuard() noexcept {
+        (void)te::mem::internal::SetMmapHookForTesting(previous_hook_);
+    }
+
+    MmapHookGuard(const MmapHookGuard&) = delete;
+    MmapHookGuard& operator=(const MmapHookGuard&) = delete;
+
+private:
+    te::mem::internal::MmapFn previous_hook_;
+};
+
 void TestMmapFailurePropagation() {
     const std::size_t allocated_before = GetOsAllocatedBytes();
     const std::size_t freed_before = GetOsFreedBytes();
     std::size_t mapped_bytes = 123;
-    const auto old_hook =
-        te::mem::internal::SetMmapHookForTesting(&FailMmap);
+    const MmapHookGuard hook_guard(&FailMmap);
 
     CHECK(SystemAlloc(4) == nullptr);
     CHECK(SystemAllocAligned(5000, kPageSize, &mapped_bytes) == nullptr);
@@ -161,8 +217,6 @@ void TestMmapFailurePropagation() {
     CHECK(mapped_bytes == 0);
     CHECK(GetOsAllocatedBytes() == allocated_before);
     CHECK(GetOsFreedBytes() == freed_before);
-
-    CHECK(te::mem::internal::SetMmapHookForTesting(old_hook) == &FailMmap);
 }
 
 void TestAddressSanitizerUnpoison() {
@@ -197,6 +251,7 @@ void TestStatsReturnToBaseline() {
 int main() {
     TestSystemAllocAndFree();
     TestOverAlignedAllocAndFree();
+    TestNormalAllocationVariants();
     TestInvalidInputs();
     TestMmapFailurePropagation();
     TestAddressSanitizerUnpoison();
