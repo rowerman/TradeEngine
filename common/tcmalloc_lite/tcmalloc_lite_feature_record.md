@@ -6,7 +6,7 @@
 
 ## Phase 0：工程脚手架与内部零依赖基座
 
-### [ ] F0.1 初始化 `common/tcmalloc_lite` CMake 工程
+### [x] F0.1 初始化 `common/tcmalloc_lite` CMake 工程
 
 - **目标**：搭建 `te_tcmalloc_lite` 静态库（alias `te::tcmalloc_lite`），使用 `target_compile_features(te_tcmalloc_lite PUBLIC cxx_std_17)`，`PRIVATE` 开启 `-Wall -Wextra -Wpedantic -Werror`，提供 ASan/UBSan/TSan 开关（TSan 附带 `setarch x86_64 -R`）。
 - **文件位置**：`CMakeLists.txt`、`include/te/mem/`、`src/`、`tests/`
