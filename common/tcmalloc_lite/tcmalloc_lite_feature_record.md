@@ -28,7 +28,7 @@
 
 ## Phase 1：大小类映射与核心数据结构
 
-### [ ] F1.1 分段对齐工具 `SizeClass`
+### [x] F1.1 分段对齐工具 `SizeClass`
 
 - **目标**：实现 `RoundUp(size)`、`Index(size)`、`NumMoveSize(size)`（clamp `[2, 512]`，输入先归一化 `>= 1`）、`NumMovePage(size)`（`max(1, ...)`），覆盖 `[1, 256KB]` 共 208 个桶。
 - **文件位置**：`src/internal/common.h`
