@@ -180,3 +180,14 @@
 | `[SUGGESTION]` | `tests/bench/coro_bench.cc` | `MakeLargePolicyWork` 中 `+ scratch[511] - scratch[511]` 可能被优化消除导致帧缩至 `<= 256B`，建议真实累加或 `volatile` 读出。 | 待决定 |
 | `[SUGGESTION]` | `tests/bench/coro_bench.cc` | `ThreadPoolExecutor` 基准可在 `Clock::now()` 前预热 worker 线程。 | 待决定 |
 | `[NIT]` | `tests/bench/coro_bench.cc` | 移除未使用的 `<cstring>`、`done_target` 参数，简化 `cfg.smoke ? 2000 : 2000`。 | 待决定 |
+
+---
+
+## F4.2：零反向依赖与 Mock EventLoop 联调示例
+
+> 注：Reviewer 检出的 `[BLOCKER]`（`resumed_on_bg_count == kRequests` 的 fast-completion flaky 断言）已通过 `BgReleaseGate` + `loop.QueueInLoop` 确定性放行同步修复并移除未使用的 `PendingFunctorCount()`，TSan 连跑 20/20 通过，复审 `PASS`。
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `tests/unit/mock_event_loop_test.cc` | `RunOnce()` 执行完 `functors` 后可重检 `quit_` 再推进定时器；两次 `QueueInLoop` 可合并到同一 lambda 消除隐式 FIFO 顺序依赖。 | 待决定 |
+| `[NIT]` | `tests/unit/mock_event_loop_test.cc` | `BindToCurrentThread()` 在 `loop_thread` 闭包与 `loop.Run()` 中各调用一次（幂等），可简短注释。 | 待决定 |

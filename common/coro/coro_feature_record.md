@@ -121,7 +121,7 @@
 - **文件位置**：`tests/bench/coro_bench.cc`
 - **测试验收**：产出可复现基准数据。
 
-### [ ] F4.2 零反向依赖与 Mock EventLoop 联调示例（仅放在 `tests/`）
+### [x] F4.2 零反向依赖与 Mock EventLoop 联调示例（仅放在 `tests/`）
 
 - **目标**：在独立测试中用几十行适配器将 Mock `EventLoop` 桥接为 `Executor` + `AsyncScope` + `FromCallback`（待 `common/net` 完成后再补真实联调），验证 `common/coro` 核心源码零改动、零反向依赖。
 - **测试验收**：`grep` 检查 `include/` 与 `src/` 无任何业务/网络/内存池头文件引用。
