@@ -167,7 +167,7 @@
 - **目标**：验证 `common/net/` 在完全不引用上层目录的情况下可被 C++17 与 C++20 外部测试工程独立链接使用。
 - **测试验收**：编写独立的 `CMake` 消费示例测试，同时确认 `grep` 无任何业务头文件引用。
 
-### [ ] F5.4 轻量级 HTTP/1.1 服务端（`HttpContext`/`HttpRequest`/`HttpResponse`/`HttpServer`）
+### [x] F5.4 轻量级 HTTP/1.1 服务端（`HttpContext`/`HttpRequest`/`HttpResponse`/`HttpServer`）
 
 - **目标**：参考 `muduo/net/http/` 提供零业务耦合的基础 HTTP 解析与响应服务（**补齐原版未实现的 `Content-Length` POST body 解析**），便于未来对接健康检查或 Prometheus `/metrics`。
 - **文件位置**：`include/te/net/http/`、`src/http/`、`tests/net/http_test.cc`

@@ -228,6 +228,17 @@ else()
     add_test(NAME te_net_codec_test COMMAND te_net_codec_test)
 endif()
 
+add_executable(te_net_http_test net/http_test.cc)
+set_target_properties(te_net_http_test PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(te_net_http_test PRIVATE te::net)
+target_compile_options(te_net_http_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+if(TE_NET_ENABLE_TSAN)
+    add_test(NAME te_net_http_test COMMAND setarch x86_64 -R $<TARGET_FILE:te_net_http_test>)
+else()
+    add_test(NAME te_net_http_test COMMAND te_net_http_test)
+endif()
+
 add_executable(te_net_pingpong_server bench/pingpong_server.cc)
 set_target_properties(te_net_pingpong_server PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(te_net_pingpong_server PRIVATE te::net)

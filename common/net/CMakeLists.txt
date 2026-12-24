@@ -48,6 +48,9 @@ add_library(te_net STATIC
     src/event_loop.cc
     src/event_loop_thread.cc
     src/event_loop_thread_pool.cc
+    src/http/http_context.cc
+    src/http/http_response.cc
+    src/http/http_server.cc
     src/inet_address.cc
     src/poll_poller.cc
     src/poller.cc
