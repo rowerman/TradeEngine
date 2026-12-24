@@ -80,4 +80,82 @@ Span* CentralCache::GetOneSpan(SpanList& list, std::size_t size) {
     return span;
 }
 
+std::size_t CentralCache::FetchRangeObj(void*& start, void*& end,
+                                        std::size_t batch_num,
+                                        std::size_t size) {
+    start = nullptr;
+    end = nullptr;
+    if (batch_num == 0 || size == 0 || size > kMaxBytes) {
+        return 0;
+    }
+
+    const std::size_t aligned_size = SizeClass::RoundUp(size);
+    const std::size_t index = SizeClass::Index(aligned_size);
+    std::lock_guard<std::mutex> lock(span_lists_[index].Mutex());
+
+    Span* const span =
+        GetOneSpan(span_lists_[index], aligned_size);
+    if (span == nullptr || span->free_list == nullptr) {
+        return 0;
+    }
+
+    start = span->free_list;
+    end = start;
+    std::size_t actual_num = 1;
+    while (actual_num < batch_num && NextObj(end) != nullptr) {
+        end = NextObj(end);
+        ++actual_num;
+    }
+
+    span->free_list = NextObj(end);
+    SetNextObj(end, nullptr);
+    span->use_count += actual_num;
+    return actual_num;
+}
+
+void CentralCache::ReleaseListToSpans(void* start,
+                                      std::size_t size) noexcept {
+    if (start == nullptr || size == 0 || size > kMaxBytes) {
+        return;
+    }
+
+    const std::size_t aligned_size = SizeClass::RoundUp(size);
+    const std::size_t index = SizeClass::Index(aligned_size);
+    SpanList& list = span_lists_[index];
+    std::unique_lock<std::mutex> lock(list.Mutex());
+
+    while (start != nullptr) {
+        void* const next = NextObj(start);
+        Span* const span =
+            PageCache::GetInstance().MapObjectToSpan(start);
+        assert(span != nullptr);
+        if (span == nullptr) {
+            start = next;
+            continue;
+        }
+
+        assert(span->use_count > 0);
+        if (span->use_count == 0) {
+            start = next;
+            continue;
+        }
+
+        SetNextObj(start, span->free_list);
+        span->free_list = start;
+        --span->use_count;
+
+        if (span->use_count == 0) {
+            list.Erase(span);
+            span->free_list = nullptr;
+            span->next = nullptr;
+            span->prev = nullptr;
+            lock.unlock();
+            PageCache::GetInstance().ReleaseSpanToPageCache(span);
+            lock.lock();
+        }
+
+        start = next;
+    }
+}
+
 }  // namespace te::mem::internal

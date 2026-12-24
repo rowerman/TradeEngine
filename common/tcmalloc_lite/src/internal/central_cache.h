@@ -14,6 +14,9 @@ public:
     static CentralCache& GetInstance() noexcept;
 
     Span* GetOneSpan(SpanList& list, std::size_t size);
+    std::size_t FetchRangeObj(void*& start, void*& end,
+                              std::size_t batch_num, std::size_t size);
+    void ReleaseListToSpans(void* start, std::size_t size) noexcept;
     SpanList& BucketList(std::size_t index) noexcept {
         assert(index < kNumFreeLists);
         return span_lists_[index];

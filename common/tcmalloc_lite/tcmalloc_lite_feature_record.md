@@ -74,7 +74,7 @@
 - **文件位置**：`src/internal/central_cache.h`、`src/central_cache.cc`
 - **测试验收**：覆盖不能整除的 `obj_size`（如 `24B`、`9216B`），校验尾对象不越界、多对象写入魔数无覆盖。
 
-### [ ] F2.4 `CentralCache::FetchRangeObj` 与 `ReleaseListToSpans`
+### [x] F2.4 `CentralCache::FetchRangeObj` 与 `ReleaseListToSpans`
 
 - **目标**：实现批量取出（更新 `use_count += actual_num`）与批量归还（`use_count == 0` 时**先保存 `next = NextObj(cur)` 并从 `SpanList` 摘除 `span`**，再解桶锁归还 `PageCache`）。
 - **文件位置**：`src/central_cache.cc`
