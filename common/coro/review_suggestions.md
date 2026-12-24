@@ -97,3 +97,15 @@
 | `[SUGGESTION]` | `tests/unit/thread_pool_executor_test.cc` | 补充“多工作线程并发 `Stop()`”、“工作线程与外部线程并发 `Stop()`”及 `ThreadPoolExecutor(1)` 自 `detach` 专项压测用例。 | 待决定 |
 | `[NIT]` | `src/thread_pool_executor.cc` | 在 `WorkerScope` 注释说明“仅支持单层工作线程进入”（当前 API 无法嵌套）。 | 待决定 |
 | `[NIT]` | `tests/unit/thread_pool_executor_test.cc` | `make_coro` 中 `(void)idx;` 未使用；`thread_counts.size() >= 2u` 防抖合理但较弱。 | 待决定 |
+
+---
+
+## F2.4：`FromCallback` 通用回调桥接
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `include/te/coro/callback_awaiter.h` | `SetException(nullptr)` 在 Release 下行为不一致（`Callback<T>` 调 `rethrow_exception(nullptr)` UB，`Callback<void>` 静默成功）。建议统一契约（如早退忽略或 `std::terminate()`）。 | 待决定 |
+| `[SUGGESTION]` | `include/te/coro/callback_awaiter.h` | `SetValue(T value)` 按值传参在 xvalue/拷贝回退类型下有额外移动/拷贝且调用点构造可能逃过 `try/catch`；后续可考虑改为 `const T&` + `T&&` 重载（仍兼容 `{1, 2}` 花括号初始化）。 | 待决定 |
+| `[SUGGESTION]` | `tests/unit/callback_awaiter_test.cc` | `TestDeferredCallbackAfterStartFnReturns` 中 `Callback<int> trigger = *holder;` 多持有一份引用，改为 `(*holder)(777)` 可真正压测 `resume()` 内 `CallbackState` 归零释放。 | 待决定 |
+| `[NIT]` | `include/te/coro/callback_awaiter.h` | 在 `await_suspend` 补充 `assert(state_->state_.load(relaxed) == kPending)` 防重复 `co_await` 同一 `CallbackAwaiter`。 | 待决定 |
+| `[NIT]` | `tests/unit/callback_awaiter_test.cc` | 两处 `EXPECT_EQ` 在 `join()` 前早返回；可补充 `{1, 2}` 花括号、`void` 并发异常竞争等用例。 | 待决定 |

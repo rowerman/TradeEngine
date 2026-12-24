@@ -65,7 +65,7 @@
 - **文件位置**：`include/te/coro/thread_pool_executor.h`、`src/thread_pool_executor.cc`
 - **测试验收**：1000 个协程在 4 线程间切换执行，校验线程分布均匀、停机排空无帧泄漏、TSan 零告警。
 
-### [ ] F2.4 `FromCallback` 通用回调桥接（`shared_ptr<State>` + 单写者 + 三态原子）
+### [x] F2.4 `FromCallback` 通用回调桥接（`shared_ptr<State>` + 单写者 + 三态原子）
 
 - **目标**：支持 `T` 与 `void`；状态置于 `std::shared_ptr<State>`；使用 `called_`（单写者防并发重复回调写 `result_` 数据竞争）+ `state_`（`kPending`/`kSuspended`/`kCompleted`，`acq_rel`/`acquire`）；处理 `start_fn` 同步原地回调与抛异常场景。
 - **文件位置**：`include/te/coro/callback_awaiter.h`
