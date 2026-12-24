@@ -118,4 +118,15 @@ else()
     add_test(NAME te_net_udp_socket_test COMMAND te_net_udp_socket_test)
 endif()
 
+add_executable(te_net_channel_test net/channel_test.cc)
+set_target_properties(te_net_channel_test PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(te_net_channel_test PRIVATE te::net)
+target_compile_options(te_net_channel_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+if(TE_NET_ENABLE_TSAN)
+    add_test(NAME te_net_channel_test COMMAND setarch x86_64 -R $<TARGET_FILE:te_net_channel_test>)
+else()
+    add_test(NAME te_net_channel_test COMMAND te_net_channel_test)
+endif()
+
 # Future tests may use GoogleTest; smoke_test stays framework-free for standalone builds.

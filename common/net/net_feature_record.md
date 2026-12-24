@@ -87,7 +87,7 @@
 
 ## Phase 3：单线程 Reactor 核心（`EventLoop` + `Poller` + `TimerQueue`）
 
-### [ ] F3.1 `Channel` 事件通道与 `Tie` 生命周期保护
+### [x] F3.1 `Channel` 事件通道与 `Tie` 生命周期保护
 
 - **目标**：封装单个 fd 及其关注事件/就绪事件与读、写、关闭、错误回调，支持 `Tie(const std::shared_ptr<void>&)` 弱引用锁存。
 - **文件位置**：`include/te/net/callbacks.h`、`channel.h`、`src/channel.cc`
