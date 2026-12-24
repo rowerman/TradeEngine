@@ -34,7 +34,7 @@
 - **文件位置**：`src/internal/common.h`
 - **测试验收**：穷举测试边界值（`1, 7, 8, 9, 128, 129, 1024, 1025, 8192, 65536, 262144`），验证 `Index` 单调无越界、`RoundUp(s) >= s`、无 `size == 0` 下溢或除零。
 
-### [ ] F1.2 侵入式自由链表 `FreeList`（UBSan 安全）
+### [x] F1.2 侵入式自由链表 `FreeList`（UBSan 安全）
 
 - **目标**：实现 `Push`/`Pop`/`PushRange`/`PopRange`/`Empty`/`Size`/`MaxSize`，`NextObj` 统一使用 **`std::memcpy`**（禁 `*static_cast<void**>`）。
 - **文件位置**：`src/internal/common.h`

@@ -5,12 +5,103 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstring>
 
 namespace te::mem::internal {
 
 inline constexpr std::size_t kMaxBytes = 256 * 1024;
 inline constexpr std::size_t kNumFreeLists = 208;
 inline constexpr std::size_t kNumPages = 129;
+
+inline void* NextObj(void* obj) noexcept {
+    void* next = nullptr;
+    std::memcpy(&next, obj, sizeof(next));
+    return next;
+}
+
+inline void SetNextObj(void* obj, void* next) noexcept {
+    std::memcpy(obj, &next, sizeof(next));
+}
+
+class FreeList {
+public:
+    void Push(void* obj) noexcept {
+        if (obj == nullptr) {
+            return;
+        }
+        SetNextObj(obj, free_list_);
+        free_list_ = obj;
+        ++size_;
+    }
+
+    void* Pop() noexcept {
+        if (free_list_ == nullptr) {
+            return nullptr;
+        }
+        void* const obj = free_list_;
+        free_list_ = NextObj(obj);
+        --size_;
+        return obj;
+    }
+
+    void PushRange(void* start, void* end, std::size_t n) noexcept {
+        assert(start != nullptr);
+        assert(end != nullptr);
+        assert(n > 0);
+        if (start == nullptr || end == nullptr || n == 0) {
+            return;
+        }
+        SetNextObj(end, free_list_);
+        free_list_ = start;
+        size_ += n;
+    }
+
+    std::size_t PopRange(void*& start, void*& end, std::size_t n) noexcept {
+        start = nullptr;
+        end = nullptr;
+        if (free_list_ == nullptr || n == 0) {
+            return 0;
+        }
+
+        start = free_list_;
+        end = start;
+        std::size_t actual = 1;
+        while (actual < n) {
+            void* const next = NextObj(end);
+            if (next == nullptr) {
+                break;
+            }
+            end = next;
+            ++actual;
+        }
+
+        free_list_ = NextObj(end);
+        size_ -= actual;
+        SetNextObj(end, nullptr);
+        return actual;
+    }
+
+    bool Empty() const noexcept {
+        return free_list_ == nullptr;
+    }
+
+    std::size_t Size() const noexcept {
+        return size_;
+    }
+
+    std::size_t& MaxSize() noexcept {
+        return max_size_;
+    }
+
+    std::size_t MaxSize() const noexcept {
+        return max_size_;
+    }
+
+private:
+    void* free_list_ = nullptr;
+    std::size_t size_ = 0;
+    std::size_t max_size_ = 1;
+};
 
 class SizeClass {
 public:
