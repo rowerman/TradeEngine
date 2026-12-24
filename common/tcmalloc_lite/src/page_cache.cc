@@ -73,16 +73,12 @@ Span* PageCache::NewAlignedLargeSpan(
 
     const PageId first_page = span->page_id;
     const PageId last_page = first_page + num_pages - 1;
-    try {
-        page_map_.Set(first_page, span);
-        if (last_page != first_page) {
-            page_map_.Set(last_page, span);
-        }
-    } catch (...) {
+    bool registered = page_map_.TrySet(first_page, span);
+    if (registered && last_page != first_page) {
+        registered = page_map_.TrySet(last_page, span);
+    }
+    if (!registered) {
         page_map_.Erase(first_page);
-        if (last_page != first_page) {
-            page_map_.Erase(last_page);
-        }
         DeleteSpanMetadataLocked(span);
         SystemFree(memory, num_pages);
         return nullptr;
@@ -102,8 +98,13 @@ Span* PageCache::MapObjectToSpan(void* obj) noexcept {
         return nullptr;
     }
 
-    const PageId id = reinterpret_cast<std::uintptr_t>(obj) >> kPageShift;
-    std::lock_guard<std::mutex> lock(mutex_);
+    const std::uintptr_t address =
+        reinterpret_cast<std::uintptr_t>(obj);
+    if ((address >> RadixPageMap::kAddressBits) != 0) {
+        return nullptr;
+    }
+
+    const PageId id = address >> kPageShift;
     return page_map_.Get(id);
 }
 
@@ -169,7 +170,17 @@ Span* PageCache::NewSpanLocked(std::size_t k) {
         span->num_pages = k;
         span->is_used = true;
         span->is_large = true;
-        RegisterBoundarySpan(page_map_, span);
+        bool registered = page_map_.TrySet(span->page_id, span);
+        if (registered && span->num_pages > 1) {
+            registered = page_map_.TrySet(
+                span->page_id + span->num_pages - 1, span);
+        }
+        if (!registered) {
+            page_map_.Erase(span->page_id);
+            DeleteSpanMetadataLocked(span);
+            SystemFree(memory, k);
+            return nullptr;
+        }
         ++active_spans_;
         return span;
     }
@@ -220,7 +231,13 @@ Span* PageCache::NewSpanLocked(std::size_t k) {
 
     if (k == kRefillPages) {
         big_span->is_used = true;
-        RegisterActiveSpan(page_map_, big_span);
+        if (!page_map_.TrySetRange(
+                big_span->page_id, big_span->num_pages, big_span)) {
+            page_map_.EraseRange(big_span->page_id, big_span->num_pages);
+            DeleteSpanMetadataLocked(big_span);
+            SystemFree(memory, kRefillPages);
+            return nullptr;
+        }
         ++active_spans_;
         return big_span;
     }

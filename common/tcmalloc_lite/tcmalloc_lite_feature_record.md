@@ -96,7 +96,7 @@
 - **文件位置**：`include/te/mem/tcmalloc_lite.h`、`src/tcmalloc_lite.cc`
 - **测试验收**：覆盖 `size == 0`、1B～256KB、`(256KB, 512KB]`、`> 512KB`～16MB、`nullptr` 释放、16B/64B/4KB/64KB 过对齐及跨线程申请/释放。
 
-### [ ] F3.2 3 层懒分配原子基数树 `RadixPageMap`（`12 + 12 + 12`）
+### [x] F3.2 3 层懒分配原子基数树 `RadixPageMap`（`12 + 12 + 12`）
 
 - **目标**：替代 `HashPageMap`，面向 48-bit VA（断言 `(addr >> 48) == 0` 防 LA57）实现 3 层懒分配基数树（L1 静态 32KB，L2/L3 按需从内部池/OS 分配且永不释放），所有子指针与叶子 `Span*` 使用 `std::atomic`（`release`/`acquire`），实现 `Deallocate(ptr)` 真正无锁 `noexcept` 反查。
 - **文件位置**：`src/internal/page_map.h`
