@@ -140,7 +140,7 @@
 - **文件位置**：`include/te/net/tcp_server.h`、`src/tcp_server.cc`
 - **测试验收**：EchoServer 在 1/4 IO 线程下并发压测，连接建立/断开计数严格一致，`ThreadInitCallback` 按线程数精确调用，TSan 零告警。
 
-### [ ] F4.5 `Connector`（退避重连 + 取消定时器）与 `TcpClient`（C++20 兼容）
+### [x] F4.5 `Connector`（退避重连 + 取消定时器）与 `TcpClient`（C++20 兼容）
 
 - **目标**：实现非阻塞 `connect`、`SO_ERROR` 检查、自连接处理、指数退避重连（`500ms -> 30s`，**持有并在 `Stop()` 时取消 `retry_timer_id_`**，回调捕获 `weak_ptr`/`shared_from_this()`）；`TcpClient` 析构**禁用 C++20 移除的 `shared_ptr::unique()`**。
 - **文件位置**：`include/te/net/connector.h`、`tcp_client.h`、`src/connector.cc`、`src/tcp_client.cc`

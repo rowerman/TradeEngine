@@ -43,6 +43,7 @@ add_library(te_net STATIC
     src/base/timestamp.cc
     src/buffer.cc
     src/channel.cc
+    src/connector.cc
     src/epoll_poller.cc
     src/event_loop.cc
     src/event_loop_thread.cc
@@ -52,6 +53,7 @@ add_library(te_net STATIC
     src/poller.cc
     src/socket.cc
     src/sockets_ops.cc
+    src/tcp_client.cc
     src/tcp_connection.cc
     src/tcp_server.cc
     src/timer.cc
