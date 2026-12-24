@@ -130,3 +130,12 @@
 | `[SUGGESTION]` | `include/te/coro/async_scope.h` | 可将 `MakeScopedTask` 移至 `++active_` 加锁之前（`initial_suspend = suspend_always`，后续全 `noexcept`），消除失败回滚路径与短暂 `ActiveCount() == 1` 假象。 | 待决定 |
 | `[SUGGESTION]` | `tests/unit/async_scope_test.cc` | `TestSpawnInvalidTaskThrows` 未直接覆盖 `task.done()` 分支（已覆盖 empty 与 moved-from）。 | 待决定 |
 | `[NIT]` | `include/te/coro/async_scope.h` | `has_error_` 与 `bool(first_error_)` 严格等价，可省去；并发契约注释可补充“同一批次 `Join()` 返回后再开始下一轮复用”。 | 待决定 |
+
+---
+
+## F3.1：`WhenAll` 并发等待组合子
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `tests/unit/when_all_test.cc` | 可补充：同构 `std::vector<Task<const int&>>`、异构 `WhenAll` 中 `Task<void>` 抛异常、同构 `vector<Task<void>>` 多并发异常按序重抛。 | 待决定 |
+| `[NIT]` | `include/te/coro/when_all.h` | `Trampoline::Resume` 未标 `noexcept` 而 `WhenAllChildTask::Start` 标 `noexcept`（可统一契约）；`WhenAllVectorAwaiter::slots_` 对小类型存在潜在伪共享（Phase 4 压测后按需评估）。 | 待决定 |

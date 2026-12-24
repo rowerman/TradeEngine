@@ -87,7 +87,7 @@
 
 ## Phase 3：组合子与异步同步原语
 
-### [ ] F3.1 `WhenAll` 并发等待组合子
+### [x] F3.1 `WhenAll` 并发等待组合子
 
 - **目标**：支持异构 `WhenAll(Tasks&&...)`（`void` 映射为 `VoidResult{}`，`T&` 用 `reference_wrapper`/`T*`）与同构 `WhenAll(std::vector<Task<T>>)`（特化 `Task<void>` + 处理空 `vector`）；**计数初值 `N + 1`** 防提前唤醒；单写者原子旗标或每槽数组捕获异常；等待全部子任务完毕才恢复父协程。
 - **文件位置**：`include/te/coro/when_all.h`
