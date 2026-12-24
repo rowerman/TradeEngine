@@ -42,7 +42,10 @@ add_library(te_net STATIC
     src/base/timestamp.cc
     src/buffer.cc
     src/channel.cc
+    src/epoll_poller.cc
     src/inet_address.cc
+    src/poll_poller.cc
+    src/poller.cc
     src/socket.cc
     src/sockets_ops.cc
     src/udp_socket.cc

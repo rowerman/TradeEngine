@@ -93,7 +93,7 @@
 - **文件位置**：`include/te/net/callbacks.h`、`channel.h`、`src/channel.cc`
 - **测试验收**：单测验证 `tie_` 对象销毁后回调不再执行、`EnableReading`/`DisableAll` 状态同步。
 
-### [ ] F3.2 抽象 `Poller` 接口与 `EPollPoller` / `PollPoller` 实现
+### [x] F3.2 抽象 `Poller` 接口与 `EPollPoller` / `PollPoller` 实现
 
 - **目标**：定义 `Poller` 纯虚接口（`Poll`/`UpdateChannel`/`RemoveChannel`/`HasChannel`），实现 `EPollPoller`（LT 模式、`kNew`/`kAdded`/`kDeleted`、`events_` 翻倍扩容）及 `PollPoller`（`pollfds_` 下标索引，**`RemoveChannel` 必须重置 `SetIndex(-1)`**）。
 - **文件位置**：`include/te/net/poller.h`、`epoll_poller.h`、`poll_poller.h`、`src/poller.cc`、`src/epoll_poller.cc`、`src/poll_poller.cc`
