@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前（`91b0e14`，2026-12-24）的核心演进划分为 **14 个演进批次**（合计 **229 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）以及轻量级 C++20 协程库（`common/coro`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前（`65c4e32`，2026-12-24）的核心演进划分为 **15 个演进批次**（合计 **246 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`，以及 Batch 14 与 Batch 15 之间的文档提交 `ca8471a`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）以及分层内存分配器（`common/tcmalloc_lite`）的完整历程。
 
 ## 演进路线总览
 
@@ -19,6 +19,7 @@ flowchart LR
     B11 --> B12["Batch 12: Telemetry 接入\nrefine/20261223 (12)"]
     B12 --> B13["Batch 13: common/net\nReactor 网络库 (24)"]
     B13 --> B14["Batch 14: common/coro\nC++20 协程库 (19)"]
+    B14 --> B15["Batch 15: common/tcmalloc_lite\n分层内存分配器 (17)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -37,7 +38,8 @@ flowchart LR
 | **Batch 12** | Telemetry 全链路观测接入（`refine/20261223`） | 2026-12-23 | 12 | `a583b63` → `72b48b9` |
 | **Batch 13** | `common/net`（轻量级 Reactor 网络库，F0.1–F5.4） | 2026-12-23 ~ 2026-12-24 | 24 | `3691d2c` → `2834f24` |
 | **Batch 14** | `common/coro`（轻量级 C++20 无栈协程库，F0.1–F4.2 + 审查收尾） | 2026-12-24 | 19 | `7c27623` → `91b0e14` |
-| **合计** | — | 2026-11-24 ~ 2026-12-24 | **229** | `a26864d` → `91b0e14`（批次内） |
+| **Batch 15** | `common/tcmalloc_lite`（简化版 TCMalloc 分层内存分配器，F0.1–F4.2 + 审查收尾） | 2026-12-24 | 17 | `f23da48` → `65c4e32` |
+| **合计** | — | 2026-11-24 ~ 2026-12-24 | **246** | `a26864d` → `65c4e32`（批次内） |
 
 ---
 
@@ -416,3 +418,47 @@ flowchart LR
 - `3ef3e41` (2026-12-24) `bench(coro): add switch, sync primitive, and frame alloc benchmarks (F4.1)`
 - `a133c32` (2026-12-24) `test(coro): verify zero reverse deps with Mock EventLoop adapter (F4.2)`
 - `91b0e14` (2026-12-24) `chore(coro): address high-value review items and add edge-case tests`
+
+---
+
+## Batch 15：`common/tcmalloc_lite` — 简化版 TCMalloc 分层内存分配器（17 commits）
+
+从零构建 **C++17 核心（兼容 C++20）、零业务耦合、Linux 4KB 页对齐（`kPageShift = 12`）、`noexcept` 释放契约** 的三层缓存高并发内存分配器 `te::mem`（详见 `common/tcmalloc_lite/tcmalloc_lite_technical_design.md` 与 `common/tcmalloc_lite/tcmalloc_lite_feature_record.md`）。涵盖 `SystemAlloc`/`SystemAllocAligned`/`SystemFree`、内部定长 `ObjectPool<T>`、`SizeClass`（208 桶）、UBSan 安全 `FreeList`、`Span`/`SpanList`、`PageCache`（合并分裂与超大 Span 安全释放）、`CentralCache`（分桶锁与安全切分）、`ThreadCache`（TLS 无锁快路径、独立 `tls_destroyed` 安全析构与消费端批回收）、统一对外 API、3 层懒分配原子 `RadixPageMap`（`12+12+12` 位）、`TcMallocResource`、`ObjectAllocator<T>` 以及多线程性能基准测试。全量 **12/12 测试** 在普通、ASan+UBSan、TSan（`setarch x86_64 -R`）三种配置下零警告通过。
+
+### Phase 0 — CMake 脚手架与零依赖基座（4 commits）
+- `f23da48` (2026-12-24) `feat(tcmalloc_lite): initialize CMake scaffold and smoke test (F0.1)`
+- `126f156` (2026-12-24) `feat(tcmalloc_lite): add Linux SystemAlloc/SystemAllocAligned/SystemFree (F0.2)`
+- `37080ec` (2026-12-24) `feat(tcmalloc_lite): add internal fixed-size ObjectPool<T> (F0.3)`
+- `4a844a0` (2026-12-24) `chore(tcmalloc_lite): address Phase 0 review minor/nit items`
+
+### Phase 1 — 大小类映射与核心数据结构（4 commits）
+- `07b9702` (2026-12-24) `feat(tcmalloc_lite): add segmented SizeClass mapping (F1.1)`
+- `1165e36` (2026-12-24) `feat(tcmalloc_lite): add UBSan-safe intrusive FreeList (F1.2)`
+- `5219a7f` (2026-12-24) `feat(tcmalloc_lite): add Span and circular sentinel SpanList (F1.3)`
+- `e5c78f5` (2026-12-24) `feat(tcmalloc_lite): add transitional HashPageMap abstraction (F1.4)`
+
+### Phase 2 — 三层缓存核心实现（5 commits）
+- `567486c` (2026-12-24) `feat(tcmalloc_lite): add immortal PageCache::NewSpan/NewSpanLocked (F2.1)`
+- `129b9b2` (2026-12-24) `feat(tcmalloc_lite): add PageCache::ReleaseSpanToPageCache coalescing (F2.2)`
+- `1c5b000` (2026-12-24) `feat(tcmalloc_lite): add CentralCache::GetOneSpan with safe slicing (F2.3)`
+- `844d914` (2026-12-24) `feat(tcmalloc_lite): add CentralCache::FetchRangeObj/ReleaseListToSpans (F2.4)`
+- `479b14e` (2026-12-24) `feat(tcmalloc_lite): add TLS ThreadCache with safe teardown (F2.5)`
+
+### Phase 3 — 对外 API、大对象路径与 3 层原子基数树（2 commits）
+- `ca9090c` (2026-12-24) `feat(tcmalloc_lite): add unified public API and large-object paths (F3.1)`
+- `086a597` (2026-12-24) `feat(tcmalloc_lite): add lock-free 3-level atomic RadixPageMap (F3.2)`
+
+### Phase 4 — 标准适配器与多线程性能基准（2 commits）
+- `dddf8da` (2026-12-24) `feat(tcmalloc_lite): add TcMallocResource and ObjectAllocator<T> (F4.1)`
+- `65c4e32` (2026-12-24) `bench(tcmalloc_lite): add multi-threaded benchmark vs glibc/pmr (F4.2)`
+
+**多线程基准测试结果（`F4.2`，Release，`te_tcmalloc_lite_bench`，每 batch = 64 个 alloc/free 对）**：
+
+| 场景 | 线程 | `tcmalloc_lite` (M ops/s, P50/P99 ns) | `glibc_malloc` (M ops/s, P50/P99 ns) | `pmr_new_delete` (M ops/s, P50/P99 ns) |
+| :--- | ---: | ---: | ---: | ---: |
+| `fixed_64b` | 1 | 57.428 (1091 / 2179) | 27.527 (2280 / 2323) | 19.545 (3241 / 3352) |
+| `fixed_64b` | 4 | 204.641 (1189 / 2212) | 105.075 (2340 / 3409) | 76.281 (3293 / 6120) |
+| `fixed_64b` | 8 | 352.148 (1492 / 2309) | 205.476 (2429 / 4130) | 132.235 (3282 / 7044) |
+| `mixed_sizes` | 8 | 113.568 (2192 / 33709) | 92.365 (5380 / 9312) | 80.881 (6186 / 10977) |
+| `cross_thread_free` | 1 (1P+1C) | 29.241 (621 / 2140) | 7.422 (3978 / 5033) | 6.442 (4098 / 5018) |
+| `cross_thread_free` | 8 | 22.348 (677 / 38951) | 11.785 (4190 / 23361) | 8.208 (2659 / 21470) |

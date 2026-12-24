@@ -12,6 +12,7 @@ TradeEngine/
 │   ├── common_ds/                 # 通用无锁/并发/基础数据结构库（header-only）
 │   ├── coro/                      # 轻量级 C++20 无栈协程库 te::coro（零 Boost，零业务耦合）
 │   ├── net/                       # 轻量级 Reactor 网络库 te::net（C++17 核心，兼容 C++20，零 Boost）
+│   ├── tcmalloc_lite/             # 简化版 TCMalloc 分层内存分配器 te::mem（C++17 核心，兼容 C++20）
 │   └── telemetry/                 # 低开销延迟采集、HDR 直方图与 Prometheus HTTP Metrics
 ├── raft_storage/                  # 分布式 Raft 存储大模块
 │   ├── RaftKV/                    # 基于 Raft + LSM-Tree 的分布式 KV 存储节点（C++17）
@@ -37,7 +38,7 @@ TradeEngine/
 ### 依赖方向原则
 
 ```text
-common/ (common_ds, coro, net, telemetry)
+common/ (common_ds, coro, net, tcmalloc_lite, telemetry)
    ▲                  ▲
    │                  │
 raft_storage/  ◄──  trade_engine/
@@ -97,7 +98,19 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 五、后续添加新功能 / 新模块应放在哪里
+## 五、`common/tcmalloc_lite/` 简化版 TCMalloc 分层内存分配器（`te::mem`）
+
+`common/tcmalloc_lite/` 参考 `google/tcmalloc` 的经典三层缓存架构，采用 **C++17 核心（兼容 C++20）、零业务耦合、Linux 4KB 页对齐（`kPageShift = 12`）、`noexcept` 释放契约** 设计，已完成 Phase 0–4（`F0.1`–`F4.2`）全部特性与审查验收（详见 [tcmalloc_lite_technical_design.md](common/tcmalloc_lite/tcmalloc_lite_technical_design.md) 与 [tcmalloc_lite_feature_record.md](common/tcmalloc_lite/tcmalloc_lite_feature_record.md)）：
+
+- **OS 虚拟内存与内部基座**：Linux `mmap`/`munmap` 封装（`SystemAlloc`/`SystemAllocAligned`/`SystemFree`，严格检查 `MAP_FAILED`、无前置 header 过对齐修剪、ASan `unpoison` 保护）、直接走 `SystemAlloc` 的内部定长 `ObjectPool<T>`（零递归 `new`/`malloc`）。
+- **大小类与核心结构**：208 桶分段对齐 `SizeClass`（`[1, 256KB]`，`> 128B` 内部碎片率 ≤ 12.5%）、UBSan 安全 `std::memcpy` 侵入式 `FreeList`、内嵌哨兵双向循环 `SpanList`、3 层懒分配原子 `RadixPageMap`（`12+12+12` 位，LA57 48-bit 防护，`TrySet`/两阶段 `TrySetRange` OOM 回滚）。
+- **三层缓存与大对象路径**：`ThreadCache`（TLS 无锁快路径、独立 `thread_local bool tls_destroyed` 安全析构、消费端批回收增长）→ `CentralCache`（208 桶细粒度锁、RAII `RelockGuard`、非整除安全切分）→ `PageCache`（永久单例、非递归 `NewSpanLocked`、前后页合并与零分配 `UpdateExisting`、超大 Span 先 `Erase` 再释放）。
+- **对外 API 与适配器**：`Allocate`/`AllocateAligned`/`noexcept Deallocate`/`DeallocateAligned`/`GetStats`（头文件零内部类型泄漏）、`TcMallocResource`（`std::pmr::memory_resource` 适配器，始终对齐分配）与通用 `ObjectAllocator<T>`（异常安全构造 + `noexcept Release`）。
+- **验收与基准**：**12/12 测试** 在普通、ASan+UBSan、TSan（`setarch x86_64 -R`）下零警告通过；Release 基准测试（`tests/bench/tcmalloc_lite_bench.cc`）8 线程 `fixed_64b` 达 **352.1 M ops/sec**（`glibc_malloc` 的 1.71×、`pmr_new_delete` 的 2.66×），跨线程释放 `cross_thread_free` 达 **22.3 M ops/sec**（P50 677 ns/batch）。
+
+---
+
+## 六、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
 | :--- | :--- | :--- |
@@ -110,7 +123,7 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 六、常用构建与测试命令
+## 七、常用构建与测试命令
 
 ```bash
 # 1. 构建并测试公共数据结构库（同时验证 C++17 与 C++20）
@@ -132,7 +145,18 @@ ctest --test-dir build/net --output-on-failure
 # TSan 示例（测试命令自动附带 setarch x86_64 -R）：
 # cmake -S common/net -B build/net_tsan -DTE_NET_ENABLE_TSAN=ON -DBUILD_TESTING=ON
 
-# 4. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 4. 构建并测试分层内存分配器（te::mem，支持 ASan/UBSan/TSan/Release 基准）
+cmake -S common/tcmalloc_lite -B build/tcmalloc_lite -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/tcmalloc_lite --parallel
+ctest --test-dir build/tcmalloc_lite --output-on-failure
+# TSan 示例（测试命令自动附带 setarch x86_64 -R）：
+# cmake -S common/tcmalloc_lite -B build/tcmalloc_lite_tsan -DTE_TCMALLOC_LITE_ENABLE_TSAN=ON
+# Release 基准测试：
+# cmake -S common/tcmalloc_lite -B build/tcmalloc_lite_release -DCMAKE_BUILD_TYPE=Release
+# cmake --build build/tcmalloc_lite_release --target te_tcmalloc_lite_bench
+# ./build/tcmalloc_lite_release/tests/te_tcmalloc_lite_bench
+
+# 5. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug
