@@ -99,7 +99,7 @@
 - **文件位置**：`include/te/coro/async_event.h`
 - **测试验收**：多协程同时等待与并发 `Set`/`Reset`，`Set()` 后立即销毁 `AsyncEvent` 不触发 UAF（ASan/TSan）。
 
-### [ ] F3.3 `AsyncMutex`（双链表 FIFO 防饥饿异步互斥锁）
+### [x] F3.3 `AsyncMutex`（双链表 FIFO 防饥饿异步互斥锁）
 
 - **目标**：原子 LIFO 入队 + 持有者 `Unlock()` 反转成 FIFO 链表出队；`ScopedLock()` 直接返回产出 move-only `AsyncLockGuard` 的 `Awaiter`；`Unlock()` `resume()` 后绝不访问 `this`；文档明确挂起于 `ScopedLock()` 的协程不得被销毁。
 - **文件位置**：`include/te/coro/async_mutex.h`

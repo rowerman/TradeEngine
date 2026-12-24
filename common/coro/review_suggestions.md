@@ -149,3 +149,12 @@
 | `[SUGGESTION]` | `tests/unit/async_event_test.cc` | 多等待者销毁测试目前由最后一个唤醒者销毁 `AsyncEvent`，可补充由**首个**唤醒者销毁以更充分压测 `Set()` 后续迭代不访问 `this`。 | 待决定 |
 | `[SUGGESTION]` | `tests/unit/async_event_test.cc` | `TestHappensBeforePayloadVisibility` 可在所有等待者挂起后由另一线程写 `payload` 并 `Set()`，稳定覆盖跨线程发布。 | 待决定 |
 | `[NIT]` | `include/te/coro/async_event.h` | `IsSet()` 可加 `[[nodiscard]]`；`await_suspend` 的 CAS `memory_order_release` 可补简短注释说明依赖 C++20 release sequence。 | 待决定 |
+
+---
+
+## F3.3：`AsyncMutex`（双链表 FIFO 防饥饿异步互斥锁）
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `tests/unit/async_mutex_test.cc` | 可补充：持锁期间 `co_await SwitchTo(pool)` 跨线程迁移后再 `Unlock()` 的压测，以及用空 guard 移动赋值覆盖已持锁 guard 的断言。 | 待决定 |
+| `[NIT]` | `include/te/coro/async_mutex.h` | `AsyncLockGuard::operator=(&&)` 可先 `old = std::exchange(mutex_, std::exchange(other.mutex_, nullptr))` 再 `old->Unlock()`；`AsyncLockGuard(AsyncMutex*)` 构造可补注释说明 adopt ownership 语义。 | 待决定 |
