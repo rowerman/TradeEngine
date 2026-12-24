@@ -44,6 +44,7 @@ add_library(te_net STATIC
     src/inet_address.cc
     src/socket.cc
     src/sockets_ops.cc
+    src/udp_socket.cc
     src/version.cc
 )
 add_library(te::net ALIAS te_net)

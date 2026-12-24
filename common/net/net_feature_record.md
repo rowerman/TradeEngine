@@ -77,9 +77,9 @@
 - **核心约束**：对外不绑定任何协议头结构。
 - **测试验收**：单测覆盖小包读写、整数字节序往返、触发内部搬移 vs 扩容、`Prepend` 边界、`socketpair` 模拟 >64KB 大包 `ReadFd`。
 
-### [ ] F2.4 `UdpSocket` 与组播选项封装（对齐 `md_gateway` 实际需求）
+### [x] F2.4 `UdpSocket` 与组播选项封装（对齐 `md_gateway` 实际需求）
 
-- **目标**：封装非阻塞 `SOCK_DGRAM` 套接字、`Bind`、`LocalAddress()`、`SendTo`、`RecvFrom`（支持 `MSG_DONTWAIT | MSG_NOSIGNAL`）、`SetReuseAddr`、`SetRcvBuf`/`SetSndBuf`、组播选项（`IP_MULTICAST_LOOP`、`IP_MULTICAST_TTL`、`IP_MULTICAST_IF`、`IP_ADD_MEMBERSHIP`）及挂载 `Channel` 到 `EventLoop` 的示例。
+- **目标**：封装非阻塞 `SOCK_DGRAM` 套接字、`Bind`、`LocalAddress()`、`SendTo`、`RecvFrom`（支持 `MSG_DONTWAIT | MSG_NOSIGNAL`）、`SetReuseAddr`、`SetRcvBuf`/`SetSndBuf`、组播选项（`IP_MULTICAST_LOOP`、`IP_MULTICAST_TTL`、`IP_MULTICAST_IF`、`IP_ADD_MEMBERSHIP`）及挂载 `Channel` 到 `EventLoop` 的示例（示例待 Phase 3 `F3.1`/`F3.3` 完成后补充）。
 - **文件位置**：`include/te/net/udp_socket.h`、`src/udp_socket.cc`
 - **测试验收**：本地回环 UDP 单播/组播收发测试、`port == 0` 查询与非阻塞 `EAGAIN` 处理单测，无业务帧耦合。
 
