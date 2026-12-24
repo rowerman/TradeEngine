@@ -121,7 +121,7 @@
 - **文件位置**：`include/te/net/event_loop_thread.h`、`event_loop_thread_pool.h`、`src/*.cc`
 - **测试验收**：验证 `num_threads == 0` 退化为主线程、多 Sub Loop 轮询分配均匀、高频启停析构无悬挂线程与 TSan 告警。
 
-### [ ] F4.2 `Acceptor`（含 EMFILE 空闲 fd 兜底与非致命 `Listen`）
+### [x] F4.2 `Acceptor`（含 EMFILE 空闲 fd 兜底与非致命 `Listen`）
 
 - **目标**：封装监听 socket 的 `Channel` 接收循环，预留 `idle_fd_`（`/dev/null`）防止 `EMFILE` 导致 LT busy loop；提供 `LocalAddress()` 与返回 `bool` + error 的 `Listen()`。
 - **文件位置**：`include/te/net/acceptor.h`、`src/acceptor.cc`
