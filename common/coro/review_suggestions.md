@@ -158,3 +158,14 @@
 | --- | --- | --- | --- |
 | `[SUGGESTION]` | `tests/unit/async_mutex_test.cc` | 可补充：持锁期间 `co_await SwitchTo(pool)` 跨线程迁移后再 `Unlock()` 的压测，以及用空 guard 移动赋值覆盖已持锁 guard 的断言。 | 待决定 |
 | `[NIT]` | `include/te/coro/async_mutex.h` | `AsyncLockGuard::operator=(&&)` 可先 `old = std::exchange(mutex_, std::exchange(other.mutex_, nullptr))` 再 `old->Unlock()`；`AsyncLockGuard(AsyncMutex*)` 构造可补注释说明 adopt ownership 语义。 | 待决定 |
+
+---
+
+## F3.4：`AsyncChannel<T>`（短锁 + 锁外唤醒有界通道）
+
+> 注：Reviewer 检出的 `[BLOCKER]`（`std::deque::push_back` 异常丢元素并破坏 FIFO 不变量）已通过替换为预分配定长环形缓冲 `std::vector<std::optional<T>>` 根治，并补充了 `send_waiters_.Empty()` 防御条件、`nothrow_move_constructible` 契约说明及 `capacity == 1` MPMC 压测，复审 `PASS`。
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `tests/unit/async_channel_test.cc` | 可补充：自定义可抛 move 类型测试 `ReceiveAwaiter` 异常路径、以及多线程同时调用 `Close()` 的 TSan 压测。 | 待决定 |
+| `[NIT]` | `include/te/coro/async_channel.h` | `Send(T value)` 按值传入后对大对象多一次 move；`Close() noexcept` 若唤醒未吞异常的自定义裸协程将触发 `std::terminate()`（与 `AsyncEvent`/`AsyncMutex` 一致）。 | 待决定 |

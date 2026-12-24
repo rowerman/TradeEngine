@@ -105,7 +105,7 @@
 - **文件位置**：`include/te/coro/async_mutex.h`
 - **测试验收**：8 线程并发 200 协程各累加 1000 次结果严格精确，TSan 零告警。
 
-### [ ] F3.4 `AsyncChannel<T>`（短锁 + 锁外唤醒有界通道）
+### [x] F3.4 `AsyncChannel<T>`（短锁 + 锁外唤醒有界通道）
 
 - **目标**：内部采用短临界区 `std::mutex`（**不在持锁状态下调用 `resume()`**），优先支持直接 handoff（含 move-only `T`）；`Send(T)` 返回 `bool`（关闭返回 `false`）；`Close()` 唤醒所有读写等待者且 `Receive()` 先排空缓冲再返回 `std::nullopt`；明确 `capacity > 0` 校验。
 - **文件位置**：`include/te/coro/async_channel.h`
