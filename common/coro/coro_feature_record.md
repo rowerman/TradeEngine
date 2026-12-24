@@ -71,7 +71,7 @@
 - **文件位置**：`include/te/coro/callback_awaiter.h`
 - **测试验收**：覆盖同步原地完成、跨线程完成、极短窗口竞争、并发重复回调忽略、`start_fn` 抛异常，TSan 零告警。
 
-### [ ] F2.5 协作式取消支持（`std::stop_token` + `stop_callback` 安全生命周期）
+### [x] F2.5 协作式取消支持（`std::stop_token` + `stop_callback` 安全生命周期）
 
 - **目标**：实现取消上下文与取消感知 Awaiter；`stop_callback` 与正常完成共享同一原子 `called_` 旗标确保仅恢复一次，且在 `await_resume()` 前且**未持锁时**执行 `reset()`（防同步触发与析构死锁）。
 - **文件位置**：`include/te/coro/cancellation.h`

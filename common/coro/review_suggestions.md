@@ -109,3 +109,14 @@
 | `[SUGGESTION]` | `tests/unit/callback_awaiter_test.cc` | `TestDeferredCallbackAfterStartFnReturns` 中 `Callback<int> trigger = *holder;` 多持有一份引用，改为 `(*holder)(777)` 可真正压测 `resume()` 内 `CallbackState` 归零释放。 | 待决定 |
 | `[NIT]` | `include/te/coro/callback_awaiter.h` | 在 `await_suspend` 补充 `assert(state_->state_.load(relaxed) == kPending)` 防重复 `co_await` 同一 `CallbackAwaiter`。 | 待决定 |
 | `[NIT]` | `tests/unit/callback_awaiter_test.cc` | 两处 `EXPECT_EQ` 在 `join()` 前早返回；可补充 `{1, 2}` 花括号、`void` 并发异常竞争等用例。 | 待决定 |
+
+---
+
+## F2.5：协作式取消支持
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `tests/unit/cancellation_test.cc` | `TestConcurrentCancelAndValueRaceStress` 与 `TestConcurrentCancelDuringRegistration` 中断言失败提前返回前需先 `join()` 线程，防止 `std::terminate()` 掩盖失败信息。 | 待决定 |
+| `[SUGGESTION]` | `include/te/coro/cancellation.h` | 两类 Awaiter 可删除移动构造（C++17+ 有保证拷贝消除），或在文档注明“仅允许在挂起前移动”。 | 待决定 |
+| `[SUGGESTION]` | `tests/unit/cancellation_test.cc` | 可补充 `void` 版本并发取消/完成压测、挂起前移动构造运行期校验，以及同一 `CancellationSource` 上多协程并发 `WaitForCancellation`。 | 待决定 |
+| `[NIT]` | `include/te/coro/cancellation.h` | `CancelCallbackState` 标 `noexcept` 但 `OperationCancelled{}` 构造 `std::runtime_error` 非严格 `noexcept`；两个 Awaiter 的 `await_ready`/`await_suspend` 略有不对称（可补注释）。 | 待决定 |
