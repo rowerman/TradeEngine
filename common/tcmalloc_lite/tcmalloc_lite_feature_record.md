@@ -56,7 +56,7 @@
 
 ## Phase 2：三层缓存核心实现（`PageCache` → `CentralCache` → `ThreadCache`）
 
-### [ ] F2.1 `PageCache::NewSpan(k)` 与非递归 `NewSpanLocked(k)`
+### [x] F2.1 `PageCache::NewSpan(k)` 与非递归 `NewSpanLocked(k)`
 
 - **目标**：实现永久单例 `PageCache`（`kPageShift = 12` / 4KB，`kNumPages = 129`）；内部采用**非递归** `NewSpanLocked(k)` 防自死锁；`is_used = true` 在持锁下设置；空闲 Span 登记**首尾页**，活跃小对象 Span 登记**全部页**，活跃 `33..128` 页 Span 至少登记**首尾页**。
 - **文件位置**：`src/internal/page_cache.h`、`src/page_cache.cc`
