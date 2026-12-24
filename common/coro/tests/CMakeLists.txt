@@ -1,0 +1,10 @@
+add_executable(te_coro_smoke_test smoke_test.cc)
+set_target_properties(te_coro_smoke_test PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(te_coro_smoke_test PRIVATE te::coro)
+target_compile_options(te_coro_smoke_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+if(TE_CORO_ENABLE_TSAN)
+    add_test(NAME te_coro_smoke_test COMMAND setarch x86_64 -R $<TARGET_FILE:te_coro_smoke_test>)
+else()
+    add_test(NAME te_coro_smoke_test COMMAND te_coro_smoke_test)
+endif()

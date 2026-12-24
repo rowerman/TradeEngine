@@ -8,7 +8,7 @@
 
 ## Phase 0：工程脚手架与编译基线
 
-### [ ] F0.1 初始化 `common/coro` CMake 工程
+### [x] F0.1 初始化 `common/coro` CMake 工程
 
 - **目标**：搭建 `te_coro`（`STATIC`，含 `thread_pool_executor.cc`，alias `te::coro`；可选拆分 `te::coro_headers` `INTERFACE`），使用 `target_compile_features(... PUBLIC cxx_std_20)`，仅 `PRIVATE` 开启 `-Wall -Wextra -Wpedantic -Werror`，提供 ASan/TSan 测试支持（TSan 附带 **`setarch x86_64 -R`**）。
 - **文件位置**：`CMakeLists.txt`、`include/te/coro/`、`src/`、`tests/`
