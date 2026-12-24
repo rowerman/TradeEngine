@@ -99,7 +99,7 @@
 - **文件位置**：`include/te/net/poller.h`、`epoll_poller.h`、`poll_poller.h`、`src/poller.cc`、`src/epoll_poller.cc`、`src/poll_poller.cc`
 - **测试验收**：使用 Poller 无关的行为测试集（add/modify/disableAll/re-enable/remove/re-add）在两种后端上同时通过；内部 `kNew`/`kAdded`/`kDeleted` 仅对 `EPollPoller` 断言。
 
-### [ ] F3.3 `EventLoop`、跨线程 `eventfd` 唤醒、`LoopOnce` 与 `IgnoreSigPipe`
+### [x] F3.3 `EventLoop`、跨线程 `eventfd` 唤醒、`LoopOnce` 与 `IgnoreSigPipe`
 
 - **目标**：实现 `Loop()`、**`LoopOnce(int timeout_ms)`**（支持混合忙轮询场景如 `md_gateway`）、`Quit()`（**`std::atomic<bool> quit_` + 安全析构同步**）、`RunInLoop(cb)`、`QueueInLoop(cb)`、`AssertInLoopThread()`、`HasChannel()`、`QueueSize()`、`PollReturnTime()`、`eventfd` 唤醒通道、`DoPendingFunctors()` 及进程级 `IgnoreSigPipe`。
 - **文件位置**：`include/te/net/event_loop.h`、`src/event_loop.cc`

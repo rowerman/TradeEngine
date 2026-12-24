@@ -43,6 +43,7 @@ add_library(te_net STATIC
     src/buffer.cc
     src/channel.cc
     src/epoll_poller.cc
+    src/event_loop.cc
     src/inet_address.cc
     src/poll_poller.cc
     src/poller.cc

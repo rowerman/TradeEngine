@@ -30,7 +30,7 @@ class Channel : public NonCopyable {
   void SetCloseCallback(EventCallback cb) { close_callback_ = std::move(cb); }
   void SetErrorCallback(EventCallback cb) { error_callback_ = std::move(cb); }
 
-  // Temporary seams before EventLoop (F3.3) is implemented.
+  // Optional seams used only when loop_ is nullptr (e.g., standalone Poller tests).
   void SetUpdateHandler(UpdateHandler cb) { update_handler_ = std::move(cb); }
   void SetRemoveHandler(RemoveHandler cb) { remove_handler_ = std::move(cb); }
 

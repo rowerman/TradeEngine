@@ -2,6 +2,7 @@
 
 #include "te/net/channel.h"
 #include "te/net/epoll_poller.h"
+#include "te/net/event_loop.h"
 #include "te/net/poll_poller.h"
 
 #include <cstdlib>
@@ -20,8 +21,9 @@ bool Poller::HasChannel(Channel* channel) const {
 }
 
 void Poller::AssertInLoopThread() const {
-  // F3.3 wires this to owner_loop_->AssertInLoopThread().
-  (void)owner_loop_;
+  if (owner_loop_ != nullptr) {
+    owner_loop_->AssertInLoopThread();
+  }
 }
 
 Poller* Poller::NewDefaultPoller(EventLoop* loop) {

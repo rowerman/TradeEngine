@@ -1,6 +1,7 @@
 #include "te/net/channel.h"
 
 #include "te/net/base/logging.h"
+#include "te/net/event_loop.h"
 
 #include <poll.h>
 #include <string>
@@ -85,7 +86,10 @@ void Channel::Tie(const std::shared_ptr<void>& obj) {
 }
 
 void Channel::Update() {
-  if (update_handler_) {
+  if (loop_ != nullptr) {
+    added_to_loop_ = true;
+    loop_->UpdateChannel(this);
+  } else if (update_handler_) {
     added_to_loop_ = true;
     update_handler_(this);
   }
@@ -97,7 +101,9 @@ void Channel::Remove() {
              << " called while events=" << EventsToString();
   }
   added_to_loop_ = false;
-  if (remove_handler_) {
+  if (loop_ != nullptr) {
+    loop_->RemoveChannel(this);
+  } else if (remove_handler_) {
     remove_handler_(this);
   }
 }
