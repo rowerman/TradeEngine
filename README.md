@@ -10,6 +10,7 @@
 TradeEngine/
 ├── common/                        # 公共基础层（无业务耦合，供存储层与交易引擎共用）
 │   ├── common_ds/                 # 通用无锁/并发/基础数据结构库（header-only）
+│   ├── net/                       # 轻量级 Reactor 网络库 te::net（C++17 核心，兼容 C++20，零 Boost）
 │   └── telemetry/                 # 低开销延迟采集、HDR 直方图与 Prometheus HTTP Metrics
 ├── raft_storage/                  # 分布式 Raft 存储大模块
 │   ├── RaftKV/                    # 基于 Raft + LSM-Tree 的分布式 KV 存储节点（C++17）
@@ -35,7 +36,7 @@ TradeEngine/
 ### 依赖方向原则
 
 ```text
-common/ (common_ds, telemetry)
+common/ (common_ds, net, telemetry)
    ▲                  ▲
    │                  │
 raft_storage/  ◄──  trade_engine/
@@ -70,7 +71,20 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 三、后续添加新功能 / 新模块应放在哪里
+## 三、`common/net/` 轻量级 Reactor 网络库（`te::net`）
+
+`common/net/` 参考 `muduo` 的 One Loop Per Thread + Reactor 架构，采用 **C++17 核心（兼容 C++20 编译与链接）、零 Boost、零业务耦合** 设计，已完成 Phase 0–5（`F0.1`–`F5.4`）全部特性与验收（详见 [net_technical_design.md](common/net/net_technical_design.md) 与 [net_feature_record.md](common/net/net_feature_record.md)）：
+
+- **基础工具与异步日志（`include/te/net/base/`）**：`NonCopyable`/`Copyable`/`Timestamp`、`CurrentThread`/`Thread`/`CountDownLatch`、`LogStream`/`Logging`、`WeakCallback`/`Singleton`/`ThreadLocal`/`ThreadLocalSingleton`、`BlockingQueue`/`BoundedBlockingQueue`/`ThreadPool`、`FileUtil`/`LogFile`/`AsyncLogging`（支持同秒滚动后缀与停机完整排空）。
+- **Socket 与缓冲（`include/te/net/`）**：`Endian`/`InetAddress`（POSIX `getaddrinfo` 解析）、`SocketsOps`/RAII `Socket`（非致命 `Bind`/`Listen`）、`Buffer`（`readv` 分散读与字节序整数工具）、`UdpSocket`（非阻塞收发与 IPv4 组播选项）。
+- **Reactor 核心**：`Channel`（`Tie` 弱引用生命周期保护）、`Poller` 接口与 `EPollPoller`/`PollPoller` 双后端、`EventLoop`（`std::atomic<bool> quit_`、`eventfd` 唤醒、`LoopOnce`、`IgnoreSigPipe`）、基于 `timerfd(CLOCK_MONOTONIC)` 的单调时钟 `TimerQueue`。
+- **多线程 TCP 抽象**：`EventLoopThread`/`EventLoopThreadPool`（含 `DrainWorkers`）、`Acceptor`（`EMFILE` 空闲 fd 兜底）、`TcpConnection`（原子状态机、零拷贝 `Send(Buffer*)`、背压与 `ForceCloseWithDelay`）、`TcpServer`（`ThreadInitCallback` 与安全析构排空）、`Connector`/`TcpClient`（指数退避重连、取消 `retry_timer_id_`、禁用 C++20 已移除的 `shared_ptr::unique()`）。
+- **通用协议与基准**：`LengthHeaderCodec`（4 字节网络序长度前缀，溢出安全校验）、`HttpContext`/`HttpRequest`/`HttpResponse`/`HttpServer`（含 `Content-Length` POST body 分片解析、Keep-Alive 流水线、CRLF/头名校验与拒绝不支持的 `Transfer-Encoding`）、`tests/bench/pingpong_{server,client}.cc` 吞吐与延迟基准测试。
+- **验收状态**：**22/22 测试** 在 Debug C++17、ASan+UBSan+LSan、TSan（`setarch x86_64 -R`）、Release C++20 下零警告通过；独立外部 CMake 工程已验证 C++17/C++20 链接且无 Boost/业务依赖。`F5.5`（`IoUringPoller` 后端）作为后续扩展预留。
+
+---
+
+## 四、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
 | :--- | :--- | :--- |
@@ -83,7 +97,7 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 四、常用构建与测试命令
+## 五、常用构建与测试命令
 
 ```bash
 # 1. 构建并测试公共数据结构库（同时验证 C++17 与 C++20）
@@ -91,7 +105,14 @@ cmake -S common/common_ds -B build/common_ds -G Ninja -DBUILD_TESTING=ON
 cmake --build build/common_ds --parallel
 ctest --test-dir build/common_ds --output-on-failure
 
-# 2. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 2. 构建并测试轻量级 Reactor 网络库（te::net，支持 ASan/UBSan/TSan/C++20）
+cmake -S common/net -B build/net -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build/net --parallel
+ctest --test-dir build/net --output-on-failure
+# TSan 示例（测试命令自动附带 setarch x86_64 -R）：
+# cmake -S common/net -B build/net_tsan -DTE_NET_ENABLE_TSAN=ON -DBUILD_TESTING=ON
+
+# 3. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug

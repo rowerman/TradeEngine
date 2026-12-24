@@ -19,7 +19,7 @@
 
 ## Phase 1：核心协程类型（`Task<T>` 与 `Generator<T>`）
 
-### [ ] F1.1 `Task<T>` 基础框架（惰性启动 + 索引结果 + `noexcept`）
+### [x] F1.1 `Task<T>` 基础框架（惰性启动 + 索引结果 + `noexcept`）
 
 - **目标**：实现 `Task<T>`（含 `Task<void>`），使用索引访问的 `std::variant<std::monostate, T, std::exception_ptr>`（或 `union`）支持 `T = std::exception_ptr`/`std::monostate` 及花括号 `co_return {a, b}`；`static_assert(!std::is_const_v<T>)`；严格 move-only（检查自移动赋值）、`[[nodiscard]]`、仅允许 `operator co_await() &&`；Debug 断言析构时非在途挂起。
 - **文件位置**：`include/te/coro/task.h`

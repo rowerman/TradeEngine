@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前（`72b48b9`，2026-12-23）的 **全部 186 个 commit** 划分为 **12 个演进批次**，用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进及全链路可观测性接入的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前（`2834f24`，2026-12-24）的核心演进划分为 **13 个演进批次**（合计 **210 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入以及通用 Reactor 网络库（`common/net`）的完整历程。
 
 ## 演进路线总览
 
@@ -17,6 +17,7 @@ flowchart LR
     B9 --> B10["Batch 10: V2 演进\nrefine/20261215 (29)"]
     B10 --> B11["Batch 11: 学习文档\n(2 commits)"]
     B11 --> B12["Batch 12: Telemetry 接入\nrefine/20261223 (12)"]
+    B12 --> B13["Batch 13: common/net\nReactor 网络库 (24)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -33,7 +34,8 @@ flowchart LR
 | **Batch 10** | TradeEngine V2 演进（`refine/20261215`） | 2026-12-15 ~ 2026-12-21 | 29 | `bb74fc4` → `46ae18f` |
 | **Batch 11** | 学习文档与交互式拓扑图 | 2026-12-21 ~ 2026-12-22 | 2 | `abb83ab` → `dd96052` |
 | **Batch 12** | Telemetry 全链路观测接入（`refine/20261223`） | 2026-12-23 | 12 | `a583b63` → `72b48b9` |
-| **合计** | — | 2026-11-24 ~ 2026-12-23 | **186** | `a26864d` → `72b48b9` |
+| **Batch 13** | `common/net`（轻量级 Reactor 网络库，F0.1–F5.4） | 2026-12-23 ~ 2026-12-24 | 24 | `3691d2c` → `2834f24` |
+| **合计** | — | 2026-11-24 ~ 2026-12-24 | **210** | `a26864d` → `2834f24`（批次内） |
 
 ---
 
@@ -326,3 +328,54 @@ flowchart LR
 ### Phase 4 — 四端口集成测试与观测开销回归报告（2 commits）
 - `2b625e6` (2026-12-23) `test(bridge): add 4-endpoint Prometheus scrape integration test (F4.1)`
 - `72b48b9` (2026-12-23) `docs(bridge): add telemetry overhead and scrape jitter report (F4.2)`
+
+---
+
+## Batch 13：`common/net` — 轻量级 Reactor 网络库（24 commits）
+
+参考 `muduo` 的 One Loop Per Thread + Reactor 架构，从零构建 **C++17 核心、兼容 C++20 编译与链接、零 Boost、零业务耦合** 的独立通用网络库 `te::net`（详见 `common/net/net_technical_design.md` 与 `common/net/net_feature_record.md`）。全量 **22/22 测试** 在 Debug C++17、ASan+UBSan+LSan、TSan（`setarch x86_64 -R`）、Release C++20 四种配置下零警告通过；`F5.5`（`IoUringPoller`）作为扩展预留暂未实现。
+
+### Phase 0 — 工程脚手架与构建规范（1 commit）
+- `3691d2c` (2026-12-23) `feat(net): initialize CMake scaffold and smoke test (F0.1)`
+
+### Phase 1 — 基础工具库与双缓冲异步日志（6 commits）
+- `55fc4f9` (2026-12-23) `feat(net): add NonCopyable, Copyable, and Timestamp (F1.1)`
+- `8bd755b` (2026-12-23) `feat(net): add CurrentThread, Thread, and CountDownLatch (F1.2)`
+- `3ad3e03` (2026-12-23) `feat(net): add LogStream and synchronous Logging (F1.3)`
+- `2f4dda2` (2026-12-23) `feat(net): add WeakCallback, Singleton, ThreadLocal, and ThreadLocalSingleton (F1.4)`
+- `6023fbf` (2026-12-23) `feat(net): add BlockingQueue, BoundedBlockingQueue, and ThreadPool (F1.5)`
+- `26cf23f` (2026-12-23) `feat(net): add FileUtil, LogFile, and AsyncLogging (F1.6)`
+
+### Phase 2 — Socket 封装、应用层 `Buffer` 与 `UdpSocket`（4 commits）
+- `25f02c1` (2026-12-24) `feat(net): add Endian and InetAddress with getaddrinfo Resolve (F2.1)`
+- `9da3ad0` (2026-12-24) `feat(net): add SocketsOps and RAII Socket with non-fatal Bind/Listen (F2.2)`
+- `a072b1e` (2026-12-24) `feat(net): add auto-growing Buffer with readv and endian helpers (F2.3)`
+- `dcad103` (2026-12-24) `feat(net): add UdpSocket with non-blocking I/O and multicast options (F2.4)`
+
+### Phase 3 — 单线程 Reactor 核心（4 commits）
+- `a74583a` (2026-12-24) `feat(net): add Channel and callbacks with Tie lifetime guard (F3.1)`
+- `f62a5fc` (2026-12-24) `feat(net): add Poller interface with EPollPoller and PollPoller (F3.2)`
+- `a7dc69f` (2026-12-24) `feat(net): add EventLoop with eventfd wakeup, LoopOnce, and IgnoreSigPipe (F3.3)`
+- `946dc78` (2026-12-24) `feat(net): add Timer, TimerId, and monotonic TimerQueue (F3.4)`
+
+### Phase 4 — 多线程 Reactor 与 TCP 服务端 / 客户端（5 commits）
+- `393d174` (2026-12-24) `feat(net): add EventLoopThread and EventLoopThreadPool (F4.1)`
+- `2c5442f` (2026-12-24) `feat(net): add Acceptor with EMFILE idle fd fallback and non-fatal Listen (F4.2)`
+- `376f0dc` (2026-12-24) `feat(net): add TcpConnection with atomic state, backpressure, and zero-copy Send (F4.3)`
+- `ca08624` (2026-12-24) `feat(net): add TcpServer with non-fatal Start and safe worker drain (F4.4)`
+- `315c063` (2026-12-24) `feat(net): add Connector with backoff retry and C++20-safe TcpClient (F4.5)`
+
+### Phase 5 — 通用协议、基准测试、独立性验收与 HTTP/1.1 服务端（4 commits）
+- `9813d90` (2026-12-24) `feat(net): add LengthHeaderCodec with overflow-safe decoding (F5.1)`
+- `7bb521e` (2026-12-24) `feat(net): add Ping-Pong throughput and latency benchmark (F5.2)`
+- `fc31907` (2026-12-24) `chore(net): verify standalone C++17/C++20 integration and zero deps (F5.3)`
+- `2834f24` (2026-12-24) `feat(net): add lightweight HTTP/1.1 server with Content-Length body parsing (F5.4)`
+
+**Ping-Pong 回环基线（`F5.2`，Release C++17，`127.0.0.1`）**：
+
+| 线程 | 会话 | 包大小 | 吞吐 | QPS | RTT P50 | RTT P99 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 256 B | 7.27 MiB/s (7.62 MB/s) | 29,764.74 msg/s | 32.63 us | 45.85 us |
+| 1 | 1 | 4096 B | 107.75 MiB/s (112.98 MB/s) | 27,583.73 msg/s | 34.35 us | 50.40 us |
+| 4 | 4 | 256 B | 28.10 MiB/s (29.46 MB/s) | 115,086.66 msg/s | 32.98 us | 47.40 us |
+| 4 | 4 | 4096 B | 431.85 MiB/s (452.83 MB/s) | 110,553.19 msg/s | 34.41 us | 50.27 us |
