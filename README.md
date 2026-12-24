@@ -10,6 +10,7 @@
 TradeEngine/
 ├── common/                        # 公共基础层（无业务耦合，供存储层与交易引擎共用）
 │   ├── common_ds/                 # 通用无锁/并发/基础数据结构库（header-only）
+│   ├── coro/                      # 轻量级 C++20 无栈协程库 te::coro（零 Boost，零业务耦合）
 │   ├── net/                       # 轻量级 Reactor 网络库 te::net（C++17 核心，兼容 C++20，零 Boost）
 │   └── telemetry/                 # 低开销延迟采集、HDR 直方图与 Prometheus HTTP Metrics
 ├── raft_storage/                  # 分布式 Raft 存储大模块
@@ -36,7 +37,7 @@ TradeEngine/
 ### 依赖方向原则
 
 ```text
-common/ (common_ds, net, telemetry)
+common/ (common_ds, coro, net, telemetry)
    ▲                  ▲
    │                  │
 raft_storage/  ◄──  trade_engine/
@@ -84,7 +85,19 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 四、后续添加新功能 / 新模块应放在哪里
+## 四、`common/coro/` 轻量级 C++20 无栈协程库（`te::coro`）
+
+`common/coro/` 提供 **C++20、零 Boost、零反向业务依赖** 的无栈协程基础设施，已完成 Phase 0–4（`F0.1`–`F4.2`）及高价值代码审查收尾（详见 [coro_technical_design.md](common/coro/coro_technical_design.md)、[coro_feature_record.md](common/coro/coro_feature_record.md) 与 [review_suggestions.md](common/coro/review_suggestions.md)）：
+
+- **核心原语**：`Task<T>` / `Task<void>` / `Task<T&>`（`TaskBase` 去重、`protected` 析构、对称转移与 `thread_local` Trampoline 防爆栈兜底）、`Generator<T>`（C++20 `input_iterator` / `view` 契约，仅保留 `iterator_concept`）。
+- **驱动器与执行器**：`SyncWait`（持锁 `cv_.notify_one()`）、`Executor` / `InlineExecutor` / `SwitchTo`、`ThreadPoolExecutor`（支持优雅排空与自 `detach` 停止）。
+- **回调桥接与结构化并发**：`FromCallback`（三态单写者原子状态机、`SetException(nullptr)` Release 安全早退）、协作式取消（`CancellationSource` / `FromCancellableCallback` / `WaitForCancellation`）、`AsyncScope`（先构造挂起帧再加锁计数，自销毁帧）。
+- **组合子与同步原语**：`WhenAll`（异构/同构）、`AsyncEvent`（manual-reset 无锁事件）、`AsyncMutex`（双链表 FIFO 防饥饿异步互斥锁）、`AsyncChannel<T>`（预分配定长环形缓冲有界 MPMC 通道）。
+- **验收状态**：**15/15 测试** 在 Debug、ASan+UBSan、TSan 三种配置下全部通过，包含基准测试（`tests/bench/coro_bench.cc`）与 Mock EventLoop 零反向依赖联调测试。
+
+---
+
+## 五、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
 | :--- | :--- | :--- |
@@ -97,7 +110,7 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 五、常用构建与测试命令
+## 六、常用构建与测试命令
 
 ```bash
 # 1. 构建并测试公共数据结构库（同时验证 C++17 与 C++20）
@@ -105,14 +118,21 @@ cmake -S common/common_ds -B build/common_ds -G Ninja -DBUILD_TESTING=ON
 cmake --build build/common_ds --parallel
 ctest --test-dir build/common_ds --output-on-failure
 
-# 2. 构建并测试轻量级 Reactor 网络库（te::net，支持 ASan/UBSan/TSan/C++20）
+# 2. 构建并测试轻量级 C++20 协程库（te::coro，支持 ASan/UBSan/TSan）
+cmake -S common/coro -B build/coro -DCMAKE_BUILD_TYPE=Debug -DTE_CORO_BUILD_TESTS=ON
+cmake --build build/coro --parallel
+ctest --test-dir build/coro --output-on-failure
+# TSan 示例：
+# cmake -S common/coro -B build/coro_tsan -DTE_CORO_ENABLE_TSAN=ON -DTE_CORO_BUILD_TESTS=ON
+
+# 3. 构建并测试轻量级 Reactor 网络库（te::net，支持 ASan/UBSan/TSan/C++20）
 cmake -S common/net -B build/net -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 cmake --build build/net --parallel
 ctest --test-dir build/net --output-on-failure
 # TSan 示例（测试命令自动附带 setarch x86_64 -R）：
 # cmake -S common/net -B build/net_tsan -DTE_NET_ENABLE_TSAN=ON -DBUILD_TESTING=ON
 
-# 3. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 4. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug

@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前（`2834f24`，2026-12-24）的核心演进划分为 **13 个演进批次**（合计 **210 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入以及通用 Reactor 网络库（`common/net`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前（`91b0e14`，2026-12-24）的核心演进划分为 **14 个演进批次**（合计 **229 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）以及轻量级 C++20 协程库（`common/coro`）的完整历程。
 
 ## 演进路线总览
 
@@ -18,6 +18,7 @@ flowchart LR
     B10 --> B11["Batch 11: 学习文档\n(2 commits)"]
     B11 --> B12["Batch 12: Telemetry 接入\nrefine/20261223 (12)"]
     B12 --> B13["Batch 13: common/net\nReactor 网络库 (24)"]
+    B13 --> B14["Batch 14: common/coro\nC++20 协程库 (19)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -35,7 +36,8 @@ flowchart LR
 | **Batch 11** | 学习文档与交互式拓扑图 | 2026-12-21 ~ 2026-12-22 | 2 | `abb83ab` → `dd96052` |
 | **Batch 12** | Telemetry 全链路观测接入（`refine/20261223`） | 2026-12-23 | 12 | `a583b63` → `72b48b9` |
 | **Batch 13** | `common/net`（轻量级 Reactor 网络库，F0.1–F5.4） | 2026-12-23 ~ 2026-12-24 | 24 | `3691d2c` → `2834f24` |
-| **合计** | — | 2026-11-24 ~ 2026-12-24 | **210** | `a26864d` → `2834f24`（批次内） |
+| **Batch 14** | `common/coro`（轻量级 C++20 无栈协程库，F0.1–F4.2 + 审查收尾） | 2026-12-24 | 19 | `7c27623` → `91b0e14` |
+| **合计** | — | 2026-11-24 ~ 2026-12-24 | **229** | `a26864d` → `91b0e14`（批次内） |
 
 ---
 
@@ -379,3 +381,38 @@ flowchart LR
 | 1 | 1 | 4096 B | 107.75 MiB/s (112.98 MB/s) | 27,583.73 msg/s | 34.35 us | 50.40 us |
 | 4 | 4 | 256 B | 28.10 MiB/s (29.46 MB/s) | 115,086.66 msg/s | 32.98 us | 47.40 us |
 | 4 | 4 | 4096 B | 431.85 MiB/s (452.83 MB/s) | 110,553.19 msg/s | 34.41 us | 50.27 us |
+
+---
+
+## Batch 14：`common/coro` — 轻量级 C++20 无栈协程库（19 commits）
+
+从零构建 **C++20、零 Boost、零反向业务依赖** 的独立无栈协程基础设施 `te::coro`（详见 `common/coro/coro_technical_design.md`、`common/coro/coro_feature_record.md` 与 `common/coro/review_suggestions.md`）。涵盖 `Task<T>`/`Task<void>`/`Task<T&>`、对称转移与 `thread_local` Trampoline 兜底、`Generator<T>`、`SyncWait`、`Executor`/`ThreadPoolExecutor`、`FromCallback`、协作式取消、`AsyncScope`、`WhenAll`、`AsyncEvent`、`AsyncMutex`、`AsyncChannel<T>`、性能基准与 Mock EventLoop 联调。审查收尾后全量 **15/15 测试** 在 Debug、ASan+UBSan、TSan 三种配置下零警告通过。
+
+### Phase 0 — CMake 脚手架与协程探测（1 commit）
+- `7c27623` (2026-12-24) `feat(coro): initialize CMake project with C++20 coroutine probe (F0.1)`
+
+### Phase 1 — 核心 `Task` 与 `Generator` 原语（5 commits）
+- `606e45e` (2026-12-24) `feat(coro): add Task<T> and Task<void> core frame with noexcept contract (F1.1)`
+- `570a45b` (2026-12-24) `feat(coro): add symmetric transfer with thread-local trampoline fallback (F1.2)`
+- `ef76e44` (2026-12-24) `feat(coro): add Task<T&> specialization and deduplicate TaskBase (F1.3)`
+- `bee3986` (2026-12-24) `feat(coro): add lazy Generator<T> with C++20 input_iterator and view support (F1.4)`
+- `927820e` (2026-12-24) `docs(coro): record Phase 0-1 non-blocking review suggestions`
+
+### Phase 2 — 驱动器、执行器、回调桥接、取消与结构化并发（6 commits）
+- `40b3395` (2026-12-24) `feat(coro): add SyncWait with lock-held cv notification (F2.1)`
+- `3d2bdca` (2026-12-24) `feat(coro): add Executor, InlineExecutor, and SwitchTo (F2.2)`
+- `879596e` (2026-12-24) `feat(coro): add ThreadPoolExecutor with graceful drain stop (F2.3)`
+- `6320f2c` (2026-12-24) `feat(coro): add FromCallback with single-writer 3-state atomic machine (F2.4)`
+- `1ffdce0` (2026-12-24) `feat(coro): add cooperative cancellation with safe stop_callback lifecycle (F2.5)`
+- `b8e77d4` (2026-12-24) `feat(coro): add AsyncScope structured concurrency with self-destroying frames (F2.6)`
+
+### Phase 3 — 并发组合子与协程同步原语（4 commits）
+- `27a3122` (2026-12-24) `feat(coro): add heterogeneous and homogeneous WhenAll combinator (F3.1)`
+- `bca653f` (2026-12-24) `feat(coro): add lock-free manual-reset AsyncEvent (F3.2)`
+- `a49b5cf` (2026-12-24) `feat(coro): add starvation-free dual-list FIFO AsyncMutex (F3.3)`
+- `4e38f85` (2026-12-24) `feat(coro): add bounded MPMC AsyncChannel with preallocated ring buffer (F3.4)`
+
+### Phase 4 — 基准测试、零依赖验收与审查建议收尾（3 commits）
+- `3ef3e41` (2026-12-24) `bench(coro): add switch, sync primitive, and frame alloc benchmarks (F4.1)`
+- `a133c32` (2026-12-24) `test(coro): verify zero reverse deps with Mock EventLoop adapter (F4.2)`
+- `91b0e14` (2026-12-24) `chore(coro): address high-value review items and add edge-case tests`
