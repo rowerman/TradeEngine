@@ -115,7 +115,7 @@
 
 ## Phase 4：多线程 Reactor 与 TCP 服务端 / 客户端
 
-### [ ] F4.1 `EventLoopThread` 与 `EventLoopThreadPool`
+### [x] F4.1 `EventLoopThread` 与 `EventLoopThreadPool`
 
 - **目标**：实现工作线程创建并在线程内启动 `EventLoop` 的 RAII 封装（修复析构时 `loop_->Quit()` 与线程退出竞态），以及支持 Round-Robin 派发的 `EventLoopThreadPool`。
 - **文件位置**：`include/te/net/event_loop_thread.h`、`event_loop_thread_pool.h`、`src/*.cc`
