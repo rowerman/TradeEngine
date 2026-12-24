@@ -445,3 +445,26 @@ else()
         COMMAND te_tcmalloc_lite_adapters_test
     )
 endif()
+
+# Standalone benchmark executable (not registered with ctest).
+add_executable(
+    te_tcmalloc_lite_bench
+    bench/tcmalloc_lite_bench.cc
+)
+set_target_properties(
+    te_tcmalloc_lite_bench
+    PROPERTIES CXX_EXTENSIONS OFF
+)
+target_link_libraries(
+    te_tcmalloc_lite_bench
+    PRIVATE
+        te::tcmalloc_lite
+)
+target_compile_options(
+    te_tcmalloc_lite_bench
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+)

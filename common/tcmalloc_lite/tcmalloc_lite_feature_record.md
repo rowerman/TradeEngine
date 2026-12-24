@@ -112,7 +112,7 @@
 - **文件位置**：`include/te/mem/pmr_resource.h`、`include/te/mem/object_allocator.h`、`src/pmr_resource.cc`
 - **测试验收**：结合 `std::pmr::vector`/`map`/`unordered_map`（含 `alignas(16)`、`alignas(64)` 元素）及 `ObjectAllocator<T>` 进行压力与异常构造单测，UBSan 零告警。
 
-### [ ] F4.2 多线程性能基准测试（对比 `glibc malloc` / `std::pmr`）
+### [x] F4.2 多线程性能基准测试（对比 `glibc malloc` / `std::pmr`）
 
 - **目标**：编写 1/2/4/8 线程下固定小对象、混合大小、跨线程生产-消费释放三种场景的 benchmark，输出吞吐量与 P50/P99 延迟对比。
 - **文件位置**：`tests/bench/tcmalloc_lite_bench.cc`
