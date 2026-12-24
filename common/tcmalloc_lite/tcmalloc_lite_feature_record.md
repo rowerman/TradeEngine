@@ -46,7 +46,7 @@
 - **文件位置**：`src/internal/common.h`
 - **测试验收**：单测覆盖空链表插入、头插、中删、尾删、`PopFront` 不变式。
 
-### [ ] F1.4 `PageId -> Span*` 映射抽象 `PageMap`（Phase 1–2 过渡版）
+### [x] F1.4 `PageId -> Span*` 映射抽象 `PageMap`（Phase 1–2 过渡版）
 
 - **目标**：定义统一接口 `Set`/`Get`/`Erase`，先提供受 `PageCache` 锁（严守锁序 `L_bucket -> L_page`）保护的 `HashPageMap` 作为过渡脚手架（标记与全局 `new/delete` 覆写不兼容）。
 - **文件位置**：`src/internal/page_map.h`
