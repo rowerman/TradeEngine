@@ -58,6 +58,7 @@ add_library(te_tcmalloc_lite STATIC
     src/page_cache.cc
     src/system_alloc.cc
     src/tcmalloc_lite.cc
+    src/thread_cache.cc
 )
 add_library(te::tcmalloc_lite ALIAS te_tcmalloc_lite)
 set_target_properties(te_tcmalloc_lite PROPERTIES CXX_EXTENSIONS OFF)

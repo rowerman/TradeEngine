@@ -80,7 +80,7 @@
 - **文件位置**：`src/central_cache.cc`
 - **测试验收**：多线程同桶并发取还压测，`use_count` 守恒、最终完整归还 `PageCache`，TSan 零告警。
 
-### [ ] F2.5 `ThreadCache`（TLS 无锁快路径 + 安全析构 + 消费端批回收）
+### [x] F2.5 `ThreadCache`（TLS 无锁快路径 + 安全析构 + 消费端批回收）
 
 - **目标**：使用 `ObjectPool<ThreadCache>` 分配 TLS 实例，配合**独立的平凡 `thread_local bool tls_destroyed`** 守卫 `Allocate` 与 `Deallocate`；慢启动增长 `max_size_`，并在纯消费线程频繁触发 `ListTooLong` 时同样适度增大批大小（防生产-消费场景每单抢锁）。
 - **文件位置**：`src/internal/thread_cache.h`、`src/thread_cache.cc`
