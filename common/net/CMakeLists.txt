@@ -52,6 +52,7 @@ add_library(te_net STATIC
     src/poller.cc
     src/socket.cc
     src/sockets_ops.cc
+    src/tcp_connection.cc
     src/timer.cc
     src/timer_queue.cc
     src/udp_socket.cc

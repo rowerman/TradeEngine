@@ -127,7 +127,7 @@
 - **文件位置**：`include/te/net/acceptor.h`、`src/acceptor.cc`
 - **测试验收**：多客户端并发连接测试；`port == 0` 实际端口查询与端口冲突非致命报错测试。
 
-### [ ] F4.3 `TcpConnection` 全生命周期、背压与缓冲发送
+### [x] F4.3 `TcpConnection` 全生命周期、背压与缓冲发送
 
 - **目标**：实现 `kConnecting`/`kConnected`/`kDisconnecting`/`kDisconnected` 状态机（**`std::atomic<State>`**）、`Send`（跨线程捕获 `shared_from_this()`；`Send(Buffer*)` 通过 `std::shared_ptr<Buffer>` 转移避免拷贝）、`Shutdown`、`ForceClose`/`ForceCloseWithDelay`、`StartRead`/`StopRead`、`SetTcpNoDelay`、`WriteCompleteCallback`、`HighWaterMarkCallback`、`SetContext(std::any)`。
 - **文件位置**：`include/te/net/tcp_connection.h`、`src/tcp_connection.cc`
