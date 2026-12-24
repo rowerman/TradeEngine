@@ -18,7 +18,7 @@
 - **文件位置**：`src/internal/system_alloc.h`、`src/system_alloc.cc`
 - **测试验收**：覆盖多页数与 16KB/64KB 过对齐申请/释放、地址严格对齐、`MAP_FAILED` 错误传播模拟、ASan 无误报。
 
-### [ ] F0.3 内部定长 `ObjectPool<T>`（供 `Span` 与 `ThreadCache` 元数据使用）
+### [x] F0.3 内部定长 `ObjectPool<T>`（供 `Span` 与 `ThreadCache` 元数据使用）
 
 - **目标**：实现直接走 `SystemAlloc` 的定长对象池（placement new + `std::memcpy` 侵入式空闲链表），独立单测时支持追踪块并在析构时调用 `SystemFree`；彻底杜绝分配器内部递归 `new`/`malloc`。
 - **文件位置**：`src/internal/object_pool.h`
