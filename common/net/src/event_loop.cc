@@ -3,9 +3,12 @@
 #include "te/net/base/logging.h"
 #include "te/net/channel.h"
 #include "te/net/poller.h"
+#include "te/net/timer.h"
+#include "te/net/timer_queue.h"
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <sys/eventfd.h>
@@ -96,6 +99,7 @@ EventLoop::EventLoop()
   }
   wakeup_channel_->SetReadCallback([this](Timestamp) { HandleRead(); });
   wakeup_channel_->EnableReading();
+  timer_queue_ = std::make_unique<TimerQueue>(this);
 }
 
 EventLoop::~EventLoop() {
@@ -104,6 +108,7 @@ EventLoop::~EventLoop() {
   if (looping_.load(std::memory_order_acquire)) {
     LOG_ERROR << "EventLoop " << this << " destroyed while looping";
   }
+  timer_queue_.reset();
   wakeup_channel_->DisableAll();
   wakeup_channel_->Remove();
   if (wakeup_fd_ >= 0) {
@@ -177,6 +182,25 @@ size_t EventLoop::QueueSize() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return pending_functors_.size();
 }
+
+TimerId EventLoop::RunAt(Timestamp time, TimerCallback cb) {
+  const double delay = TimeDifference(time, Timestamp::Now());
+  return RunAfter(delay, std::move(cb));
+}
+
+TimerId EventLoop::RunAfter(double delay_seconds, TimerCallback cb) {
+  const auto now = std::chrono::steady_clock::now();
+  return timer_queue_->AddTimer(
+      std::move(cb), SafeAddSeconds(now, delay_seconds), 0.0);
+}
+
+TimerId EventLoop::RunEvery(double interval_seconds, TimerCallback cb) {
+  const auto now = std::chrono::steady_clock::now();
+  return timer_queue_->AddTimer(
+      std::move(cb), SafeAddSeconds(now, interval_seconds), interval_seconds);
+}
+
+void EventLoop::Cancel(TimerId timer_id) { timer_queue_->Cancel(timer_id); }
 
 void EventLoop::Wakeup() {
   uint64_t one = 1;

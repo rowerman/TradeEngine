@@ -3,6 +3,8 @@
 #include "te/net/base/current_thread.h"
 #include "te/net/base/noncopyable.h"
 #include "te/net/base/timestamp.h"
+#include "te/net/callbacks.h"
+#include "te/net/timer_id.h"
 
 #include <atomic>
 #include <cstddef>
@@ -16,6 +18,7 @@ namespace te::net {
 
 class Channel;
 class Poller;
+class TimerQueue;
 
 // Reactor event loop. At most one EventLoop instance per thread.
 class EventLoop : public NonCopyable {
@@ -52,6 +55,24 @@ class EventLoop : public NonCopyable {
   void QueueInLoop(Functor cb);
 
   size_t QueueSize() const;
+
+  // Timers.
+
+  // Runs callback at wall-clock time (converted to monotonic delay).
+  // Safe to call from other threads.
+  TimerId RunAt(Timestamp time, TimerCallback cb);
+
+  // Runs callback after `delay_seconds` (monotonic clock).
+  // Safe to call from other threads.
+  TimerId RunAfter(double delay_seconds, TimerCallback cb);
+
+  // Runs callback every `interval_seconds` (monotonic clock).
+  // Safe to call from other threads.
+  TimerId RunEvery(double interval_seconds, TimerCallback cb);
+
+  // Cancels a previously scheduled timer.
+  // Safe to call from other threads.
+  void Cancel(TimerId timer_id);
 
   // Internal usage.
   void Wakeup();
@@ -94,6 +115,7 @@ class EventLoop : public NonCopyable {
   std::unique_ptr<Poller> poller_;
   int wakeup_fd_;
   std::unique_ptr<Channel> wakeup_channel_;
+  std::unique_ptr<TimerQueue> timer_queue_;
 
   ChannelList active_channels_;
   Channel* current_active_channel_;

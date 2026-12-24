@@ -105,7 +105,7 @@
 - **文件位置**：`include/te/net/event_loop.h`、`src/event_loop.cc`
 - **测试验收**：覆盖同线程直接执行、跨线程排队唤醒、`LoopOnce(0)` 零超时、回调内再次 `QueueInLoop`、多线程并发 `Quit()` 与析构无竞争无死锁（TSan 零告警）、`SIGPIPE` 忽略验证。
 
-### [ ] F3.4 `Timer`、`TimerId` 与基于 `timerfd(CLOCK_MONOTONIC)` 的 `TimerQueue`
+### [x] F3.4 `Timer`、`TimerId` 与基于 `timerfd(CLOCK_MONOTONIC)` 的 `TimerQueue`
 
 - **目标**：统一使用**单调时钟**（`std::chrono::steady_clock` + `CLOCK_MONOTONIC`）实现一次性/周期性定时器，`EventLoop` 暴露 `RunAfter`/`RunEvery`/`Cancel`（可选wall-clock `RunAt`）；内部使用 `unique_ptr<Timer>`、`active_timers_`、`canceling_timers_` 与 `calling_expired_timers_`。
 - **文件位置**：`include/te/net/timer_id.h`、`timer.h`、`timer_queue.h`、`src/timer.cc`、`src/timer_queue.cc`
