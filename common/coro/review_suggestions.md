@@ -75,3 +75,14 @@
 | --- | --- | --- | --- |
 | `[SUGGESTION]` | `tests/unit/sync_wait_test.cc` | 可补充：多层嵌套跨线程异常传播、重载 `operator&` 的 `Task<T&>`、`!std::is_invocable_v` 校验 `SyncWaitPromise<int&>::return_value(int&&) = delete`、超 SSO 长度 `std::string` 移动用例，以及已 `done()` 任务抛 `std::logic_error` 用例。 | 待决定 |
 | `[NIT]` | `coro_technical_design.md`、`coro_feature_record.md` | 同步更新文档中对 `std::binary_semaphore` 的推荐文案（已统一改为持锁 `cv_.notify_one()` 的 `mutex` + `condition_variable`）。 | 待决定 |
+
+---
+
+## F2.2：`Executor`、`InlineExecutor` 与 `SwitchTo(Executor&)`
+
+> 注：Reviewer 检出的 `[BLOCKER]`（`Trampoline::Resume` 丢弃满队溢出返回值）及注释契约说明、80 路扇出单测，均已在提交前修复并通过复审。
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `tests/unit/executor_test.cc` | 可补充 `InlineExecutor::Post` 抛异常透传测试及多线程并发调用 `GetInlineExecutor()` 的轻测。 | 待决定 |
+| `[NIT]` | `include/te/coro/executor.h` | `SwitchToAwaiter(Executor&)` 可按需改为私有构造 + `friend SwitchTo`；`Executor::Resume` 中 lambda 的 `mutable` 在 C++20 下非必需。 | 待决定 |

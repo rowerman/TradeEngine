@@ -84,11 +84,14 @@ public:
     // Optional helper for top-level drivers that explicitly want to launch a
     // coroutine inside the trampoline loop.
     static void Resume(std::coroutine_handle<> target) {
-        if (!target || target.done()) {
+        if (!target || target == std::noop_coroutine() || target.done()) {
             return;
         }
 #if TE_CORO_USE_TRAMPOLINE
-        (void)Transfer(target);
+        const auto fallback = Transfer(target);
+        if (fallback && fallback != std::noop_coroutine()) {
+            fallback.resume();
+        }
 #else
         target.resume();
 #endif

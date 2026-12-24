@@ -53,7 +53,7 @@
 - **文件位置**：`include/te/coro/sync_wait.h`
 - **测试验收**：覆盖 `int`、`void`、`int&`、move-only、跨线程恢复与异常透传，TSan 零告警。
 
-### [ ] F2.2 `Executor` 抽象、`InlineExecutor` 与 `SwitchTo(Executor&)`
+### [x] F2.2 `Executor` 抽象、`InlineExecutor` 与 `SwitchTo(Executor&)`
 
 - **目标**：定义纯虚 `Executor`（`Post` 强异常保证；`Resume` 判空与 `done()`），实现 `InlineExecutor`（防深递归说明/可选 trampoline）及 `SwitchTo(Executor&)` Awaitable。
 - **文件位置**：`include/te/coro/executor.h`、`inline_executor.h`
