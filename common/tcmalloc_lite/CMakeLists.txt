@@ -54,6 +54,7 @@ if(TE_TCMALLOC_LITE_SANITIZER_COMPILE_OPTIONS)
 endif()
 
 add_library(te_tcmalloc_lite STATIC
+    src/central_cache.cc
     src/page_cache.cc
     src/system_alloc.cc
     src/tcmalloc_lite.cc

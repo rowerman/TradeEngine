@@ -68,7 +68,7 @@
 - **文件位置**：`src/page_cache.cc`
 - **测试验收**：分配 4 个相邻小 Span 后打乱顺序释放验证合并回 128 页；释放超大 Span 后释放相邻常规 Span 无 UAF（ASan/TSan）。
 
-### [ ] F2.3 `CentralCache::GetOneSpan` 与安全切分
+### [x] F2.3 `CentralCache::GetOneSpan` 与安全切分
 
 - **目标**：在桶锁下查找非空 `Span`；无则**先解桶锁**再向 `PageCache` 申请新 `Span`；严格按 `count = span_bytes / obj_size`（或 `while (cur + obj_size <= end)`）切分，防止尾对象越界。
 - **文件位置**：`src/internal/central_cache.h`、`src/central_cache.cc`
