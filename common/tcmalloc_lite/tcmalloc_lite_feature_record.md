@@ -12,7 +12,7 @@
 - **文件位置**：`CMakeLists.txt`、`include/te/mem/`、`src/`、`tests/`
 - **测试验收**：独立 `cmake -S common/tcmalloc_lite -B build/tcmalloc_lite` 构建通过；同步验证 C++20 消费兼容。
 
-### [ ] F0.2 封装 Linux 虚拟内存接口 `SystemAlloc` / `SystemAllocAligned` / `SystemFree`
+### [x] F0.2 封装 Linux 虚拟内存接口 `SystemAlloc` / `SystemAllocAligned` / `SystemFree`
 
 - **目标**：基于 Linux `mmap(MAP_PRIVATE | MAP_ANONYMOUS)` / `munmap` 封装 4KB 页对齐大块内存申请、超额申请+首尾 `munmap` 修剪的过对齐申请（用于 `alignment > 4KB`）与释放；严格检查 **`MAP_FAILED`**（非 `nullptr`）；维护 `std::atomic<size_t>` 统计计数；`munmap` 前若启用 ASan 则先 `ASAN_UNPOISON_MEMORY_REGION`。
 - **文件位置**：`src/internal/system_alloc.h`、`src/system_alloc.cc`

@@ -54,6 +54,7 @@ if(TE_TCMALLOC_LITE_SANITIZER_COMPILE_OPTIONS)
 endif()
 
 add_library(te_tcmalloc_lite STATIC
+    src/system_alloc.cc
     src/tcmalloc_lite.cc
 )
 add_library(te::tcmalloc_lite ALIAS te_tcmalloc_lite)
