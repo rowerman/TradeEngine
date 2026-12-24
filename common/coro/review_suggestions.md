@@ -64,3 +64,14 @@
 | `[SUGGESTION]` | `include/te/coro/generator.h` | `Iterator` 为 move-only 且 `operator++(int)` 返回 `void`、无 `operator==(Iterator, Iterator)`，建议移除 `iterator_category = std::input_iterator_tag`，仅保留 C++20 `iterator_concept = std::input_iterator_tag`（对齐 C++23 `std::generator::iterator`），避免向旧 C++17 STL 算法错误承诺可拷贝性。 | 待决定 |
 | `[NIT]` | `include/te/coro/generator.h` | `Generator::operator=(Generator&&)` 可先 `old = std::exchange(handle_, std::exchange(other.handle_, nullptr))` 再 `if (old) old.destroy()`，保证析构期间若发生重入观测 `*this` 已处于新状态。 | 待决定 |
 | `[NIT]` | `tests/unit/generator_test.cc` | 补充 `Iterator` 移动赋值与自移动赋值断言。 | 待决定 |
+
+---
+
+## F2.1：`SyncWait(Task<T>&&)`
+
+> 注：Reviewer 检出的 `[BLOCKER]`（`std::binary_semaphore` C++20 wake-and-destroy 竞态）及 `!task.done()` 校验、`std::exchange` 风格统一与 `Trampoline` 重入文档说明，均已在提交前修复并通过复审。
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `tests/unit/sync_wait_test.cc` | 可补充：多层嵌套跨线程异常传播、重载 `operator&` 的 `Task<T&>`、`!std::is_invocable_v` 校验 `SyncWaitPromise<int&>::return_value(int&&) = delete`、超 SSO 长度 `std::string` 移动用例，以及已 `done()` 任务抛 `std::logic_error` 用例。 | 待决定 |
+| `[NIT]` | `coro_technical_design.md`、`coro_feature_record.md` | 同步更新文档中对 `std::binary_semaphore` 的推荐文案（已统一改为持锁 `cv_.notify_one()` 的 `mutex` + `condition_variable`）。 | 待决定 |

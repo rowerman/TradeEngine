@@ -47,7 +47,7 @@
 
 ## Phase 2：顶层驱动、调度器与取消机制
 
-### [ ] F2.1 `SyncWait(Task<T>&&)`
+### [x] F2.1 `SyncWait(Task<T>&&)`
 
 - **目标**：支持 `T`、`void`、`T&` 与 move-only；在 `SyncWaitTask::final_suspend()` 的 `await_suspend()` 中释放 C++20 `std::binary_semaphore`（或持锁 `cv.notify_one()`），杜绝提前销毁栈帧 UAF；文档明确禁止在 `ThreadPoolExecutor`/`EventLoop` 线程内调用（Debug 下可断言）。
 - **文件位置**：`include/te/coro/sync_wait.h`
