@@ -265,8 +265,6 @@ public:
         return *this;
     }
 
-    ~TaskBase() { Destroy(); }
-
     Awaiter operator co_await() && noexcept {
         return Awaiter{std::exchange(handle_, {}),
                        std::exchange(started_, false)};
@@ -282,6 +280,8 @@ public:
     }
 
 protected:
+    ~TaskBase() { Destroy(); }
+
     void Destroy() noexcept {
         assert((!started_ || (handle_ && handle_.done())) &&
                "Task destroyed while suspended in flight");

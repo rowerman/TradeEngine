@@ -718,7 +718,10 @@ void TestConcurrentCloseStress() {
             scope.Spawn(producer());
             scope.Spawn(consumer());
         }
-        scope.Spawn(closer());
+        // Multiple concurrent Close() callers from different threads.
+        for (int i = 0; i < 4; ++i) {
+            scope.Spawn(closer());
+        }
 
         SyncWait(scope.Join());
         pool.Stop();

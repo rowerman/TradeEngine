@@ -99,7 +99,7 @@ public:
     void SetException(std::exception_ptr ex) const noexcept {
         assert(ex != nullptr &&
                "Callback::SetException called with null exception_ptr");
-        if (!state_) {
+        if (!ex || !state_) {
             return;
         }
         if (state_->called_.exchange(true, std::memory_order_relaxed)) {
@@ -151,7 +151,7 @@ public:
     void SetException(std::exception_ptr ex) const noexcept {
         assert(ex != nullptr &&
                "Callback<void>::SetException called with null exception_ptr");
-        if (!state_) {
+        if (!ex || !state_) {
             return;
         }
         if (state_->called_.exchange(true, std::memory_order_relaxed)) {

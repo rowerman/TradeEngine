@@ -514,11 +514,12 @@ private:
 
     void Refill() {
         auto chunk = std::make_unique<Chunk>();
+        Chunk* raw = chunk.get();
+        chunks_.push_back(std::move(chunk));
         for (std::size_t i = 0; i < kSlotsPerChunk; ++i) {
-            FreeNode* node = ::new (&chunk->slots[i]) FreeNode{free_list_};
+            FreeNode* node = ::new (&raw->slots[i]) FreeNode{free_list_};
             free_list_ = node;
         }
-        chunks_.push_back(std::move(chunk));
     }
 
     std::vector<std::unique_ptr<Chunk>> chunks_;
@@ -620,10 +621,11 @@ PolicyTask<AllocPolicy> MakeLargePolicyWork(std::int64_t x) {
     std::array<std::byte, 512> scratch{};
     scratch[0] = static_cast<std::byte>(x & 0xFF);
     scratch[511] = static_cast<std::byte>((x + 1) & 0xFF);
+    volatile std::byte* sink = scratch.data();
     co_await OneShotSuspend{};
-    co_return x + static_cast<std::int64_t>(scratch[0]) +
-        static_cast<std::int64_t>(scratch[511]) -
-        static_cast<std::int64_t>(scratch[511]);
+    co_return x + static_cast<std::int64_t>(sink[0]) +
+        static_cast<std::int64_t>(sink[511]) -
+        static_cast<std::int64_t>(sink[511]);
 }
 
 template <typename AllocPolicy>

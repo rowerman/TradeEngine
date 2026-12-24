@@ -17,7 +17,7 @@ namespace te::coro {
 // Thread safety: `Post`, `Stop`, `ThreadCount`, and `IsCurrentThreadInPool`
 // are safe to call concurrently from multiple threads. External synchronization
 // is still required if a caller destroys the executor concurrently with calls
-// to `Post`.
+// to `Post` or an in-flight `Stop`.
 class ThreadPoolExecutor final : public Executor {
 public:
     // Constructs a pool with `num_threads` worker threads.

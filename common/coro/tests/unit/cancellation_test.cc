@@ -500,9 +500,11 @@ bool TestConcurrentCancelAndValueRaceStress() {
             co_return val;
         };
 
+        bool got_value = false;
+        int result = -1;
         try {
-            int result = SyncWait(task());
-            EXPECT_EQ(result, i);
+            result = SyncWait(task());
+            got_value = true;
             ++value_wins;
         } catch (const OperationCancelled&) {
             resume_count.fetch_add(1, std::memory_order_relaxed);
@@ -514,6 +516,9 @@ bool TestConcurrentCancelAndValueRaceStress() {
         }
         if (canceller.joinable()) {
             canceller.join();
+        }
+        if (got_value) {
+            EXPECT_EQ(result, i);
         }
         EXPECT_EQ(resume_count.load(), 1);
     }
@@ -612,14 +617,19 @@ bool TestConcurrentCancelDuringRegistration() {
                 });
         };
 
+        bool got_value = false;
+        int val = -1;
         try {
-            int val = SyncWait(task());
-            EXPECT_EQ(val, 7);
-            EXPECT_TRUE(cb_called.load());
+            val = SyncWait(task());
+            got_value = true;
         } catch (const OperationCancelled&) {
             // Valid whether start_fn ran or was skipped.
         }
         canceller.join();
+        if (got_value) {
+            EXPECT_EQ(val, 7);
+            EXPECT_TRUE(cb_called.load());
+        }
     }
 
     return true;

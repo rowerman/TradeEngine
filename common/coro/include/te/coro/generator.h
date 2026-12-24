@@ -72,7 +72,8 @@ private:
 // - `co_await` is disabled inside generator bodies.
 // - Strictly move-only; destroying a `Generator` before exhaustion safely
 //   destroys the suspended coroutine frame and unwinds local RAII objects.
-// - `begin()` should be called at most once per `Generator` instance.
+// - Calling `begin()` again on an already-started `Generator` advances to the
+//   next yielded value and invalidates any previously obtained iterator.
 template <typename T>
 class [[nodiscard]] Generator {
     static_assert(!std::is_void_v<T>, "Generator<void> is not supported");
@@ -125,7 +126,6 @@ public:
 
     class Iterator {
     public:
-        using iterator_category = std::input_iterator_tag;
         using iterator_concept = std::input_iterator_tag;
         using value_type = IterValueType;
         using difference_type = std::ptrdiff_t;

@@ -298,6 +298,38 @@ void TestDestroyEventImmediatelyAfterSet() {
 
         SyncWait(scope.Join());
     }
+
+    // Multiple waiters: the FIRST resumed waiter destroys AsyncEvent inside
+    // Set()'s resume loop, proving subsequent loop iterations never touch this.
+    for (int iter = 0; iter < 50; ++iter) {
+        constexpr int kWaiters = 8;
+        auto ev = std::make_unique<AsyncEvent>();
+        AsyncEvent* raw_ev = ev.get();
+        AsyncScope scope;
+        std::atomic<bool> destroyed{false};
+        std::atomic<int> woken{0};
+
+        auto destroy_first = [&](std::unique_ptr<AsyncEvent>& owner,
+                                 AsyncEvent* ptr) -> Task<void> {
+            co_await *ptr;
+            if (!destroyed.exchange(true, std::memory_order_acq_rel)) {
+                owner.reset();
+            }
+            woken.fetch_add(1, std::memory_order_relaxed);
+        };
+
+        for (int i = 0; i < kWaiters; ++i) {
+            scope.Spawn(destroy_first(ev, raw_ev));
+        }
+
+        EXPECT_TRUE(!destroyed.load(std::memory_order_acquire));
+        raw_ev->Set();
+        EXPECT_TRUE(destroyed.load(std::memory_order_acquire));
+        EXPECT_TRUE(ev == nullptr);
+        EXPECT_EQ(woken.load(std::memory_order_acquire), kWaiters);
+
+        SyncWait(scope.Join());
+    }
 }
 
 void TestDestroyEventFromCrossThreadWakeup() {

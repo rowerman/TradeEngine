@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace {
 
@@ -145,6 +146,16 @@ T RunTaskWithTrampolineHelper(Task<T>&& task) {
             std::move(std::get<2>(runner.handle.promise().result)));
     }
     return std::move(std::get<1>(runner.handle.promise().result));
+}
+
+void RunTaskWithTrampolineHelper(Task<void>&& task) {
+    auto runner = DriveVoidTask(std::move(task));
+    while (!runner.handle.done()) {
+        Trampoline::Resume(runner.handle);
+    }
+    if (runner.handle.promise().exception) {
+        std::rethrow_exception(runner.handle.promise().exception);
+    }
 }
 
 bool Check(bool condition, const char* message) {
@@ -312,6 +323,11 @@ bool TestDeepVoidChainAndStackDepth() {
                "DeepVoidChain counter mismatch")) {
         return false;
     }
+    if (!Check(stats.down_high != 0 && stats.down_low != 0 &&
+                   stats.up_low != 0 && stats.up_high != 0,
+               "DeepVoidChain stack samples were not captured")) {
+        return false;
+    }
     const auto down_drift = AbsDiff(stats.down_high, stats.down_low);
     const auto up_drift = AbsDiff(stats.up_high, stats.up_low);
     if (!Check(down_drift < kMaxStackDriftBytes,
@@ -360,8 +376,60 @@ bool TestTrampolineResumeHelper() {
                "Trampoline::Resume DeepIntChain sum mismatch")) {
         return false;
     }
-    return Check(AbsDiff(stats.down_high, stats.down_low) < kMaxStackDriftBytes,
-                 "Trampoline::Resume stack drift exceeded bound");
+    if (!Check(stats.down_high != 0 && stats.down_low != 0 &&
+                   stats.up_low != 0 && stats.up_high != 0,
+               "Trampoline::Resume stack samples were not captured")) {
+        return false;
+    }
+    if (!Check(AbsDiff(stats.down_high, stats.down_low) < kMaxStackDriftBytes,
+               "Trampoline::Resume descent stack drift exceeded bound")) {
+        return false;
+    }
+    return Check(AbsDiff(stats.up_high, stats.up_low) < kMaxStackDriftBytes,
+                 "Trampoline::Resume unwind stack drift exceeded bound");
+}
+
+Task<void> IncrementOnResume(int* count) {
+    ++(*count);
+    co_return;
+}
+
+bool TestTrampolineQueueBacklogAndOverflow() {
+    // Enqueue 80 suspended tasks (> ThreadState::kCapacity == 64) from inside
+    // a single Trampoline-driven coroutine frame to exercise both the ring
+    // buffer backlog and the overflow fallback path.
+    constexpr int kFanout = 80;
+    int completed = 0;
+    std::vector<Task<void>::Awaiter> awaiters;
+    awaiters.reserve(kFanout);
+    for (int i = 0; i < kFanout; ++i) {
+        awaiters.push_back(IncrementOnResume(&completed).operator co_await());
+    }
+
+    auto driver = [&]() -> Task<void> {
+        struct FanoutAwaiter {
+            std::vector<Task<void>::Awaiter>* awaiters;
+            bool await_ready() const noexcept { return false; }
+            void await_suspend(std::coroutine_handle<> self) noexcept {
+                for (auto& awaiter : *awaiters) {
+                    auto next = awaiter.await_suspend(std::noop_coroutine());
+                    if (next && next != std::noop_coroutine()) {
+                        next.resume();
+                    }
+                }
+                Trampoline::Transfer(self);
+            }
+            void await_resume() const noexcept {}
+        };
+        co_await FanoutAwaiter{&awaiters};
+    };
+
+    RunTaskWithTrampolineHelper(driver());
+    for (auto& awaiter : awaiters) {
+        awaiter.await_resume();
+    }
+    return Check(completed == kFanout,
+                 "Trampoline backlog/overflow dropped a task");
 }
 
 }  // namespace
@@ -377,6 +445,9 @@ int main() {
         return 1;
     }
     if (!TestTrampolineResumeHelper()) {
+        return 1;
+    }
+    if (!TestTrampolineQueueBacklogAndOverflow()) {
         return 1;
     }
     if (!Check(RunTaskPlainResume(TestImmediateFrameDestroyOnResume()),

@@ -419,15 +419,19 @@ bool TestConcurrentDuplicateCallbacks() {
             resume_count.fetch_add(1, std::memory_order_relaxed);
         };
 
+        int err_code = 0;
         try {
             SyncWait(coro());
         } catch (const CustomError& e) {
-            EXPECT_EQ(e.code, -2);
+            err_code = e.code;
             resume_count.fetch_add(1, std::memory_order_relaxed);
         }
 
         for (auto& th : threads) {
             th.join();
+        }
+        if (err_code != 0) {
+            EXPECT_EQ(err_code, -2);
         }
         EXPECT_EQ(resume_count.load(), 1);
     }
@@ -498,14 +502,22 @@ bool TestStartFnThrowsAfterCallback() {
             co_return val;
         };
 
+        bool got_value = false;
+        int got = -1;
+        int err_code = 0;
         try {
-            int got = SyncWait(coro_race());
-            EXPECT_EQ(got, i);
+            got = SyncWait(coro_race());
+            got_value = true;
         } catch (const CustomError& e) {
-            EXPECT_EQ(e.code, -9);
+            err_code = e.code;
             count.fetch_add(1, std::memory_order_relaxed);
         }
         worker.join();
+        if (got_value) {
+            EXPECT_EQ(got, i);
+        } else {
+            EXPECT_EQ(err_code, -9);
+        }
         EXPECT_EQ(count.load(), 1);
     }
 
@@ -529,8 +541,7 @@ bool TestDeferredCallbackAfterStartFnReturns() {
     EXPECT_TRUE(!task.done());
     EXPECT_EQ(observed, -1);
 
-    Callback<int> trigger = *holder;
-    trigger(777);
+    (*holder)(777);
 
     EXPECT_TRUE(task.done());
     EXPECT_TRUE(task.exception() == nullptr);

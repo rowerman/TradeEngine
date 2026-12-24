@@ -464,6 +464,41 @@ void TestTryLockContentionMultiThreaded() {
     EXPECT_TRUE(try_lock_wins.load(std::memory_order_relaxed) > 0);
 }
 
+void TestCrossThreadUnlockMigration() {
+    constexpr int kNumThreads = 4;
+    constexpr int kNumCoroutines = 32;
+    constexpr int kIterations = 200;
+
+    ThreadPoolExecutor pool(kNumThreads);
+    AsyncMutex mutex;
+    AsyncScope scope;
+    // Deliberately non-atomic so TSan catches missing synchronization when
+    // Unlock() runs on a different thread than the one that acquired the lock.
+    std::int64_t counter = 0;
+
+    auto worker = [&]() -> Task<void> {
+        for (int i = 0; i < kIterations; ++i) {
+            auto guard = co_await mutex.ScopedLock();
+            ++counter;
+            co_await SwitchTo(pool);
+            ++counter;
+            guard.Unlock();
+        }
+    };
+
+    for (int i = 0; i < kNumCoroutines; ++i) {
+        scope.Spawn(worker());
+    }
+
+    SyncWait(scope.Join());
+    pool.Stop();
+
+    EXPECT_EQ(counter,
+              static_cast<std::int64_t>(kNumCoroutines) * kIterations * 2);
+    EXPECT_TRUE(mutex.TryLock());
+    mutex.Unlock();
+}
+
 }  // namespace
 
 int main() {
@@ -475,6 +510,7 @@ int main() {
     TestDestroyMutexImmediatelyAfterUnlockResume();
     TestMultiThreadedStress();
     TestTryLockContentionMultiThreaded();
+    TestCrossThreadUnlockMigration();
     std::printf("PASS: te_coro_async_mutex_test\n");
     return 0;
 }

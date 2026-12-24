@@ -203,21 +203,14 @@ inline void AsyncScope::Spawn(Task<void>&& task) {
             "Cannot Spawn an empty, moved-from, or completed Task");
     }
 
+    // Construct the suspended coroutine frame before incrementing `active_` so
+    // an allocation failure needs no rollback and never exposes a transient
+    // ActiveCount() == 1.
+    detail::ScopedTask scoped = detail::MakeScopedTask(std::move(task));
+
     {
         std::lock_guard<std::mutex> lock(mu_);
         ++active_;
-    }
-
-    detail::ScopedTask scoped;
-    try {
-        scoped = detail::MakeScopedTask(std::move(task));
-    } catch (...) {
-        // Frame allocation failed before the coroutine started; roll back
-        // the active count and wake any waiter if needed.
-        if (auto to_resume = OnTaskComplete(nullptr)) {
-            detail::Trampoline::Resume(to_resume);
-        }
-        throw;
     }
 
     scoped.Start(*this);

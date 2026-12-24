@@ -297,6 +297,65 @@ bool TestDestructorDrainsQueuedTasks() {
     return true;
 }
 
+bool TestConcurrentStopStress() {
+    // 1. Multiple worker threads and external threads call Stop() concurrently.
+    for (int round = 0; round < 30; ++round) {
+        ThreadPoolExecutor pool(4);
+        std::atomic<int> executed{0};
+        std::atomic<int> stop_done{0};
+        std::atomic<bool> start_stop{false};
+
+        for (int i = 0; i < 64; ++i) {
+            pool.Post([&]() {
+                executed.fetch_add(1, std::memory_order_relaxed);
+            });
+        }
+        for (int i = 0; i < 4; ++i) {
+            pool.Post([&]() {
+                while (!start_stop.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+                pool.Stop();
+                stop_done.fetch_add(1, std::memory_order_release);
+            });
+        }
+
+        start_stop.store(true, std::memory_order_release);
+        std::thread ext1([&]() { pool.Stop(); });
+        std::thread ext2([&]() { pool.Stop(); });
+        pool.Stop();
+        ext1.join();
+        ext2.join();
+
+        EXPECT_EQ(executed.load(std::memory_order_relaxed), 64);
+        EXPECT_TRUE(stop_done.load(std::memory_order_acquire) <= 4);
+    }
+
+    // 2. Single-worker ThreadPoolExecutor(1) self-detach stress.
+    for (int round = 0; round < 50; ++round) {
+        std::atomic<int> executed{0};
+        std::atomic<bool> self_stop_returned{false};
+        CompletionLatch done(1);
+        {
+            ThreadPoolExecutor pool(1);
+            for (int i = 0; i < 16; ++i) {
+                pool.Post([&]() {
+                    executed.fetch_add(1, std::memory_order_relaxed);
+                });
+            }
+            pool.Post([&]() {
+                pool.Stop();
+                self_stop_returned.store(true, std::memory_order_release);
+                done.CountDown();
+            });
+            done.Wait();
+            EXPECT_TRUE(self_stop_returned.load(std::memory_order_acquire));
+        }
+        EXPECT_EQ(executed.load(std::memory_order_relaxed), 16);
+    }
+    return true;
+}
+
 bool TestSyncWaitRoundTripWithSwitchTo() {
     ThreadPoolExecutor pool(4);
     const auto main_tid = std::this_thread::get_id();
@@ -355,6 +414,7 @@ int main() {
         {"StopFromWorkerThreadNoSelfJoinDeadlock",
          TestStopFromWorkerThreadNoSelfJoinDeadlock},
         {"DestructorDrainsQueuedTasks", TestDestructorDrainsQueuedTasks},
+        {"ConcurrentStopStress", TestConcurrentStopStress},
         {"SyncWaitRoundTripWithSwitchTo", TestSyncWaitRoundTripWithSwitchTo},
     };
 
