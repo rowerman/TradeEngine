@@ -56,6 +56,7 @@ endif()
 add_library(te_tcmalloc_lite STATIC
     src/central_cache.cc
     src/page_cache.cc
+    src/pmr_resource.cc
     src/system_alloc.cc
     src/tcmalloc_lite.cc
     src/thread_cache.cc

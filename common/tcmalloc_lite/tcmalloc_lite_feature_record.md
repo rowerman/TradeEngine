@@ -106,7 +106,7 @@
 
 ## Phase 4：标准适配器与多线程 Benchmark
 
-### [ ] F4.1 `TcMallocResource`（PMR 适配器）与通用 `ObjectAllocator<T>`
+### [x] F4.1 `TcMallocResource`（PMR 适配器）与通用 `ObjectAllocator<T>`
 
 - **目标**：`TcMallocResource::do_allocate` **始终**路由至 `AllocateAligned(bytes, alignment)`（保障默认 `alignof(std::max_align_t) == 16`），失败抛 `std::bad_alloc`，`do_is_equal` 用 `dynamic_cast`；`ObjectAllocator<T>` 提供 `Acquire(Args&&...)`（异常安全 placement new）与 **`Release(T*) noexcept`**。
 - **文件位置**：`include/te/mem/pmr_resource.h`、`include/te/mem/object_allocator.h`、`src/pmr_resource.cc`
