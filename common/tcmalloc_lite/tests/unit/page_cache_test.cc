@@ -16,6 +16,7 @@ using te::mem::internal::GetOsAllocatedBytes;
 using te::mem::internal::kNumPages;
 using te::mem::internal::kPageShift;
 using te::mem::internal::kPageSize;
+using te::mem::internal::PageId;
 using te::mem::internal::PageCache;
 using te::mem::internal::Span;
 
@@ -257,6 +258,142 @@ void TestConcurrentAllocation(PageCache& page_cache) {
     }
 }
 
+void TestReleaseCoalescesAdjacentSpans(PageCache& page_cache) {
+    const std::size_t initial_active = ActiveSpanCount(page_cache);
+    const std::size_t initial_free_pages = FreePageCount(page_cache);
+    std::vector<Span*> drained;
+    drained.reserve(initial_free_pages);
+
+    while (FreePageCount(page_cache) != 0) {
+        Span* const span = page_cache.NewSpan(1);
+        CHECK(span != nullptr);
+        if (span == nullptr) {
+            return;
+        }
+        drained.push_back(span);
+    }
+
+    const std::array<std::size_t, 4> requests{8, 8, 8, 104};
+    std::array<Span*, 4> spans{};
+    for (std::size_t i = 0; i < spans.size(); ++i) {
+        spans[i] = page_cache.NewSpan(requests[i]);
+        CHECK(spans[i] != nullptr);
+        if (spans[i] == nullptr) {
+            return;
+        }
+        CHECK(spans[i]->num_pages == requests[i]);
+    }
+
+    const PageId first_page = spans[0]->page_id;
+    CHECK(spans[0]->page_id + spans[0]->num_pages == spans[1]->page_id);
+    CHECK(spans[1]->page_id + spans[1]->num_pages == spans[2]->page_id);
+    CHECK(spans[2]->page_id + spans[2]->num_pages == spans[3]->page_id);
+
+    page_cache.ReleaseSpanToPageCache(spans[2]);
+    page_cache.ReleaseSpanToPageCache(spans[0]);
+    page_cache.ReleaseSpanToPageCache(spans[3]);
+    page_cache.ReleaseSpanToPageCache(spans[1]);
+
+    CHECK(!IsFreeBucketEmpty(page_cache, kNumPages - 1));
+    CHECK(FreePageCount(page_cache) == kNumPages - 1);
+    CHECK(spans[1]->page_id == first_page);
+    CHECK(spans[1]->num_pages == kNumPages - 1);
+    CHECK(spans[1]->obj_size == 0);
+    CHECK(spans[1]->use_count == 0);
+    CHECK(spans[1]->free_list == nullptr);
+    CHECK(!spans[1]->is_used);
+    CHECK(!spans[1]->is_large);
+
+    auto PageAddress = [](PageId page_id) {
+        return reinterpret_cast<void*>(page_id << kPageShift);
+    };
+    CHECK(page_cache.MapObjectToSpan(PageAddress(first_page)) == spans[1]);
+    CHECK(page_cache.MapObjectToSpan(
+              PageAddress(first_page + kNumPages - 2)) == spans[1]);
+    for (const std::size_t interior_page :
+         {std::size_t{7}, std::size_t{8}, std::size_t{15},
+          std::size_t{16}, std::size_t{23}, std::size_t{24}}) {
+        CHECK(page_cache.MapObjectToSpan(
+                  PageAddress(first_page + interior_page)) == nullptr);
+    }
+
+    for (Span* const span : drained) {
+        page_cache.ReleaseSpanToPageCache(span);
+    }
+    CHECK(ActiveSpanCount(page_cache) == initial_active);
+}
+
+void TestReleaseLargeSpan(PageCache& page_cache) {
+    const std::size_t initial_active = ActiveSpanCount(page_cache);
+    Span* const large_span = page_cache.NewSpan(kNumPages);
+    CHECK(large_span != nullptr);
+    if (large_span == nullptr) {
+        return;
+    }
+
+    void* const first_page = SpanAddress(large_span);
+    void* const last_page =
+        static_cast<std::byte*>(first_page) +
+        kNumPages * kPageSize - 1;
+    CHECK(page_cache.MapObjectToSpan(first_page) == large_span);
+    CHECK(page_cache.MapObjectToSpan(last_page) == large_span);
+
+    page_cache.ReleaseSpanToPageCache(large_span);
+    CHECK(page_cache.MapObjectToSpan(first_page) == nullptr);
+    CHECK(page_cache.MapObjectToSpan(last_page) == nullptr);
+    CHECK(ActiveSpanCount(page_cache) == initial_active);
+
+    Span* const regular_span = page_cache.NewSpan(4);
+    CHECK(regular_span != nullptr);
+    if (regular_span != nullptr) {
+        CheckWritablePages(regular_span);
+        page_cache.ReleaseSpanToPageCache(regular_span);
+    }
+    CHECK(ActiveSpanCount(page_cache) == initial_active);
+}
+
+void TestConcurrentReleaseStress(PageCache& page_cache) {
+    constexpr std::size_t kThreadCount = 4;
+    constexpr std::size_t kIterations = 1000;
+    const std::size_t initial_active = ActiveSpanCount(page_cache);
+    std::array<std::thread, kThreadCount> threads;
+    std::atomic<bool> failed{false};
+
+    for (std::size_t thread_index = 0; thread_index < kThreadCount;
+         ++thread_index) {
+        threads[thread_index] = std::thread(
+            [&page_cache, &failed, thread_index] {
+                std::uint64_t state =
+                    0x9E3779B97F4A7C15ULL ^
+                    static_cast<std::uint64_t>(thread_index + 1);
+                for (std::size_t i = 0; i < kIterations; ++i) {
+                    state ^= state << 7;
+                    state ^= state >> 9;
+                    const std::size_t k =
+                        i % 67 == 0 ? kNumPages
+                                    : 1 + static_cast<std::size_t>(
+                                                state % (kNumPages - 113));
+                    Span* const span = page_cache.NewSpan(k);
+                    if (span == nullptr || span->num_pages != k ||
+                        span->is_large != (k > kNumPages - 1)) {
+                        failed.store(true, std::memory_order_relaxed);
+                        if (span != nullptr) {
+                            page_cache.ReleaseSpanToPageCache(span);
+                        }
+                        break;
+                    }
+                    page_cache.ReleaseSpanToPageCache(span);
+                }
+            });
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+
+    CHECK(!failed.load(std::memory_order_relaxed));
+    CHECK(ActiveSpanCount(page_cache) == initial_active);
+}
+
 }  // namespace
 
 int main() {
@@ -267,5 +404,8 @@ int main() {
     TestFullPageReverseLookup(page_cache);
     TestLargeSpan(page_cache);
     TestConcurrentAllocation(page_cache);
+    TestReleaseCoalescesAdjacentSpans(page_cache);
+    TestReleaseLargeSpan(page_cache);
+    TestConcurrentReleaseStress(page_cache);
     return g_failures == 0 ? 0 : 1;
 }

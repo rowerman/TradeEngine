@@ -16,10 +16,12 @@ public:
     static PageCache& GetInstance() noexcept;
 
     Span* NewSpan(std::size_t k);
+    void ReleaseSpanToPageCache(Span* span) noexcept;
     Span* MapObjectToSpan(void* obj) noexcept;
     std::mutex& Mutex() noexcept;
 
     Span* NewSpanLocked(std::size_t k);
+    void ReleaseSpanToPageCacheLocked(Span* span) noexcept;
 
     std::size_t ActiveSpanCountLocked() const noexcept {
         return active_spans_;

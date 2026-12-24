@@ -68,6 +68,19 @@ void TestNullValueErasesEntry() {
     CHECK(map.Size() == 0);
 }
 
+void TestUpdateExisting() {
+    HashPageMap map;
+    Span original;
+    Span replacement;
+    constexpr PageId kId = 29;
+
+    map.Set(kId, &original);
+    map.UpdateExisting(kId, &replacement);
+
+    CHECK(map.Get(kId) == &replacement);
+    CHECK(map.Size() == 1);
+}
+
 void TestRangeOperations() {
     HashPageMap map;
     Span span;
@@ -152,6 +165,7 @@ static_assert(std::is_same<PageMap, HashPageMap>::value,
 int main() {
     TestSinglePageOperations();
     TestNullValueErasesEntry();
+    TestUpdateExisting();
     TestRangeOperations();
     TestAddressToPageIdRoundTrip();
     TestEraseMissingKey();

@@ -25,6 +25,15 @@ public:
         entries_[id] = span;
     }
 
+    void UpdateExisting(PageId id, Span* span) noexcept {
+        assert(span != nullptr);
+        const auto it = entries_.find(id);
+        assert(it != entries_.end());
+        if (it != entries_.end()) {
+            it->second = span;
+        }
+    }
+
     Span* Get(PageId id) const noexcept {
         const auto it = entries_.find(id);
         return it == entries_.end() ? nullptr : it->second;

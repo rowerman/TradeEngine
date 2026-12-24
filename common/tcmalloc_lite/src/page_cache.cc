@@ -1,6 +1,7 @@
 #include "internal/page_cache.h"
 
 #include <cassert>
+#include <limits>
 #include <mutex>
 #include <new>
 
@@ -33,6 +34,11 @@ PageCache& PageCache::GetInstance() noexcept {
 Span* PageCache::NewSpan(std::size_t k) {
     std::lock_guard<std::mutex> lock(mutex_);
     return NewSpanLocked(k);
+}
+
+void PageCache::ReleaseSpanToPageCache(Span* span) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ReleaseSpanToPageCacheLocked(span);
 }
 
 Span* PageCache::MapObjectToSpan(void* obj) noexcept {
@@ -163,6 +169,109 @@ Span* PageCache::NewSpanLocked(std::size_t k) {
     ++active_spans_;
     free_pages_ += kRefillPages - k;
     return span;
+}
+
+void PageCache::ReleaseSpanToPageCacheLocked(Span* span) noexcept {
+    if (span == nullptr) {
+        return;
+    }
+    assert(span->num_pages > 0);
+    assert(span->is_used);
+    if (span->num_pages == 0 || !span->is_used) {
+        return;
+    }
+
+    if (span->num_pages > kNumPages - 1 || span->is_large) {
+        void* const ptr =
+            reinterpret_cast<void*>(span->page_id << kPageShift);
+        const std::size_t num_pages = span->num_pages;
+        page_map_.Erase(span->page_id);
+        if (num_pages > 1) {
+            page_map_.Erase(span->page_id + num_pages - 1);
+        }
+        DeleteSpanMetadataLocked(span);
+        SystemFree(ptr, num_pages);
+        --active_spans_;
+        return;
+    }
+
+    --active_spans_;
+    span->obj_size = 0;
+    span->use_count = 0;
+    span->free_list = nullptr;
+    span->is_large = false;
+    span->is_used = false;
+    if (span->num_pages > 2) {
+        page_map_.EraseRange(span->page_id + 1, span->num_pages - 2);
+    }
+
+    PageId merged_first = span->page_id;
+    PageId merged_last = span->page_id + span->num_pages - 1;
+
+    while (merged_first > 0) {
+        const PageId prev_id = merged_first - 1;
+        Span* const prev_span = page_map_.Get(prev_id);
+        if (prev_span == nullptr || prev_span->is_used ||
+            prev_span->is_large) {
+            break;
+        }
+        if (prev_span->num_pages + span->num_pages > kNumPages - 1) {
+            break;
+        }
+        if (prev_span->page_id + prev_span->num_pages != merged_first) {
+            break;
+        }
+
+        if (merged_first != merged_last) {
+            page_map_.Erase(merged_first);
+        }
+        if (prev_id != prev_span->page_id) {
+            page_map_.Erase(prev_id);
+        }
+        span_lists_[prev_span->num_pages].Erase(prev_span);
+        free_pages_ -= prev_span->num_pages;
+        merged_first = prev_span->page_id;
+        span->page_id = merged_first;
+        span->num_pages += prev_span->num_pages;
+        DeleteSpanMetadataLocked(prev_span);
+    }
+
+    while (merged_first <=
+           std::numeric_limits<PageId>::max() - span->num_pages) {
+        const PageId next_id = merged_first + span->num_pages;
+        Span* const next_span = page_map_.Get(next_id);
+        if (next_span == nullptr || next_span->is_used ||
+            next_span->is_large) {
+            break;
+        }
+        if (span->num_pages + next_span->num_pages > kNumPages - 1) {
+            break;
+        }
+        if (next_span->page_id != next_id) {
+            break;
+        }
+
+        const PageId old_end = next_id - 1;
+        const PageId next_last = next_id + next_span->num_pages - 1;
+        if (old_end != merged_first) {
+            page_map_.Erase(old_end);
+        }
+        if (next_id != next_last) {
+            page_map_.Erase(next_id);
+        }
+        span_lists_[next_span->num_pages].Erase(next_span);
+        free_pages_ -= next_span->num_pages;
+        span->num_pages += next_span->num_pages;
+        merged_last = next_last;
+        DeleteSpanMetadataLocked(next_span);
+    }
+
+    span_lists_[span->num_pages].PushFront(span);
+    page_map_.UpdateExisting(merged_first, span);
+    if (merged_last != merged_first) {
+        page_map_.UpdateExisting(merged_last, span);
+    }
+    free_pages_ += span->num_pages;
 }
 
 }  // namespace te::mem::internal

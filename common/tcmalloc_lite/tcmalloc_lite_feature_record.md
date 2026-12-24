@@ -62,7 +62,7 @@
 - **文件位置**：`src/internal/page_cache.h`、`src/page_cache.cc`
 - **测试验收**：覆盖精确命中、跨桶分裂、向 OS 补货 128 页、连续多页分配互不重叠、全页反查命中。
 
-### [ ] F2.2 `PageCache::ReleaseSpanToPageCache` 前后页合并与超大 Span 安全释放
+### [x] F2.2 `PageCache::ReleaseSpanToPageCache` 前后页合并与超大 Span 安全释放
 
 - **目标**：归还前先判断 `span->num_pages > kNumPages - 1`（超大 Span 先 `Erase` `PageMap` 再 `SpanPool::Delete` + `SystemFree`，防越界与 UAF）；常规 Span 在持锁下置 `is_used = false`，探测相邻页合并（总页数 `<= 128`）并清理旧内部边界页。
 - **文件位置**：`src/page_cache.cc`
