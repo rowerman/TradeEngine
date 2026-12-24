@@ -59,7 +59,7 @@
 - **文件位置**：`include/te/coro/executor.h`、`inline_executor.h`
 - **测试验收**：验证 `co_await SwitchTo(exec)` 正确调度与空句柄保护。
 
-### [ ] F2.3 `ThreadPoolExecutor` 轻量多线程执行器
+### [x] F2.3 `ThreadPoolExecutor` 轻量多线程执行器
 
 - **目标**：实现固定线程数的线程池执行器，定义幂等 `Stop()` 契约（排空已入队任务、避免工作线程自 join、析构自动调用 `Stop()`）。
 - **文件位置**：`include/te/coro/thread_pool_executor.h`、`src/thread_pool_executor.cc`

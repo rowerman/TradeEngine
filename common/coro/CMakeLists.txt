@@ -88,6 +88,7 @@ if(TE_CORO_SANITIZER_COMPILE_OPTIONS)
 endif()
 
 add_library(te_coro STATIC
+    src/thread_pool_executor.cc
     src/version.cc
 )
 add_library(te::coro ALIAS te_coro)

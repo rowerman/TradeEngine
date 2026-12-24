@@ -86,3 +86,14 @@
 | --- | --- | --- | --- |
 | `[SUGGESTION]` | `tests/unit/executor_test.cc` | 可补充 `InlineExecutor::Post` 抛异常透传测试及多线程并发调用 `GetInlineExecutor()` 的轻测。 | 待决定 |
 | `[NIT]` | `include/te/coro/executor.h` | `SwitchToAwaiter(Executor&)` 可按需改为私有构造 + `friend SwitchTo`；`Executor::Resume` 中 lambda 的 `mutable` 在 C++20 下非必需。 | 待决定 |
+
+---
+
+## F2.3：`ThreadPoolExecutor` 轻量多线程执行器
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `include/te/coro/thread_pool_executor.h` | 类注释仅说明并发析构与 `Post()` 需外部同步；若外部线程 E1 正在 `Stop()` 尚未返回时 E2 提前完成 `Stop()` 并析构对象，E1 会访问已销毁的 `mu_`/`done_cv_`。建议将注释扩展为 "concurrently with calls to `Post` or an in-flight `Stop`"。 | 待决定 |
+| `[SUGGESTION]` | `tests/unit/thread_pool_executor_test.cc` | 补充“多工作线程并发 `Stop()`”、“工作线程与外部线程并发 `Stop()`”及 `ThreadPoolExecutor(1)` 自 `detach` 专项压测用例。 | 待决定 |
+| `[NIT]` | `src/thread_pool_executor.cc` | 在 `WorkerScope` 注释说明“仅支持单层工作线程进入”（当前 API 无法嵌套）。 | 待决定 |
+| `[NIT]` | `tests/unit/thread_pool_executor_test.cc` | `make_coro` 中 `(void)idx;` 未使用；`thread_counts.size() >= 2u` 防抖合理但较弱。 | 待决定 |
