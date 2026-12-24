@@ -156,7 +156,7 @@
 - **文件位置**：`include/te/net/codec/length_header_codec.h`、`tests/net/codec_test.cc`
 - **测试验收**：随机拆分 1 字节～4KB 喂入 `Buffer`，解码结果与原消息 100% 一致。
 
-### [ ] F5.2 Ping-Pong 吞吐与延迟基准测试
+### [x] F5.2 Ping-Pong 吞吐与延迟基准测试
 
 - **目标**：构建 Echo/Ping-Pong benchmark，测量不同线程数与消息尺寸下的吞吐（MB/s, QPS）与 P50/P99 延迟。
 - **文件位置**：`tests/bench/pingpong_server.cc`、`pingpong_client.cc`

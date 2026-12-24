@@ -228,4 +228,14 @@ else()
     add_test(NAME te_net_codec_test COMMAND te_net_codec_test)
 endif()
 
+add_executable(te_net_pingpong_server bench/pingpong_server.cc)
+set_target_properties(te_net_pingpong_server PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(te_net_pingpong_server PRIVATE te::net)
+target_compile_options(te_net_pingpong_server PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_executable(te_net_pingpong_client bench/pingpong_client.cc)
+set_target_properties(te_net_pingpong_client PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(te_net_pingpong_client PRIVATE te::net)
+target_compile_options(te_net_pingpong_client PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
 # Future tests may use GoogleTest; smoke_test stays framework-free for standalone builds.
