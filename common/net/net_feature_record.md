@@ -64,7 +64,7 @@
 - **文件位置**：`include/te/net/endian.h`、`inet_address.h`、`src/inet_address.cc`
 - **测试验收**：单测覆盖 IPv4/IPv6 回环地址、任意地址、`ToIp()`/`ToPort()`/`ToIpPort()`、`Resolve("localhost")`。
 
-### [ ] F2.2 系统调用封装 `SocketsOps` 与 RAII `Socket`
+### [x] F2.2 系统调用封装 `SocketsOps` 与 RAII `Socket`
 
 - **目标**：封装非阻塞 `socket`/`bind`/`listen`/`accept4`/`connect`/`readv`/`write`/`shutdown`/`getsockname`/`SO_REUSEADDR`/`SO_REUSEPORT`/`TCP_NODELAY`/`SO_KEEPALIVE`/`SO_RCVBUF`/`SO_SNDBUF` 及自连接检测；严格按 `sa_family` 传递 `socklen_t`；**`Bind`/`Listen` 返回 `bool` + error 而非 `abort()`**。
 - **文件位置**：`include/te/net/sockets_ops.h`、`socket.h`、`src/sockets_ops.cc`、`src/socket.cc`
