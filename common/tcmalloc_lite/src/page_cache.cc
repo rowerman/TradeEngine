@@ -36,6 +36,62 @@ Span* PageCache::NewSpan(std::size_t k) {
     return NewSpanLocked(k);
 }
 
+Span* PageCache::NewAlignedLargeSpan(
+    std::size_t size,
+    std::size_t alignment) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    std::size_t mapped_bytes = 0;
+    void* const memory =
+        SystemAllocAligned(size, alignment, &mapped_bytes);
+    if (memory == nullptr) {
+        return nullptr;
+    }
+
+    const std::size_t num_pages = mapped_bytes / kPageSize;
+    if (num_pages == 0 || mapped_bytes % kPageSize != 0) {
+        SystemFreeBytes(memory, mapped_bytes);
+        return nullptr;
+    }
+
+    Span* span = nullptr;
+    try {
+        span = NewSpanMetadataLocked();
+    } catch (...) {
+        SystemFree(memory, num_pages);
+        return nullptr;
+    }
+    if (span == nullptr) {
+        SystemFree(memory, num_pages);
+        return nullptr;
+    }
+
+    span->page_id = reinterpret_cast<PageId>(memory) >> kPageShift;
+    span->num_pages = num_pages;
+    span->is_used = true;
+    span->is_large = true;
+
+    const PageId first_page = span->page_id;
+    const PageId last_page = first_page + num_pages - 1;
+    try {
+        page_map_.Set(first_page, span);
+        if (last_page != first_page) {
+            page_map_.Set(last_page, span);
+        }
+    } catch (...) {
+        page_map_.Erase(first_page);
+        if (last_page != first_page) {
+            page_map_.Erase(last_page);
+        }
+        DeleteSpanMetadataLocked(span);
+        SystemFree(memory, num_pages);
+        return nullptr;
+    }
+
+    ++active_spans_;
+    return span;
+}
+
 void PageCache::ReleaseSpanToPageCache(Span* span) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     ReleaseSpanToPageCacheLocked(span);
@@ -53,6 +109,16 @@ Span* PageCache::MapObjectToSpan(void* obj) noexcept {
 
 std::mutex& PageCache::Mutex() noexcept {
     return mutex_;
+}
+
+std::size_t PageCache::ActiveSpanCount() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return active_spans_;
+}
+
+std::size_t PageCache::FreePageCount() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return free_pages_;
 }
 
 Span* PageCache::SplitSpanLocked(Span* free_span, std::size_t k) {

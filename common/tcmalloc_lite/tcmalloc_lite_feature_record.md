@@ -90,7 +90,7 @@
 
 ## Phase 3：统一对外 API、大对象路径与 3 层原子基数树
 
-### [ ] F3.1 统一入口 `Allocate` / `AllocateAligned` / `noexcept Deallocate` / 三段式大对象
+### [x] F3.1 统一入口 `Allocate` / `AllocateAligned` / `noexcept Deallocate` / 三段式大对象
 
 - **目标**：在 `te::mem` 暴露 `Allocate`、`AllocateAligned`（校验 2 的幂与溢出，区分 `<= 4KB` 与 `> 4KB` 路径）、`noexcept` 的 `Deallocate(ptr)` / `Deallocate(ptr, size)` / `DeallocateAligned` 及 `GetStats()`；`size == 0` 归一化为最小 8B 非空块。
 - **文件位置**：`include/te/mem/tcmalloc_lite.h`、`src/tcmalloc_lite.cc`
