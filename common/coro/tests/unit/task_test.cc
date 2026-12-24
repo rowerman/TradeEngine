@@ -30,6 +30,16 @@ static_assert(!std::is_copy_assignable_v<Task<void>>);
 static_assert(std::is_nothrow_move_constructible_v<Task<void>>);
 static_assert(std::is_nothrow_move_assignable_v<Task<void>>);
 
+static_assert(!std::is_copy_constructible_v<Task<int&>>);
+static_assert(!std::is_copy_assignable_v<Task<int&>>);
+static_assert(std::is_nothrow_move_constructible_v<Task<int&>>);
+static_assert(std::is_nothrow_move_assignable_v<Task<int&>>);
+
+static_assert(!std::is_copy_constructible_v<Task<const int&>>);
+static_assert(!std::is_copy_assignable_v<Task<const int&>>);
+static_assert(std::is_nothrow_move_constructible_v<Task<const int&>>);
+static_assert(std::is_nothrow_move_assignable_v<Task<const int&>>);
+
 static_assert(!HasCoAwait<Task<int>&>);
 static_assert(!HasCoAwait<const Task<int>&>);
 static_assert(HasCoAwait<Task<int>&&>);
@@ -40,11 +50,55 @@ static_assert(!HasCoAwait<const Task<void>&>);
 static_assert(HasCoAwait<Task<void>&&>);
 static_assert(HasCoAwait<Task<void>>);
 
+static_assert(!HasCoAwait<Task<int&>&>);
+static_assert(!HasCoAwait<const Task<int&>&>);
+static_assert(HasCoAwait<Task<int&>&&>);
+static_assert(HasCoAwait<Task<int&>>);
+
+static_assert(!HasCoAwait<Task<const int&>&>);
+static_assert(!HasCoAwait<const Task<const int&>&>);
+static_assert(HasCoAwait<Task<const int&>&&>);
+static_assert(HasCoAwait<Task<const int&>>);
+
+static_assert(std::is_same_v<Task<int>::value_type, int>);
+static_assert(std::is_same_v<Task<void>::value_type, void>);
+static_assert(std::is_same_v<Task<int&>::value_type, int&>);
+static_assert(std::is_same_v<Task<const int&>::value_type, const int&>);
+static_assert(
+    std::is_same_v<
+        decltype(std::declval<Task<int&>>().operator co_await().await_resume()),
+        int&>);
+static_assert(
+    std::is_same_v<decltype(std::declval<Task<const int&>>()
+                                .operator co_await()
+                                .await_resume()),
+                   const int&>);
+static_assert(!std::is_constructible_v<Task<int>::Awaiter,
+                                       Task<int>::handle_type, bool>);
+static_assert(!std::is_constructible_v<Task<int&>::Awaiter,
+                                       Task<int&>::handle_type, bool>);
+
+template <typename Promise, typename Arg>
+concept CanReturnValue = requires(Promise& p, Arg&& arg) {
+    p.return_value(std::forward<Arg>(arg));
+};
+
+static_assert(CanReturnValue<Task<int&>::promise_type, int&>);
+static_assert(!CanReturnValue<Task<int&>::promise_type, const int&>);
+static_assert(!CanReturnValue<Task<int&>::promise_type, int>);
+static_assert(CanReturnValue<Task<const int&>::promise_type, int&>);
+static_assert(CanReturnValue<Task<const int&>::promise_type, const int&>);
+static_assert(!CanReturnValue<Task<const int&>::promise_type, int>);
+static_assert(!CanReturnValue<Task<const int&>::promise_type, const int&&>);
+
 using FinalAwaiter = te::coro::detail::TaskPromiseBase::FinalAwaiter;
 static_assert(noexcept(std::declval<const FinalAwaiter&>().await_ready()));
 static_assert(
     noexcept(std::declval<const FinalAwaiter&>().await_suspend(
         std::declval<std::coroutine_handle<Task<int>::promise_type>>())));
+static_assert(
+    noexcept(std::declval<const FinalAwaiter&>().await_suspend(
+        std::declval<std::coroutine_handle<Task<int&>::promise_type>>())));
 static_assert(noexcept(std::declval<const FinalAwaiter&>().await_resume()));
 static_assert(
     noexcept(std::declval<Task<int>::promise_type&>().final_suspend()));
@@ -54,6 +108,15 @@ static_assert(
     noexcept(std::declval<Task<void>::promise_type&>().final_suspend()));
 static_assert(
     noexcept(std::declval<Task<void>::promise_type&>().unhandled_exception()));
+static_assert(
+    noexcept(std::declval<Task<int&>::promise_type&>().final_suspend()));
+static_assert(
+    noexcept(std::declval<Task<int&>::promise_type&>().unhandled_exception()));
+static_assert(noexcept(std::declval<Task<int&>::promise_type&>().return_value(
+    std::declval<int&>())));
+static_assert(
+    noexcept(std::declval<Task<const int&>::promise_type&>().return_value(
+        std::declval<const int&>())));
 
 // Minimal single-thread test driver (intentionally local to unit tests;
 // SyncWait belongs to F2.1).
@@ -121,6 +184,37 @@ struct TestRunner<void> {
 };
 
 template <typename T>
+struct TestRunner<T&> {
+    struct promise_type {
+        T* value = nullptr;
+        std::exception_ptr exception{};
+
+        TestRunner get_return_object() noexcept {
+            return TestRunner{
+                std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() noexcept { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_value(T& ref) noexcept { value = std::addressof(ref); }
+        void unhandled_exception() noexcept {
+            exception = std::current_exception();
+        }
+    };
+
+    explicit TestRunner(std::coroutine_handle<promise_type> h) noexcept
+        : handle(h) {}
+    TestRunner(const TestRunner&) = delete;
+    TestRunner& operator=(const TestRunner&) = delete;
+    ~TestRunner() {
+        if (handle) {
+            handle.destroy();
+        }
+    }
+
+    std::coroutine_handle<promise_type> handle;
+};
+
+template <typename T>
 TestRunner<T> DriveTask(Task<T> task) {
     co_return co_await std::move(task);
 }
@@ -140,6 +234,18 @@ T RunTask(Task<T>&& task) {
             std::move(std::get<2>(runner.handle.promise().result)));
     }
     return std::move(std::get<1>(runner.handle.promise().result));
+}
+
+template <typename T>
+T& RunTask(Task<T&>&& task) {
+    auto runner = DriveTask(std::move(task));
+    while (!runner.handle.done()) {
+        runner.handle.resume();
+    }
+    if (runner.handle.promise().exception) {
+        std::rethrow_exception(runner.handle.promise().exception);
+    }
+    return *runner.handle.promise().value;
 }
 
 void RunTask(Task<void>&& task) {
@@ -197,6 +303,10 @@ Task<NonDefaultPair> ReturnNonDefaultBraced() { co_return {3, 4}; }
 
 Task<std::exception_ptr> ReturnExceptionPtrValue() {
     co_return std::make_exception_ptr(std::runtime_error("payload"));
+}
+
+Task<std::exception_ptr> ReturnEmptyExceptionPtrValue() {
+    co_return std::exception_ptr{};
 }
 
 Task<std::exception_ptr> ThrowFromExceptionPtrTask() {
@@ -321,6 +431,12 @@ bool TestVariantCollisionTypes() {
     }
     if (!Check(caught_eptr_throw,
                "ThrowFromExceptionPtrTask did not rethrow")) {
+        return false;
+    }
+
+    std::exception_ptr empty_payload = RunTask(ReturnEmptyExceptionPtrValue());
+    if (!Check(!static_cast<bool>(empty_payload),
+               "ReturnEmptyExceptionPtrValue should remain null")) {
         return false;
     }
 
@@ -477,6 +593,229 @@ bool TestLazyStartAndUnstartedDestroy() {
     return true;
 }
 
+struct MutableStruct {
+    int id = 0;
+    std::string tag;
+};
+
+struct CopyCounted {
+    int value = 0;
+    static inline int copies = 0;
+    static inline int moves = 0;
+
+    explicit CopyCounted(int v) : value(v) {}
+    CopyCounted(const CopyCounted& other) : value(other.value) { ++copies; }
+    CopyCounted(CopyCounted&& other) noexcept : value(other.value) { ++moves; }
+    CopyCounted& operator=(const CopyCounted& other) {
+        value = other.value;
+        ++copies;
+        return *this;
+    }
+    CopyCounted& operator=(CopyCounted&& other) noexcept {
+        value = other.value;
+        ++moves;
+        return *this;
+    }
+};
+
+struct Immovable {
+    int value = 0;
+    explicit Immovable(int v) : value(v) {}
+    Immovable(const Immovable&) = delete;
+    Immovable& operator=(const Immovable&) = delete;
+    Immovable(Immovable&&) = delete;
+    Immovable& operator=(Immovable&&) = delete;
+};
+
+struct WeirdAddressOf {
+    int value = 0;
+    explicit WeirdAddressOf(int v) : value(v) {}
+    WeirdAddressOf* operator&() noexcept { return nullptr; }
+    const WeirdAddressOf* operator&() const noexcept { return nullptr; }
+};
+
+Task<int&> ReturnIntRef(int& x) { co_return x; }
+
+Task<MutableStruct&> ReturnStructRef(MutableStruct& s) { co_return s; }
+
+Task<CopyCounted&> ReturnCountedRef(CopyCounted& c) { co_return c; }
+
+Task<const CopyCounted&> ReturnConstCountedRef(const CopyCounted& c) {
+    co_return c;
+}
+
+Task<Immovable&> ReturnImmovableRef(Immovable& im) { co_return im; }
+
+Task<const Immovable&> ReturnConstImmovableRef(const Immovable& im) {
+    co_return im;
+}
+
+Task<WeirdAddressOf&> ReturnWeirdAddressRef(WeirdAddressOf& w) { co_return w; }
+
+Task<const WeirdAddressOf&> ReturnConstWeirdAddressRef(
+    const WeirdAddressOf& w) {
+    co_return w;
+}
+
+Task<int&> NestedRefLeaf(int& x) { co_return x; }
+
+Task<int&> NestedRefOuter(int& x) {
+    int& r = co_await NestedRefLeaf(x);
+    r += 10;
+    co_return r;
+}
+
+Task<int&> ThrowIntRefTask(int& fallback) {
+    throw std::runtime_error("ref_boom");
+    co_return fallback;
+}
+
+Task<int&> LazyRefFlagTask(bool* started, int& target) {
+    *started = true;
+    co_return target;
+}
+
+bool TestReferenceSpecialization() {
+    // Mutable lvalue references (int& and custom struct&).
+    int x = 10;
+    int& rx = RunTask(ReturnIntRef(x));
+    if (!Check(std::addressof(rx) == std::addressof(x) && rx == 10,
+               "ReturnIntRef identity mismatch")) {
+        return false;
+    }
+    rx = 42;
+    if (!Check(x == 42, "mutation through Task<int&> must be visible")) {
+        return false;
+    }
+
+    MutableStruct ms{1, "before"};
+    MutableStruct& rms = RunTask(ReturnStructRef(ms));
+    rms.id = 99;
+    rms.tag = "after";
+    if (!Check(std::addressof(rms) == std::addressof(ms) && ms.id == 99 &&
+                   ms.tag == "after",
+               "mutation through Task<MutableStruct&> must be visible")) {
+        return false;
+    }
+
+    // Zero-copy checks (counter + non-copyable/non-movable).
+    CopyCounted::copies = 0;
+    CopyCounted::moves = 0;
+    CopyCounted cc{55};
+    CopyCounted& rcc = RunTask(ReturnCountedRef(cc));
+    Task<const CopyCounted&> const_cc_task = ReturnConstCountedRef(cc);
+    const CopyCounted& crcc = RunTask(std::move(const_cc_task));
+    if (!Check(std::addressof(rcc) == std::addressof(cc) &&
+                   std::addressof(crcc) == std::addressof(cc) &&
+                   CopyCounted::copies == 0 && CopyCounted::moves == 0,
+               "Task<T&> and Task<const T&> must not copy or move")) {
+        return false;
+    }
+
+    Immovable imm{123};
+    Immovable& rimm = RunTask(ReturnImmovableRef(imm));
+    rimm.value = 456;
+    Task<const Immovable&> const_imm_task = ReturnConstImmovableRef(imm);
+    const Immovable& crimm = RunTask(std::move(const_imm_task));
+    if (!Check(std::addressof(rimm) == std::addressof(imm) &&
+                   std::addressof(crimm) == std::addressof(imm) &&
+                   imm.value == 456 && crimm.value == 456,
+               "Task<Immovable&> / Task<const Immovable&> mismatch")) {
+        return false;
+    }
+
+    // Overloaded operator& safety (must use std::addressof).
+    WeirdAddressOf weird{7};
+    WeirdAddressOf& rweird = RunTask(ReturnWeirdAddressRef(weird));
+    Task<const WeirdAddressOf&> const_weird_task =
+        ReturnConstWeirdAddressRef(weird);
+    const WeirdAddressOf& crweird = RunTask(std::move(const_weird_task));
+    rweird.value = 88;
+    if (!Check(std::addressof(rweird) == std::addressof(weird) &&
+                   std::addressof(crweird) == std::addressof(weird) &&
+                   weird.value == 88 && crweird.value == 88,
+               "Task<T&> must survive overloaded operator&")) {
+        return false;
+    }
+
+    // Nested co_await Task<T&> and exception rethrow.
+    int nested_target = 5;
+    int& nested_ref = RunTask(NestedRefOuter(nested_target));
+    nested_ref *= 2;
+    if (!Check(std::addressof(nested_ref) == std::addressof(nested_target) &&
+                   nested_target == 30,
+               "NestedRefOuter identity/mutation mismatch")) {
+        return false;
+    }
+
+    bool caught_ref_throw = false;
+    try {
+        (void)RunTask(ThrowIntRefTask(nested_target));
+    } catch (const std::runtime_error& e) {
+        caught_ref_throw = (std::string(e.what()) == "ref_boom");
+    }
+    if (!Check(caught_ref_throw,
+               "ThrowIntRefTask did not rethrow expected error")) {
+        return false;
+    }
+
+    // Move-only, self-move assign, empty/moved-from throw, lazy start,
+    // and unstarted destruction.
+    Task<int&> empty_ref;
+    if (!Check(!empty_ref.valid() && empty_ref.done(),
+               "default Task<int&> should be empty")) {
+        return false;
+    }
+    bool caught_default_ref = false;
+    try {
+        (void)RunTask(std::move(empty_ref));
+    } catch (const std::logic_error&) {
+        caught_default_ref = true;
+    }
+    if (!Check(caught_default_ref,
+               "co_await empty Task<int&> should throw logic_error")) {
+        return false;
+    }
+
+    bool started = false;
+    int lazy_target = 77;
+    Task<int&> lazy_ref = LazyRefFlagTask(&started, lazy_target);
+    if (!Check(!started && lazy_ref.valid() && !lazy_ref.done(),
+               "Task<int&> should be lazy before co_await")) {
+        return false;
+    }
+    Task<int&> moved_ref = std::move(lazy_ref);
+    bool caught_moved_ref = false;
+    try {
+        (void)RunTask(std::move(lazy_ref));
+    } catch (const std::logic_error&) {
+        caught_moved_ref = true;
+    }
+    if (!Check(caught_moved_ref,
+               "co_await moved-from Task<int&> should throw logic_error")) {
+        return false;
+    }
+    SelfMoveAssign(moved_ref, moved_ref);
+    int& res_ref = RunTask(std::move(moved_ref));
+    if (!Check(started && std::addressof(res_ref) == std::addressof(lazy_target) &&
+                   res_ref == 77,
+               "moved/self-assigned Task<int&> mismatch")) {
+        return false;
+    }
+
+    bool discarded_started = false;
+    {
+        Task<int&> discarded_ref = LazyRefFlagTask(&discarded_started, lazy_target);
+        (void)discarded_ref;
+    }
+    if (!Check(!discarded_started,
+               "discarded Task<int&> must never execute")) {
+        return false;
+    }
+
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -496,6 +835,9 @@ int main() {
         return 1;
     }
     if (!TestLazyStartAndUnstartedDestroy()) {
+        return 1;
+    }
+    if (!TestReferenceSpecialization()) {
         return 1;
     }
     return 0;

@@ -4,6 +4,7 @@
 #include <coroutine>
 #include <cstddef>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -12,7 +13,9 @@
 // GCC at -O0 or under ASan/TSan may suppress tail-call optimization for
 // symmetric transfer (`await_suspend` returning `std::coroutine_handle<>`).
 // Enable a zero-allocation thread_local trampoline fallback automatically in
-// those configurations; users may explicitly override with 0 or 1.
+// those configurations; users may explicitly override with 0 or 1 (e.g., pass
+// -DTE_CORO_USE_TRAMPOLINE=1 on -O1 builds if tail-call optimization is
+// insufficient).
 #ifndef TE_CORO_USE_TRAMPOLINE
 #if defined(__has_feature)
 #define TE_CORO_DETAIL_HAS_ASAN __has_feature(address_sanitizer)
@@ -34,8 +37,13 @@
 
 namespace te::coro {
 
+template <typename T = void>
+class Task;
+
 namespace detail {
 
+// Note: Coroutines resumed through Trampoline must not let exceptions escape
+// `resume()` (Task guarantees this via `unhandled_exception() noexcept`).
 class Trampoline {
 public:
     static std::coroutine_handle<> Transfer(
@@ -89,6 +97,9 @@ public:
 private:
 #if TE_CORO_USE_TRAMPOLINE
     struct ThreadState {
+        // Fixed ring buffer assuming at most 64 simultaneous nested transfers
+        // inside a single `await_suspend` step (overflow falls back to direct
+        // symmetric transfer return).
         static constexpr std::size_t kCapacity = 64;
 
         std::coroutine_handle<> queue[kCapacity]{};
@@ -158,116 +169,91 @@ private:
     std::coroutine_handle<> continuation_{};
 };
 
-}  // namespace detail
+template <typename Promise, typename ReturnT>
+class TaskBase;
 
-template <typename T = void>
-class [[nodiscard]] Task {
-    static_assert(!std::is_const_v<T>, "Task<const T> is not supported");
-    static_assert(!std::is_reference_v<T>,
-                  "Task<T&> specialization is not implemented yet");
-
+template <typename Promise, typename ReturnT>
+class TaskAwaiter {
 public:
-    class promise_type : public detail::TaskPromiseBase {
-    public:
-        Task get_return_object() noexcept {
-            return Task{std::coroutine_handle<promise_type>::from_promise(*this)};
+    using handle_type = std::coroutine_handle<Promise>;
+
+    TaskAwaiter(const TaskAwaiter&) = delete;
+    TaskAwaiter& operator=(const TaskAwaiter&) = delete;
+    TaskAwaiter(TaskAwaiter&& other) noexcept
+        : handle_(std::exchange(other.handle_, {})),
+          started_(std::exchange(other.started_, false)) {}
+    TaskAwaiter& operator=(TaskAwaiter&&) = delete;
+
+    ~TaskAwaiter() {
+        assert((!started_ || (handle_ && handle_.done())) &&
+               "Task destroyed while suspended in flight");
+        if (handle_) {
+            handle_.destroy();
         }
+    }
 
-        // Take T by value so braced-init (`co_return {a, b}`) and move-only
-        // values both work cleanly.
-        void return_value(T value) noexcept(
-            std::is_nothrow_move_constructible_v<T>) {
-            result_.template emplace<1>(std::move(value));
+    bool await_ready() const {
+        if (!handle_) {
+            throw std::logic_error(
+                "Cannot co_await an empty or moved-from Task");
         }
+        return handle_.done();
+    }
 
-        void unhandled_exception() noexcept {
-            result_.template emplace<2>(std::current_exception());
+    std::coroutine_handle<> await_suspend(
+        std::coroutine_handle<> continuation) noexcept {
+        handle_.promise().SetContinuation(continuation);
+        started_ = true;
+        return Trampoline::Transfer(handle_);
+    }
+
+    ReturnT await_resume() {
+        if (!handle_) {
+            throw std::logic_error(
+                "Cannot resume an empty or moved-from Task");
         }
-
-        T ConsumeResult() {
-            if (result_.index() == 2) {
-                std::rethrow_exception(std::move(std::get<2>(result_)));
-            }
-            assert(result_.index() == 1 &&
-                   "Task completed without storing a result");
-            return std::move(std::get<1>(result_));
-        }
-
-    private:
-        // Index-based access avoids ambiguity when T is std::monostate or
-        // std::exception_ptr.
-        std::variant<std::monostate, T, std::exception_ptr> result_{};
-    };
-
-    using value_type = T;
-    using handle_type = std::coroutine_handle<promise_type>;
-
-    struct Awaiter {
-        handle_type handle{};
-        bool started = false;
-
-        Awaiter(handle_type h, bool s) noexcept : handle(h), started(s) {}
-        Awaiter(const Awaiter&) = delete;
-        Awaiter& operator=(const Awaiter&) = delete;
-        Awaiter(Awaiter&& other) noexcept
-            : handle(std::exchange(other.handle, {})),
-              started(std::exchange(other.started, false)) {}
-        Awaiter& operator=(Awaiter&&) = delete;
-
-        ~Awaiter() {
-            assert((!started || (handle && handle.done())) &&
-                   "Task destroyed while suspended in flight");
-            if (handle) {
-                handle.destroy();
-            }
-        }
-
-        bool await_ready() const {
-            if (!handle) {
-                throw std::logic_error(
-                    "Cannot co_await an empty or moved-from Task");
-            }
-            return handle.done();
-        }
-
-        std::coroutine_handle<> await_suspend(
-            std::coroutine_handle<> continuation) noexcept {
-            handle.promise().SetContinuation(continuation);
-            started = true;
-            return detail::Trampoline::Transfer(handle);
-        }
-
-        T await_resume() {
-            if (!handle) {
-                throw std::logic_error(
-                    "Cannot resume an empty or moved-from Task");
-            }
-            struct DestroyGuard {
-                handle_type& handle;
-                bool& started;
-                ~DestroyGuard() noexcept {
-                    if (handle) {
-                        handle.destroy();
-                        handle = {};
-                        started = false;
-                    }
+        struct DestroyGuard {
+            handle_type& handle;
+            bool& started;
+            ~DestroyGuard() noexcept {
+                if (handle) {
+                    handle.destroy();
+                    handle = {};
+                    started = false;
                 }
-            } guard{handle, started};
-            return handle.promise().ConsumeResult();
-        }
-    };
+            }
+        } guard{handle_, started_};
+        return handle_.promise().ConsumeResult();
+    }
 
-    Task() noexcept = default;
-    explicit Task(handle_type handle) noexcept : handle_(handle) {}
+private:
+    friend class TaskBase<Promise, ReturnT>;
 
-    Task(const Task&) = delete;
-    Task& operator=(const Task&) = delete;
+    TaskAwaiter(handle_type handle, bool started) noexcept
+        : handle_(handle), started_(started) {}
 
-    Task(Task&& other) noexcept
+    handle_type handle_{};
+    bool started_ = false;
+};
+
+template <typename Promise, typename ReturnT>
+class TaskBase {
+public:
+    using promise_type = Promise;
+    using handle_type = std::coroutine_handle<promise_type>;
+    using Awaiter = TaskAwaiter<promise_type, ReturnT>;
+
+    TaskBase() noexcept = default;
+    explicit TaskBase(handle_type handle) noexcept : handle_(handle) {}
+
+    TaskBase(const TaskBase&) = delete;
+    TaskBase& operator=(const TaskBase&) = delete;
+
+    TaskBase(TaskBase&& other) noexcept
         : handle_(std::exchange(other.handle_, {})),
           started_(std::exchange(other.started_, false)) {}
 
-    Task& operator=(Task&& other) noexcept {
+    TaskBase& operator=(TaskBase&& other) noexcept {
         if (this != &other) {
             Destroy();
             handle_ = std::exchange(other.handle_, {});
@@ -276,7 +262,7 @@ public:
         return *this;
     }
 
-    ~Task() { Destroy(); }
+    ~TaskBase() { Destroy(); }
 
     Awaiter operator co_await() && noexcept {
         return Awaiter{std::exchange(handle_, {}),
@@ -292,7 +278,7 @@ public:
         return !handle_ || handle_.done();
     }
 
-private:
+protected:
     void Destroy() noexcept {
         assert((!started_ || (handle_ && handle_.done())) &&
                "Task destroyed while suspended in flight");
@@ -303,141 +289,162 @@ private:
         }
     }
 
+private:
     handle_type handle_{};
     bool started_ = false;
+};
+
+template <typename T>
+class TaskValuePromise : public TaskPromiseBase {
+public:
+    Task<T> get_return_object() noexcept;
+
+    // Take T by value so braced-init (`co_return {a, b}`) and move-only
+    // values both work cleanly.
+    void return_value(T value) noexcept(
+        std::is_nothrow_move_constructible_v<T>) {
+        result_.template emplace<1>(std::move(value));
+    }
+
+    void unhandled_exception() noexcept {
+        result_.template emplace<2>(std::current_exception());
+    }
+
+    T ConsumeResult() {
+        if (result_.index() == 2) {
+            std::rethrow_exception(std::move(std::get<2>(result_)));
+        }
+        assert(result_.index() == 1 &&
+               "Task completed without storing a result");
+        return std::move(std::get<1>(result_));
+    }
+
+private:
+    // Index-based access avoids ambiguity when T is std::monostate or
+    // std::exception_ptr.
+    std::variant<std::monostate, T, std::exception_ptr> result_{};
+};
+
+class TaskVoidPromise : public TaskPromiseBase {
+public:
+    Task<void> get_return_object() noexcept;
+
+    void return_void() noexcept {}
+
+    void unhandled_exception() noexcept {
+        exception_ = std::current_exception();
+    }
+
+    void ConsumeResult() {
+        if (exception_) {
+            std::rethrow_exception(std::exchange(exception_, nullptr));
+        }
+    }
+
+private:
+    std::exception_ptr exception_{};
+};
+
+template <typename T>
+class TaskRefPromise : public TaskPromiseBase {
+public:
+    Task<T&> get_return_object() noexcept;
+
+    void return_value(T& value) noexcept { value_ = std::addressof(value); }
+
+    // Reject prvalue/xvalue temporaries, including for `Task<const T&>`.
+    void return_value(const std::remove_const_t<T>&&) = delete;
+
+    void unhandled_exception() noexcept {
+        exception_ = std::current_exception();
+    }
+
+    T& ConsumeResult() {
+        if (exception_) {
+            std::rethrow_exception(std::exchange(exception_, nullptr));
+        }
+        assert(value_ != nullptr &&
+               "Task<T&> completed without storing a reference");
+        return *value_;
+    }
+
+private:
+    T* value_ = nullptr;
+    std::exception_ptr exception_{};
+};
+
+}  // namespace detail
+
+template <typename T>
+class [[nodiscard]] Task
+    : public detail::TaskBase<detail::TaskValuePromise<T>, T> {
+    static_assert(!std::is_const_v<T>, "Task<const T> is not supported");
+    static_assert(!std::is_reference_v<T>,
+                  "Task<T&&> is not supported; use Task<T> or Task<T&>");
+
+    using Base = detail::TaskBase<detail::TaskValuePromise<T>, T>;
+
+public:
+    using value_type = T;
+    using promise_type = typename Base::promise_type;
+    using handle_type = typename Base::handle_type;
+    using Awaiter = typename Base::Awaiter;
+
+    using Base::Base;
 };
 
 template <>
-class [[nodiscard]] Task<void> {
+class [[nodiscard]] Task<void>
+    : public detail::TaskBase<detail::TaskVoidPromise, void> {
+    using Base = detail::TaskBase<detail::TaskVoidPromise, void>;
+
 public:
-    class promise_type : public detail::TaskPromiseBase {
-    public:
-        Task get_return_object() noexcept {
-            return Task{std::coroutine_handle<promise_type>::from_promise(*this)};
-        }
-
-        void return_void() noexcept {}
-
-        void unhandled_exception() noexcept {
-            exception_ = std::current_exception();
-        }
-
-        void ConsumeResult() {
-            if (exception_) {
-                std::rethrow_exception(std::exchange(exception_, nullptr));
-            }
-        }
-
-    private:
-        std::exception_ptr exception_{};
-    };
-
     using value_type = void;
-    using handle_type = std::coroutine_handle<promise_type>;
+    using promise_type = typename Base::promise_type;
+    using handle_type = typename Base::handle_type;
+    using Awaiter = typename Base::Awaiter;
 
-    struct Awaiter {
-        handle_type handle{};
-        bool started = false;
-
-        Awaiter(handle_type h, bool s) noexcept : handle(h), started(s) {}
-        Awaiter(const Awaiter&) = delete;
-        Awaiter& operator=(const Awaiter&) = delete;
-        Awaiter(Awaiter&& other) noexcept
-            : handle(std::exchange(other.handle, {})),
-              started(std::exchange(other.started, false)) {}
-        Awaiter& operator=(Awaiter&&) = delete;
-
-        ~Awaiter() {
-            assert((!started || (handle && handle.done())) &&
-                   "Task destroyed while suspended in flight");
-            if (handle) {
-                handle.destroy();
-            }
-        }
-
-        bool await_ready() const {
-            if (!handle) {
-                throw std::logic_error(
-                    "Cannot co_await an empty or moved-from Task");
-            }
-            return handle.done();
-        }
-
-        std::coroutine_handle<> await_suspend(
-            std::coroutine_handle<> continuation) noexcept {
-            handle.promise().SetContinuation(continuation);
-            started = true;
-            return detail::Trampoline::Transfer(handle);
-        }
-
-        void await_resume() {
-            if (!handle) {
-                throw std::logic_error(
-                    "Cannot resume an empty or moved-from Task");
-            }
-            struct DestroyGuard {
-                handle_type& handle;
-                bool& started;
-                ~DestroyGuard() noexcept {
-                    if (handle) {
-                        handle.destroy();
-                        handle = {};
-                        started = false;
-                    }
-                }
-            } guard{handle, started};
-            handle.promise().ConsumeResult();
-        }
-    };
-
-    Task() noexcept = default;
-    explicit Task(handle_type handle) noexcept : handle_(handle) {}
-
-    Task(const Task&) = delete;
-    Task& operator=(const Task&) = delete;
-
-    Task(Task&& other) noexcept
-        : handle_(std::exchange(other.handle_, {})),
-          started_(std::exchange(other.started_, false)) {}
-
-    Task& operator=(Task&& other) noexcept {
-        if (this != &other) {
-            Destroy();
-            handle_ = std::exchange(other.handle_, {});
-            started_ = std::exchange(other.started_, false);
-        }
-        return *this;
-    }
-
-    ~Task() { Destroy(); }
-
-    Awaiter operator co_await() && noexcept {
-        return Awaiter{std::exchange(handle_, {}),
-                       std::exchange(started_, false)};
-    }
-
-    [[nodiscard]] bool valid() const noexcept {
-        return static_cast<bool>(handle_);
-    }
-
-    // Returns true if the task has completed or has no active frame.
-    [[nodiscard]] bool done() const noexcept {
-        return !handle_ || handle_.done();
-    }
-
-private:
-    void Destroy() noexcept {
-        assert((!started_ || (handle_ && handle_.done())) &&
-               "Task destroyed while suspended in flight");
-        if (handle_) {
-            handle_.destroy();
-            handle_ = {};
-            started_ = false;
-        }
-    }
-
-    handle_type handle_{};
-    bool started_ = false;
+    using Base::Base;
 };
+
+// Note: `Task<const T&>` is intentionally allowed (`T` is `const U` here, so
+// do not assert `!std::is_const_v<T>`). Returning a reference to a local
+// variable inside the coroutine body remains undefined behavior in C++.
+template <typename T>
+class [[nodiscard]] Task<T&>
+    : public detail::TaskBase<detail::TaskRefPromise<T>, T&> {
+    static_assert(!std::is_reference_v<T>, "Task<T&> cannot collapse references");
+
+    using Base = detail::TaskBase<detail::TaskRefPromise<T>, T&>;
+
+public:
+    using value_type = T&;
+    using promise_type = typename Base::promise_type;
+    using handle_type = typename Base::handle_type;
+    using Awaiter = typename Base::Awaiter;
+
+    using Base::Base;
+};
+
+namespace detail {
+
+template <typename T>
+inline Task<T> TaskValuePromise<T>::get_return_object() noexcept {
+    return Task<T>{std::coroutine_handle<TaskValuePromise<T>>::from_promise(
+        *this)};
+}
+
+inline Task<void> TaskVoidPromise::get_return_object() noexcept {
+    return Task<void>{
+        std::coroutine_handle<TaskVoidPromise>::from_promise(*this)};
+}
+
+template <typename T>
+inline Task<T&> TaskRefPromise<T>::get_return_object() noexcept {
+    return Task<T&>{
+        std::coroutine_handle<TaskRefPromise<T>>::from_promise(*this)};
+}
+
+}  // namespace detail
 
 }  // namespace te::coro

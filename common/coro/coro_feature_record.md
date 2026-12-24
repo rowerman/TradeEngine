@@ -31,7 +31,7 @@
 - **文件位置**：`include/te/coro/task.h`
 - **测试验收**：`-O2` 构建验证 100,000 层链式 `co_await` 栈深恒定；Debug/ASan 构建通过 trampoline 或 1k～5k 层深度校验零栈溢出。
 
-### [ ] F1.3 `Task<T&>` 引用特化
+### [x] F1.3 `Task<T&>` 引用特化
 
 - **目标**：支持协程返回左值引用 `T&`（内部使用 `std::addressof` 存储 `T*`，禁止绑定局部临时对象）。
 - **文件位置**：`include/te/coro/task.h`
