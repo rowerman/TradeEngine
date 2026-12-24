@@ -58,7 +58,7 @@
 
 ## Phase 2：Socket 封装与应用层 Buffer
 
-### [ ] F2.1 字节序工具 `Endian` 与 `InetAddress`（含 `getaddrinfo` `Resolve`）
+### [x] F2.1 字节序工具 `Endian` 与 `InetAddress`（含 `getaddrinfo` `Resolve`）
 
 - **目标**：封装主机/网络字节序转换与 IPv4/IPv6 `sockaddr_storage` 地址封装（解析 IP/Port、`ToIpPort()`、线程安全 POSIX `getaddrinfo` DNS 解析）。
 - **文件位置**：`include/te/net/endian.h`、`inet_address.h`、`src/inet_address.cc`

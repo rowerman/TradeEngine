@@ -40,6 +40,7 @@ add_library(te_net STATIC
     src/base/thread.cc
     src/base/thread_pool.cc
     src/base/timestamp.cc
+    src/inet_address.cc
     src/version.cc
 )
 add_library(te::net ALIAS te_net)
