@@ -6,6 +6,7 @@
 #include "te/net/event_loop.h"
 
 #include <atomic>
+#include <chrono>
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -269,15 +270,78 @@ void TestPoolMultipleThreadsRoundRobinAndHash() {
   }
 }
 
+void TestEventLoopThreadQueueIfRunning() {
+  using te::net::CountDownLatch;
+  using te::net::EventLoop;
+  using te::net::EventLoopThread;
+
+  EventLoopThread loop_thread(nullptr, "queue_if_running");
+  std::atomic<int> ran{0};
+  CHECK(!loop_thread.QueueIfRunning([&]() { ran.fetch_add(1); }));
+  CHECK(ran.load() == 0);
+
+  EventLoop* loop = loop_thread.StartLoop();
+  CHECK(loop != nullptr);
+
+  CountDownLatch done(1);
+  CHECK(loop_thread.QueueIfRunning([&]() {
+    ran.fetch_add(1);
+    done.CountDown();
+  }));
+  done.Wait();
+  CHECK(ran.load() == 1);
+
+  // After the worker loop exits via Quit(), QueueIfRunning eventually returns
+  // false and never hangs or crashes.
+  loop->Quit();
+  // Drain by posting a harmless task or waiting briefly for exit.
+  for (int i = 0; i < 100; ++i) {
+    if (!loop_thread.QueueIfRunning([]() {})) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+void TestPoolDrainWorkers() {
+  using te::net::EventLoop;
+  using te::net::EventLoopThreadPool;
+
+  EventLoop base_loop;
+  EventLoopThreadPool pool(&base_loop, "drain_pool");
+  pool.SetThreadNum(3);
+  pool.Start();
+
+  std::atomic<int> counter{0};
+  const auto loops = pool.GetAllLoops();
+  for (EventLoop* loop : loops) {
+    CHECK(pool.QueueOnWorkerIfRunning(loop, [&]() {
+      counter.fetch_add(1, std::memory_order_relaxed);
+    }));
+  }
+  CHECK(!pool.QueueOnWorkerIfRunning(&base_loop, []() {}));
+  CHECK(!pool.QueueOnWorkerIfRunning(nullptr, []() {}));
+
+  pool.DrainWorkers();
+  CHECK(counter.load(std::memory_order_relaxed) == 3);
+
+  // Calling DrainWorkers() after one worker exits externally must not hang.
+  loops[0]->Quit();
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  pool.DrainWorkers();
+}
+
 }  // namespace
 
 int main() {
   TestEventLoopThreadNeverStarted();
   TestEventLoopThreadBasicLifecycle();
   TestEventLoopThreadQuitAndDestroyStress();
+  TestEventLoopThreadQueueIfRunning();
   TestPoolZeroThreadsDegradesToBaseLoop();
   TestPoolNegativeThreadsClampedToZero();
   TestPoolMultipleThreadsRoundRobinAndHash();
+  TestPoolDrainWorkers();
 
   if (failures.load(std::memory_order_relaxed) != 0) {
     std::cerr << failures.load(std::memory_order_relaxed)

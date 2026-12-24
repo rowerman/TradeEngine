@@ -4,6 +4,7 @@
 #include "te/net/callbacks.h"
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +38,15 @@ class EventLoopThreadPool : public NonCopyable {
 
   // Returns all worker loops, or {base_loop_} if no worker threads exist.
   std::vector<EventLoop*> GetAllLoops();
+
+  // Queues `cb` on the worker thread owning `loop` if it is still running.
+  // Returns false if not started, `loop` is base_loop_ or unknown, or the
+  // worker is exiting/exited.
+  bool QueueOnWorkerIfRunning(EventLoop* loop, std::function<void()> cb);
+
+  // Posts a FIFO barrier onto every still-running worker loop and waits until
+  // each worker has processed all previously queued functors (or exited).
+  void DrainWorkers();
 
   bool Started() const noexcept { return started_; }
   const std::string& Name() const noexcept { return name_; }

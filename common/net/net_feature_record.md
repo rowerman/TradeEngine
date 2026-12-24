@@ -134,7 +134,7 @@
 - **核心约束**：对外零业务耦合；连接销毁前必须安全完成 `ConnectDestroyed()`。
 - **测试验收**：覆盖小包/大包背压、`StopRead`/`StartRead` 流量控制、跨线程 `Send`/`Shutdown`/`ForceCloseWithDelay`（TSan 零竞争）、客户端骤然断连（RST/EOF）、ASan 零泄漏。
 
-### [ ] F4.4 `TcpServer` 多线程连接管理（含 `ThreadInitCallback` 与 `LocalAddress`）
+### [x] F4.4 `TcpServer` 多线程连接管理（含 `ThreadInitCallback` 与 `LocalAddress`）
 
 - **目标**：整合 `Acceptor` + `EventLoopThreadPool` + `ConnectionMap`，提供 `SetThreadNum`、`SetThreadInitCallback`（供调用方绑核/设线程名）、`Start`（支持返回 `bool` + error）、`LocalAddress()`、`SetConnectionCallback`、`SetMessageCallback`、`SetWriteCompleteCallback`。
 - **文件位置**：`include/te/net/tcp_server.h`、`src/tcp_server.cc`

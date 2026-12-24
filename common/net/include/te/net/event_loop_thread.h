@@ -5,6 +5,7 @@
 #include "te/net/callbacks.h"
 
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -29,6 +30,10 @@ class EventLoopThread : public NonCopyable {
   // loop->Quit()).
   // Must be called at most once.
   EventLoop* StartLoop();
+
+  // Queues `cb` on the worker EventLoop if it is still running.
+  // Returns false if not started, already exiting, or already exited.
+  bool QueueIfRunning(std::function<void()> cb);
 
  private:
   void ThreadFunc();

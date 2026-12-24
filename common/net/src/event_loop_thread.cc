@@ -60,6 +60,15 @@ EventLoop* EventLoopThread::StartLoop() {
   return loop;
 }
 
+bool EventLoopThread::QueueIfRunning(std::function<void()> cb) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (loop_ == nullptr || exiting_) {
+    return false;
+  }
+  loop_->QueueInLoop(std::move(cb));
+  return true;
+}
+
 void EventLoopThread::ThreadFunc() {
   EventLoop loop;
 

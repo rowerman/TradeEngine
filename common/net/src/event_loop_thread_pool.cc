@@ -1,10 +1,29 @@
 #include "te/net/event_loop_thread_pool.h"
 
+#include "te/net/base/countdown_latch.h"
 #include "te/net/base/logging.h"
 #include "te/net/event_loop.h"
 #include "te/net/event_loop_thread.h"
 
+#include <utility>
+
 namespace te::net {
+
+namespace {
+
+struct BarrierGuard {
+  std::shared_ptr<CountDownLatch> latch;
+
+  explicit BarrierGuard(std::shared_ptr<CountDownLatch> l)
+      : latch(std::move(l)) {}
+  ~BarrierGuard() {
+    if (latch) {
+      latch->CountDown();
+    }
+  }
+};
+
+}  // namespace
 
 EventLoopThreadPool::EventLoopThreadPool(EventLoop* base_loop,
                                          const std::string& name_arg)
@@ -75,6 +94,32 @@ std::vector<EventLoop*> EventLoopThreadPool::GetAllLoops() {
     return std::vector<EventLoop*>(1, base_loop_);
   }
   return loops_;
+}
+
+bool EventLoopThreadPool::QueueOnWorkerIfRunning(EventLoop* loop,
+                                                 std::function<void()> cb) {
+  if (!started_ || loop == nullptr || loop == base_loop_) {
+    return false;
+  }
+  for (size_t i = 0; i < loops_.size(); ++i) {
+    if (loops_[i] == loop) {
+      return threads_[i]->QueueIfRunning(std::move(cb));
+    }
+  }
+  return false;
+}
+
+void EventLoopThreadPool::DrainWorkers() {
+  if (!started_ || threads_.empty()) {
+    return;
+  }
+  auto latch =
+      std::make_shared<CountDownLatch>(static_cast<int>(threads_.size()));
+  for (auto& thread : threads_) {
+    auto guard = std::make_shared<BarrierGuard>(latch);
+    thread->QueueIfRunning([guard]() {});
+  }
+  latch->Wait();
 }
 
 }  // namespace te::net
