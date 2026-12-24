@@ -150,7 +150,7 @@
 
 ## Phase 5：通用协议、基准测试与可选扩展
 
-### [ ] F5.1 通用长度前缀分帧器（`LengthHeaderCodec`）
+### [x] F5.1 通用长度前缀分帧器（`LengthHeaderCodec`）
 
 - **目标**：基于 `Buffer` 的 `PeekInt32`/`ReadInt32`/`PrependInt32` 提供 4 字节网络序长度头的纯字节流编解码示例。
 - **文件位置**：`include/te/net/codec/length_header_codec.h`、`tests/net/codec_test.cc`
