@@ -40,6 +40,7 @@ add_library(te_net STATIC
     src/base/thread.cc
     src/base/thread_pool.cc
     src/base/timestamp.cc
+    src/buffer.cc
     src/inet_address.cc
     src/socket.cc
     src/sockets_ops.cc

@@ -70,7 +70,7 @@
 - **文件位置**：`include/te/net/sockets_ops.h`、`socket.h`、`src/sockets_ops.cc`、`src/socket.cc`
 - **测试验收**：单测验证非阻塞属性、端口占用非致命失败返回、`port == 0` 临时端口 `getsockname` 查询、ASan 下 IPv4 `Bind`/`Connect` 零越界读、fd 自动关闭无泄漏。
 
-### [ ] F2.3 可自动增长的 `Buffer`（含 `readv` 分散读与字节序整数 helper）
+### [x] F2.3 可自动增长的 `Buffer`（含 `readv` 分散读与字节序整数 helper）
 
 - **目标**：实现 `prependable`/`readable`/`writable` 三段式 `Buffer`，支持 `Retrieve`、`Append`、`Prepend`、`FindCRLF`、`EnsureWritableBytes`、`MakeSpace`、`PeekInt{16,32,64}`/`ReadInt{16,32,64}`/`AppendInt{16,32,64}`/`PrependInt{16,32,64}` 与 `ReadFd(int fd, int* saved_errno)`。
 - **文件位置**：`include/te/net/buffer.h`、`src/buffer.cc`
