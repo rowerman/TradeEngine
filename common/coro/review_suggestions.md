@@ -139,3 +139,13 @@
 | --- | --- | --- | --- |
 | `[SUGGESTION]` | `tests/unit/when_all_test.cc` | 可补充：同构 `std::vector<Task<const int&>>`、异构 `WhenAll` 中 `Task<void>` 抛异常、同构 `vector<Task<void>>` 多并发异常按序重抛。 | 待决定 |
 | `[NIT]` | `include/te/coro/when_all.h` | `Trampoline::Resume` 未标 `noexcept` 而 `WhenAllChildTask::Start` 标 `noexcept`（可统一契约）；`WhenAllVectorAwaiter::slots_` 对小类型存在潜在伪共享（Phase 4 压测后按需评估）。 | 待决定 |
+
+---
+
+## F3.2：`AsyncEvent`（Manual-Reset 协程事件）
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `tests/unit/async_event_test.cc` | 多等待者销毁测试目前由最后一个唤醒者销毁 `AsyncEvent`，可补充由**首个**唤醒者销毁以更充分压测 `Set()` 后续迭代不访问 `this`。 | 待决定 |
+| `[SUGGESTION]` | `tests/unit/async_event_test.cc` | `TestHappensBeforePayloadVisibility` 可在所有等待者挂起后由另一线程写 `payload` 并 `Set()`，稳定覆盖跨线程发布。 | 待决定 |
+| `[NIT]` | `include/te/coro/async_event.h` | `IsSet()` 可加 `[[nodiscard]]`；`await_suspend` 的 CAS `memory_order_release` 可补简短注释说明依赖 C++20 release sequence。 | 待决定 |

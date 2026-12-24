@@ -93,7 +93,7 @@
 - **文件位置**：`include/te/coro/when_all.h`
 - **测试验收**：覆盖混合 `int`/`void`/`T&`、空 `vector`、多子任务并发抛异常，TSan/ASan 零竞态零泄漏。
 
-### [ ] F3.2 `AsyncEvent`（Manual-Reset 协程事件）
+### [x] F3.2 `AsyncEvent`（Manual-Reset 协程事件）
 
 - **目标**：无锁原子等待者链表；`Reset()` 使用 **`CAS(kSet, nullptr)`**；`Set()` 遍历时**先读 `next` 再 `resume()`** 且 `resume()` 后绝不访问 `this`。
 - **文件位置**：`include/te/coro/async_event.h`
