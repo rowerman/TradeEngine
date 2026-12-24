@@ -37,7 +37,7 @@
 - **文件位置**：`include/te/coro/task.h`
 - **测试验收**：单测验证引用返回值修改可见且无拷贝。
 
-### [ ] F1.4 `Generator<T>` 惰性序列生成器
+### [x] F1.4 `Generator<T>` 惰性序列生成器
 
 - **目标**：实现 `co_yield` 驱动的 C++20 `input_iterator` + `std::default_sentinel_t` 生成器（`initial_suspend = suspend_always`，`yield_value` 存 `T*`，move-only，支持 `for (auto x : gen)`）。
 - **文件位置**：`include/te/coro/generator.h`
