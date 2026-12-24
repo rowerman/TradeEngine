@@ -40,7 +40,7 @@
 - **文件位置**：`src/internal/common.h`
 - **测试验收**：单测覆盖单节点、批量压入/弹出（含不足请求数量时的部分弹出边界）、链表长度一致性，UBSan 零告警。
 
-### [ ] F1.3 `Span` 与双向循环带头哨兵链表 `SpanList`
+### [x] F1.3 `Span` 与双向循环带头哨兵链表 `SpanList`
 
 - **目标**：定义 `using PageId = std::uintptr_t;`、`Span`（`is_used`、`is_large`、`num_pages`、`obj_size`、`use_count`）与 `SpanList`（内置 `std::mutex`）。
 - **文件位置**：`src/internal/common.h`

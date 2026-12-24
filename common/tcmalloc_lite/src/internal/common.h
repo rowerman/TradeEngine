@@ -5,13 +5,110 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <mutex>
 
 namespace te::mem::internal {
 
 inline constexpr std::size_t kMaxBytes = 256 * 1024;
 inline constexpr std::size_t kNumFreeLists = 208;
 inline constexpr std::size_t kNumPages = 129;
+
+using PageId = std::uintptr_t;
+
+struct Span {
+    PageId page_id{0};
+    std::size_t num_pages{0};
+    Span* next{nullptr};
+    Span* prev{nullptr};
+    std::size_t obj_size{0};
+    std::size_t use_count{0};
+    void* free_list{nullptr};
+    bool is_used{false};
+    bool is_large{false};
+};
+
+class SpanList {
+public:
+    SpanList() noexcept {
+        head_.next = &head_;
+        head_.prev = &head_;
+    }
+
+    SpanList(const SpanList&) = delete;
+    SpanList& operator=(const SpanList&) = delete;
+    SpanList(SpanList&&) = delete;
+    SpanList& operator=(SpanList&&) = delete;
+
+    Span* Begin() noexcept {
+        return head_.next;
+    }
+
+    const Span* Begin() const noexcept {
+        return head_.next;
+    }
+
+    Span* End() noexcept {
+        return &head_;
+    }
+
+    const Span* End() const noexcept {
+        return &head_;
+    }
+
+    bool Empty() const noexcept {
+        return head_.next == &head_;
+    }
+
+    void PushFront(Span* span) noexcept {
+        Insert(Begin(), span);
+    }
+
+    Span* PopFront() noexcept {
+        if (Empty()) {
+            return nullptr;
+        }
+
+        Span* const span = head_.next;
+        Erase(span);
+        return span;
+    }
+
+    void Insert(Span* pos, Span* new_span) noexcept {
+        assert(pos != nullptr);
+        assert(new_span != nullptr);
+        if (pos == nullptr || new_span == nullptr) {
+            return;
+        }
+
+        new_span->next = pos;
+        new_span->prev = pos->prev;
+        pos->prev->next = new_span;
+        pos->prev = new_span;
+    }
+
+    void Erase(Span* pos) noexcept {
+        assert(pos != nullptr);
+        assert(pos != &head_);
+        if (pos == nullptr || pos == &head_) {
+            return;
+        }
+
+        pos->prev->next = pos->next;
+        pos->next->prev = pos->prev;
+        pos->next = nullptr;
+        pos->prev = nullptr;
+    }
+
+    std::mutex& Mutex() noexcept {
+        return mutex_;
+    }
+
+private:
+    Span head_;
+    std::mutex mutex_;
+};
 
 inline void* NextObj(void* obj) noexcept {
     void* next = nullptr;
