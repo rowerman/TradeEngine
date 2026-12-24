@@ -68,6 +68,12 @@ set_target_properties(te_coro_async_channel_test PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(te_coro_async_channel_test PRIVATE te::coro)
 target_compile_options(te_coro_async_channel_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
+# Standalone benchmark executable (not registered with ctest).
+add_executable(te_coro_bench bench/coro_bench.cc)
+set_target_properties(te_coro_bench PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(te_coro_bench PRIVATE te::coro)
+target_compile_options(te_coro_bench PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
 if(TE_CORO_ENABLE_TSAN)
     add_test(NAME te_coro_smoke_test COMMAND setarch x86_64 -R $<TARGET_FILE:te_coro_smoke_test>)
     add_test(NAME te_coro_task_test COMMAND setarch x86_64 -R $<TARGET_FILE:te_coro_task_test>)

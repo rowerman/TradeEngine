@@ -169,3 +169,14 @@
 | --- | --- | --- | --- |
 | `[SUGGESTION]` | `tests/unit/async_channel_test.cc` | 可补充：自定义可抛 move 类型测试 `ReceiveAwaiter` 异常路径、以及多线程同时调用 `Close()` 的 TSan 压测。 | 待决定 |
 | `[NIT]` | `include/te/coro/async_channel.h` | `Send(T value)` 按值传入后对大对象多一次 move；`Close() noexcept` 若唤醒未吞异常的自定义裸协程将触发 `std::terminate()`（与 `AsyncEvent`/`AsyncMutex` 一致）。 | 待决定 |
+
+---
+
+## F4.1：协程切换与帧分配性能基准测试
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `tests/bench/coro_bench.cc` | `Refill()` 先链入 `free_list_` 再 `chunks_.push_back`，建议先 `push_back` 或 `reserve` 避免 `bad_alloc` 悬垂。 | 待决定 |
+| `[SUGGESTION]` | `tests/bench/coro_bench.cc` | `MakeLargePolicyWork` 中 `+ scratch[511] - scratch[511]` 可能被优化消除导致帧缩至 `<= 256B`，建议真实累加或 `volatile` 读出。 | 待决定 |
+| `[SUGGESTION]` | `tests/bench/coro_bench.cc` | `ThreadPoolExecutor` 基准可在 `Clock::now()` 前预热 worker 线程。 | 待决定 |
+| `[NIT]` | `tests/bench/coro_bench.cc` | 移除未使用的 `<cstring>`、`done_target` 参数，简化 `cfg.smoke ? 2000 : 2000`。 | 待决定 |

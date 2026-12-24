@@ -115,7 +115,7 @@
 
 ## Phase 4：基准测试与解耦验证
 
-### [ ] F4.1 协程切换与帧分配性能基准测试
+### [x] F4.1 协程切换与帧分配性能基准测试
 
 - **目标**：测量 `Task` 链式 `co_await` 切换开销（ns/switch）、`AsyncMutex` 吞吐、`ThreadPoolExecutor` 调度 QPS，以及编译期策略定制 `promise_type::operator new`/`operator delete(void*, size_t)` 与默认堆分配对比（注明自定义 `operator new` 会抑制 HALO 且 GCC 13.3.0 HALO 有限）。
 - **文件位置**：`tests/bench/coro_bench.cc`
