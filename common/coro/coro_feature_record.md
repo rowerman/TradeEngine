@@ -77,7 +77,7 @@
 - **文件位置**：`include/te/coro/cancellation.h`
 - **测试验收**：单测覆盖预取消 token（构造时同步触发）、异步并发取消与完成竞争，TSan 零告警。
 
-### [ ] F2.6 `AsyncScope` 非阻塞结构化并发作用域（`EventLoop` 刚需）
+### [x] F2.6 `AsyncScope` 非阻塞结构化并发作用域（`EventLoop` 刚需）
 
 - **目标**：提供 `Spawn(Task<void>&&)` 与 `Task<void> Join()`，自动跟踪活跃任务计数并在子任务 `final_suspend()` 安全自清理，避免上层服务手工维护 `drain_task_.reset()` 技巧。
 - **文件位置**：`include/te/coro/async_scope.h`

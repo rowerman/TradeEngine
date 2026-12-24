@@ -120,3 +120,13 @@
 | `[SUGGESTION]` | `include/te/coro/cancellation.h` | 两类 Awaiter 可删除移动构造（C++17+ 有保证拷贝消除），或在文档注明“仅允许在挂起前移动”。 | 待决定 |
 | `[SUGGESTION]` | `tests/unit/cancellation_test.cc` | 可补充 `void` 版本并发取消/完成压测、挂起前移动构造运行期校验，以及同一 `CancellationSource` 上多协程并发 `WaitForCancellation`。 | 待决定 |
 | `[NIT]` | `include/te/coro/cancellation.h` | `CancelCallbackState` 标 `noexcept` 但 `OperationCancelled{}` 构造 `std::runtime_error` 非严格 `noexcept`；两个 Awaiter 的 `await_ready`/`await_suspend` 略有不对称（可补注释）。 | 待决定 |
+
+---
+
+## F2.6：`AsyncScope` 非阻塞结构化并发作用域
+
+| 级别 | 位置 | 建议内容 | 状态 |
+| --- | --- | --- | --- |
+| `[SUGGESTION]` | `include/te/coro/async_scope.h` | 可将 `MakeScopedTask` 移至 `++active_` 加锁之前（`initial_suspend = suspend_always`，后续全 `noexcept`），消除失败回滚路径与短暂 `ActiveCount() == 1` 假象。 | 待决定 |
+| `[SUGGESTION]` | `tests/unit/async_scope_test.cc` | `TestSpawnInvalidTaskThrows` 未直接覆盖 `task.done()` 分支（已覆盖 empty 与 moved-from）。 | 待决定 |
+| `[NIT]` | `include/te/coro/async_scope.h` | `has_error_` 与 `bool(first_error_)` 严格等价，可省去；并发契约注释可补充“同一批次 `Join()` 返回后再开始下一轮复用”。 | 待决定 |
