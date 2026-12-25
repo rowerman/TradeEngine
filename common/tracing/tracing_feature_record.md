@@ -81,7 +81,7 @@
 
 ## Phase 3：上下文传播、离线解码与归因工具
 
-### [ ] F3.1 跨线程/跨进程 `TraceContext` 传播头
+### [x] F3.1 跨线程/跨进程 `TraceContext` 传播头
 
 - **目标**：定义 24B `trivially_copyable` `TraceContext`（`trace_id`/`parent_span_id`/`flags`）与显式字节序序列化函数。
 - **文件位置**：`include/te/tracing/context.h`
