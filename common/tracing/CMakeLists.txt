@@ -90,6 +90,7 @@ endif()
 add_library(
   te_tracing_core
   STATIC
+    src/aggregator.cc
     src/clock.cc
     src/thread_buffer.cc
     src/tracing_core.cc

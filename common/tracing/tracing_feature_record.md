@@ -37,7 +37,7 @@
 - **文件位置**：`src/thread_buffer.h`、`src/thread_buffer.cc`
 - **测试验收**：写爆验证 `dropped_count` 精确；线程创建→写入→退出循环 200 次及多次启停零 UAF/泄漏（ASan/TSan）。
 
-### [ ] F1.3 `RecorderAggregator` 归并排序与 Watermark 重排窗口
+### [x] F1.3 `RecorderAggregator` 归并排序与 Watermark 重排窗口
 
 - **目标**：后台线程周期排空所有活跃/已退役缓冲，维护 `reorder_window_ms` watermark 小顶堆归并输出，支持空闲线程 `idle_grace` 推进防止输出永久滞留。
 - **文件位置**：`src/aggregator.h`、`src/aggregator.cc`
