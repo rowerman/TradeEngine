@@ -61,12 +61,38 @@ bool ReadExact(int fd,
   return true;
 }
 
+bool SizeNewFile(int fd, std::uint64_t size) noexcept {
+  int allocation_result = 0;
+  do {
+    allocation_result =
+        ::posix_fallocate(fd, 0, static_cast<off_t>(size));
+  } while (allocation_result == EINTR);
+  if (allocation_result == 0) {
+    return true;
+  }
+  if (allocation_result != EOPNOTSUPP &&
+      allocation_result != ENOSYS) {
+    return false;
+  }
+
+  int truncate_result = 0;
+  do {
+    truncate_result =
+        ::ftruncate(fd, static_cast<off_t>(size));
+  } while (truncate_result != 0 && errno == EINTR);
+  return truncate_result == 0;
+}
+
 bool ValidateHeader(const FileHeader& header,
-                    std::uint64_t expected_capacity) noexcept {
+                    std::uint64_t expected_capacity,
+                    std::uint64_t file_size) noexcept {
+  std::uint64_t expected_size = 0;
   return header.magic == kMmapFileMagic &&
          header.version == kMmapFileVersion &&
          header.slot_size == sizeof(RingSlot) &&
-         header.capacity == expected_capacity;
+         header.capacity == expected_capacity &&
+         ComputeFileSize(header.capacity, &expected_size) &&
+         expected_size == file_size;
 }
 
 std::uint64_t ExpectedGeneration(std::uint64_t linear_idx) noexcept {
@@ -104,11 +130,23 @@ MmapRingFile::~MmapRingFile() {
 
 std::unique_ptr<MmapRingFile> MmapRingFile::CreateOrOpen(
     const std::string& path, std::uint64_t capacity) noexcept {
-  if (path.empty() || capacity == 0) {
+  return CreateOrOpen(path, capacity, MsyncOptions{});
+}
+
+std::unique_ptr<MmapRingFile> MmapRingFile::CreateOrOpen(
+    const std::string& path,
+    std::uint64_t capacity,
+    MsyncOptions options) noexcept {
+  if (path.empty() ||
+      capacity == 0 ||
+      (options.mode != MsyncMode::kNone &&
+       options.mode != MsyncMode::kAsync &&
+       options.mode != MsyncMode::kSync)) {
     return nullptr;
   }
   try {
     std::unique_ptr<MmapRingFile> file(new MmapRingFile());
+    file->msync_options_ = options;
     if (!file->OpenWritable(path, capacity)) {
       return nullptr;
     }
@@ -156,12 +194,7 @@ bool MmapRingFile::OpenWritable(const std::string& path,
   }
 
   if (file_stat.st_size == 0) {
-    int truncate_result = 0;
-    do {
-      truncate_result =
-          ::ftruncate(fd_, static_cast<off_t>(expected_size));
-    } while (truncate_result != 0 && errno == EINTR);
-    if (truncate_result != 0 ||
+    if (!SizeNewFile(fd_, expected_size) ||
         !MapFile(PROT_READ | PROT_WRITE, expected_size)) {
       return false;
     }
@@ -177,9 +210,11 @@ bool MmapRingFile::OpenWritable(const std::string& path,
   }
 
   FileHeader persisted_header {};
-  if (file_stat.st_size != static_cast<off_t>(expected_size) ||
+  const auto actual_size =
+      static_cast<std::uint64_t>(file_stat.st_size);
+  if (actual_size != expected_size ||
       !ReadExact(fd_, &persisted_header, sizeof(persisted_header), 0) ||
-      !ValidateHeader(persisted_header, capacity) ||
+      !ValidateHeader(persisted_header, capacity, actual_size) ||
       !MapFile(PROT_READ | PROT_WRITE, expected_size)) {
     return false;
   }
@@ -207,11 +242,12 @@ bool MmapRingFile::OpenRead(const std::string& path) {
   if (!ReadExact(fd_, &persisted_header, sizeof(persisted_header), 0)) {
     return false;
   }
-  std::uint64_t expected_size = 0;
-  if (!ComputeFileSize(persisted_header.capacity, &expected_size) ||
-      !ValidateHeader(persisted_header, persisted_header.capacity) ||
-      file_stat.st_size != static_cast<off_t>(expected_size) ||
-      !MapFile(PROT_READ, expected_size)) {
+  const auto actual_size =
+      static_cast<std::uint64_t>(file_stat.st_size);
+  if (!ValidateHeader(persisted_header,
+                      persisted_header.capacity,
+                      actual_size) ||
+      !MapFile(PROT_READ, actual_size)) {
     return false;
   }
   return true;
@@ -276,12 +312,26 @@ bool MmapRingFile::Write(const TraceRecord& record) noexcept {
   __atomic_store_n(&header_->write_index,
                    write_index + 1u,
                    __ATOMIC_RELEASE);
+  if (msync_options_.mode != MsyncMode::kNone &&
+      msync_options_.every_n_writes > 0 &&
+      (write_index + 1u) % msync_options_.every_n_writes == 0) {
+    (void)Sync(msync_options_.mode == MsyncMode::kAsync);
+  }
   return true;
 }
 
 std::size_t MmapRingFile::ReadLatest(
     std::vector<TraceRecord>& out) const {
+  return ReadLatest(out, nullptr);
+}
+
+std::size_t MmapRingFile::ReadLatest(
+    std::vector<TraceRecord>& out,
+    ReadStats* stats) const {
   out.clear();
+  if (stats != nullptr) {
+    *stats = {};
+  }
   if (header_ == nullptr || slots_ == nullptr) {
     return 0;
   }
@@ -297,8 +347,28 @@ std::size_t MmapRingFile::ReadLatest(
 
   for (std::uint64_t offset = 0; offset < count; ++offset) {
     TraceRecord record{};
-    if (TryReadLinear(first + offset, record)) {
-      out.push_back(record);
+    switch (TryReadLinear(first + offset, record)) {
+      case SlotReadResult::kValid:
+        out.push_back(record);
+        if (stats != nullptr) {
+          ++stats->valid_count;
+        }
+        break;
+      case SlotReadResult::kEmpty:
+        if (stats != nullptr) {
+          ++stats->skipped_empty;
+        }
+        break;
+      case SlotReadResult::kTorn:
+        if (stats != nullptr) {
+          ++stats->skipped_torn;
+        }
+        break;
+      case SlotReadResult::kCorrupt:
+        if (stats != nullptr) {
+          ++stats->skipped_corrupt;
+        }
+        break;
     }
   }
   return out.size();
@@ -311,13 +381,28 @@ bool MmapRingFile::ReadSlot(std::uint64_t slot_idx,
           __atomic_load_n(&header_->capacity, __ATOMIC_RELAXED)) {
     return false;
   }
-  return TryReadSlot(&slots_[slot_idx], 0, out);
+  return TryReadSlot(&slots_[slot_idx], 0, out) ==
+         SlotReadResult::kValid;
 }
 
-bool MmapRingFile::TryReadLinear(std::uint64_t linear_idx,
-                                 TraceRecord& out) const noexcept {
-  if (linear_idx > kMaxGenerationIndex) {
+bool MmapRingFile::Sync(bool async) noexcept {
+  if (!writable_ || mapping_ == nullptr || mapping_size_ == 0) {
     return false;
+  }
+  int result = 0;
+  do {
+    result = ::msync(mapping_,
+                     mapping_size_,
+                     async ? MS_ASYNC : MS_SYNC);
+  } while (result != 0 && errno == EINTR);
+  return result == 0;
+}
+
+MmapRingFile::SlotReadResult
+MmapRingFile::TryReadLinear(std::uint64_t linear_idx,
+                            TraceRecord& out) const noexcept {
+  if (linear_idx > kMaxGenerationIndex) {
+    return SlotReadResult::kTorn;
   }
   const std::uint64_t capacity =
       __atomic_load_n(&header_->capacity, __ATOMIC_RELAXED);
@@ -326,16 +411,19 @@ bool MmapRingFile::TryReadLinear(std::uint64_t linear_idx,
                      out);
 }
 
-bool MmapRingFile::TryReadSlot(const RingSlot* slot,
-                               std::uint64_t expected_generation,
-                               TraceRecord& out) const noexcept {
+MmapRingFile::SlotReadResult
+MmapRingFile::TryReadSlot(const RingSlot* slot,
+                          std::uint64_t expected_generation,
+                          TraceRecord& out) const noexcept {
   const std::uint64_t first_generation =
       __atomic_load_n(&slot->slot_gen, __ATOMIC_ACQUIRE);
-  if (first_generation == 0 ||
-      (first_generation & 1u) != 0 ||
+  if (first_generation == 0) {
+    return SlotReadResult::kEmpty;
+  }
+  if ((first_generation & 1u) != 0 ||
       (expected_generation != 0 &&
        first_generation != expected_generation)) {
-    return false;
+    return SlotReadResult::kTorn;
   }
 
   // Payload words require 8-byte alignment; fields are copied through the
@@ -356,7 +444,7 @@ bool MmapRingFile::TryReadSlot(const RingSlot* slot,
   const std::uint64_t second_generation =
       __atomic_load_n(&slot->slot_gen, __ATOMIC_RELAXED);
   if (first_generation != second_generation) {
-    return false;
+    return SlotReadResult::kTorn;
   }
 
   const auto* const payload_bytes =
@@ -370,11 +458,11 @@ bool MmapRingFile::TryReadSlot(const RingSlot* slot,
                    kRingSlotPayloadOffset),
               sizeof(record));
   if (Crc32c(record) != checksum) {
-    return false;
+    return SlotReadResult::kCorrupt;
   }
 
   out = record;
-  return true;
+  return SlotReadResult::kValid;
 }
 
 std::uint64_t MmapRingFile::WriteIndex() const noexcept {

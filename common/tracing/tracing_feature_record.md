@@ -53,13 +53,13 @@
 
 ## Phase 2：`mmap` 环形存储、采样与 RAII 埋点
 
-### [ ] F2.1 `MmapRingFile` 单一原子 `write_index` 与 `RingSlot` 防撕裂写入
+### [x] F2.1 `MmapRingFile` 单一原子 `write_index` 与 `RingSlot` 防撕裂写入
 
 - **目标**：4KB 页对齐文件头使用单一原子 64 位 `write_index`；`RingSlot` 载荷区（`checksum` + `record`）**统一按 64 位字使用 `__atomic_load_n`/`__atomic_store_n(..., __ATOMIC_RELAXED)`**（参照 `event_bus/shm_channel.h`，消除非原子并发拷贝 UB），写端严格执行 `store_relaxed(slot_gen, 2*idx+1) → fence(release) → 原子写载荷 → store_release(slot_gen, 2*idx+2)`。
 - **文件位置**：`src/mmap_ring_file.h`、`src/mmap_ring_file.cc`
 - **测试验收**：写入 2.5 倍容量后重开精准读出最新完整记录；并发读者与高频写者同时运行零撕裂记录输出（TSan 零告警）。
 
-### [ ] F2.2 崩溃保留、损坏槽位拦截与可选 `msync` 策略
+### [x] F2.2 崩溃保留、损坏槽位拦截与可选 `msync` 策略
 
 - **目标**：校验文件魔数/版本/长度及每槽位 `slot_gen`/`checksum`，跳过或报告半写撕裂槽位不崩溃；文档明确 `SIGKILL` 与掉电保护边界并支持周期性异步 `msync` 选项。
 - **文件位置**：`src/mmap_ring_file.cc`

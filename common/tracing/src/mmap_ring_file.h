@@ -63,10 +63,45 @@ std::uint32_t Crc32c(const std::uint8_t* data,
 std::uint32_t Crc32c(const TraceRecord& record) noexcept;
 
 // The file supports one writer at a time. Concurrent reads are safe.
+//
+// Crash durability boundary:
+// - Process crash / SIGKILL: Linux page cache retains pages written through
+//   the shared mapping. Reopening decodes every committed complete slot and
+//   skips half-written or corrupt slots without crashing.
+// - Power loss / kernel panic: MS_ASYNC is advisory on Linux 2.6.19+ and does
+//   not bound the power-loss window. For strong durability without writer
+//   stalls, call Sync(false) periodically from a background thread. Setting
+//   every_n_writes to 0 disables periodic msync.
 class MmapRingFile final {
  public:
+  struct ReadStats {
+    std::size_t valid_count = 0;
+    std::size_t skipped_empty = 0;
+    std::size_t skipped_torn = 0;
+    std::size_t skipped_corrupt = 0;
+
+    [[nodiscard]] std::size_t total_skipped() const noexcept {
+      return skipped_empty + skipped_torn + skipped_corrupt;
+    }
+  };
+
+  enum class MsyncMode : std::uint8_t {
+    kNone = 0,
+    kAsync = 1,
+    kSync = 2,
+  };
+
+  struct MsyncOptions {
+    MsyncMode mode = MsyncMode::kNone;
+    std::uint64_t every_n_writes = 0;
+  };
+
   static std::unique_ptr<MmapRingFile> CreateOrOpen(
       const std::string& path, std::uint64_t capacity) noexcept;
+  static std::unique_ptr<MmapRingFile> CreateOrOpen(
+      const std::string& path,
+      std::uint64_t capacity,
+      MsyncOptions options) noexcept;
   static std::unique_ptr<MmapRingFile> OpenReadOnly(
       const std::string& path) noexcept;
 
@@ -78,31 +113,45 @@ class MmapRingFile final {
   MmapRingFile& operator=(MmapRingFile&&) = delete;
 
   // Returns false for read-only mappings or an exhausted generation space.
+  // Periodic msync is best effort and never changes the success of a write.
   bool Write(const TraceRecord& record) noexcept;
 
   // Returns the number of complete, checksum-valid records copied to out.
   // Torn and corrupt slots are skipped.
   std::size_t ReadLatest(std::vector<TraceRecord>& out) const;
+  std::size_t ReadLatest(std::vector<TraceRecord>& out,
+                         ReadStats* stats) const;
 
   // slot_idx is a physical ring position in [0, capacity).
   bool ReadSlot(std::uint64_t slot_idx,
                 TraceRecord& out) const noexcept;
+
+  // Explicitly flushes the mapping. Returns false for a read-only mapping or
+  // when msync fails.
+  bool Sync(bool async = true) noexcept;
 
   [[nodiscard]] std::uint64_t WriteIndex() const noexcept;
   [[nodiscard]] std::uint64_t Capacity() const noexcept;
   [[nodiscard]] const std::string& Path() const noexcept;
 
  private:
+  enum class SlotReadResult : std::uint8_t {
+    kValid,
+    kEmpty,
+    kTorn,
+    kCorrupt,
+  };
+
   MmapRingFile() = default;
 
   bool OpenWritable(const std::string& path, std::uint64_t capacity);
   bool OpenRead(const std::string& path);
   bool MapFile(int prot, std::uint64_t file_size) noexcept;
-  bool TryReadLinear(std::uint64_t linear_idx,
-                     TraceRecord& out) const noexcept;
-  bool TryReadSlot(const RingSlot* slot,
-                   std::uint64_t expected_generation,
-                   TraceRecord& out) const noexcept;
+  SlotReadResult TryReadLinear(std::uint64_t linear_idx,
+                               TraceRecord& out) const noexcept;
+  SlotReadResult TryReadSlot(const RingSlot* slot,
+                             std::uint64_t expected_generation,
+                             TraceRecord& out) const noexcept;
 
   int fd_ = -1;
   void* mapping_ = nullptr;
@@ -111,6 +160,7 @@ class MmapRingFile final {
   RingSlot* slots_ = nullptr;
   bool writable_ = false;
   std::string path_;
+  MsyncOptions msync_options_;
 };
 
 }  // namespace te::tracing::internal
