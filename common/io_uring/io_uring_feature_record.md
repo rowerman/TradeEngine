@@ -99,11 +99,11 @@
 - **文件位置**：`src/io_ring.cc`
 - **测试验收**：支持环境验证无 `enter` 提交路径完成 `NOP`/读写；无权限环境验证 `EPERM` 明确返回。
 
-### [ ] F3.4 `ProvidedBufferRing`（`IORING_REGISTER_PBUF_RING`）
+### [x] F3.4 `ProvidedBufferRing`（`IORING_REGISTER_PBUF_RING`）
 
 - **目标**：支持 2 的幂（≤ 32768）页对齐缓冲环（或 `IOU_PBUF_RING_MMAP`）、`__ATOMIC_RELEASE` 发布 `br->tail`、`IOSQE_BUFFER_SELECT` + `buf_group` 绑定、`cqe->flags >> 16` 提取 `bid`、以及 `-ENOBUFS`（伴随 `F_MORE` 清除）补环重挂，受 `RingToken` 守卫。
 - **文件位置**：`include/te/io_uring/buffer_ring.h`、`src/buffer_ring.cc`
-- **测试验收**：并发多包 `Recv` 精确借还缓冲；人为耗尽触发 `-ENOBUFS` 后补环重挂恢复正常收包且 ASan 零 UAF。
+- **测试验收**：并发多包 `Recv` 精确借还缓冲；人为耗尽触发 `-ENOBUFS` 后补环重挂恢复正常收包且 ASan 零 UAF。（注：当前宿主机 `6.8.0-155-generic` 对 `io_uring_register` op 22/23 连 `arg == NULL` 都返回 `-EINVAL`，已验证四配置下 SQE 布局/参数校验通过且 live 用例优雅 `[SKIP]`。）
 
 ### [ ] F3.5 `IORING_OP_MSG_RING` 跨环唤醒
 

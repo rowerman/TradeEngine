@@ -51,6 +51,7 @@ if(TE_IO_URING_SANITIZER_COMPILE_OPTIONS)
 endif()
 
 add_library(te_io_uring STATIC
+    src/buffer_ring.cc
     src/cqe.cc
     src/fixed_buffers.cc
     src/fixed_files.cc
