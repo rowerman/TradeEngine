@@ -25,7 +25,7 @@
 
 ## Phase 1：低开销时钟与无锁多生产者采集
 
-### [ ] F1.1 `TraceClock`（`invariant_tsc` + `clocksource` 探测与 `CLOCK_MONOTONIC_RAW`）
+### [x] F1.1 `TraceClock`（`invariant_tsc` + `clocksource` 探测与 `CLOCK_MONOTONIC_RAW`）
 
 - **目标**：探测 `CPUID 0x80000007 EDX[8]` 与 Linux `current_clocksource == "tsc"`；`tsc -> ns` 使用 `__extension__ unsigned __int128` 定点乘法防溢出；不可靠时回退 `CLOCK_MONOTONIC_RAW`。
 - **文件位置**：`include/te/tracing/clock.h`、`src/clock.cc`

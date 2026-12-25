@@ -66,6 +66,26 @@ if(_te_tracing_test_compile_options)
   )
 endif()
 
+add_executable(te_tracing_clock_test clock_test.cc)
+set_target_properties(
+  te_tracing_clock_test
+  PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_compile_features(te_tracing_clock_test PRIVATE cxx_std_17)
+target_link_libraries(
+  te_tracing_clock_test
+  PRIVATE te::tracing_core Threads::Threads
+)
+if(_te_tracing_test_compile_options)
+  target_compile_options(
+    te_tracing_clock_test
+    PRIVATE ${_te_tracing_test_compile_options}
+  )
+endif()
+
 if(TE_TRACING_ENABLED)
   set(_te_tracing_expected_enabled 1)
 else()
@@ -95,6 +115,12 @@ add_test(
   COMMAND
     ${_te_tracing_test_wrapper}
     $<TARGET_FILE:te_tracing_id_and_types_test>
+)
+add_test(
+  NAME te_tracing_clock_test
+  COMMAND
+    ${_te_tracing_test_wrapper}
+    $<TARGET_FILE:te_tracing_clock_test>
 )
 add_test(
   NAME te_tracing_cpp20_smoke_test
