@@ -160,6 +160,15 @@ ctest --test-dir build/tcmalloc_lite --output-on-failure
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug
+
+# 6. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
+#    -DBUILD_NET=ON           -> 注册 te::net (common/net)
+#    -DBUILD_CORO=ON          -> 注册 te::coro (common/coro)
+#    -DBUILD_TCMALLOC_LITE=ON -> 注册 te::tcmalloc_lite（命名空间 te::mem，common/tcmalloc_lite）
+#    使用根 asan/tsan preset 时，请由 preset 统一传递 sanitizer 参数，保持 TE_*_ENABLE_* 为 OFF，避免选项冲突。
+cmake --preset debug -B build/with_common \
+  -DBUILD_NET=ON -DBUILD_CORO=ON -DBUILD_TCMALLOC_LITE=ON
+cmake --build build/with_common --target te_net te_coro te_tcmalloc_lite --parallel
 ```
 
 各子模块也可直接指定 `-S <layer>/<module>` 独立配置和运行其单元测试（如 `-S raft_storage/RaftKV`、`-S trade_engine/MatchEngine` 等）。
