@@ -11,6 +11,7 @@ TradeEngine/
 ├── common/                        # 公共基础层（无业务耦合，供存储层与交易引擎共用）
 │   ├── common_ds/                 # 通用无锁/并发/基础数据结构库（header-only）
 │   ├── coro/                      # 轻量级 C++20 无栈协程库 te::coro（零 Boost，零业务耦合）
+│   ├── io_uring/                  # 零依赖原生 Linux 异步 I/O 引擎 te::io_uring（C++17 核心，兼容 C++20）
 │   ├── net/                       # 轻量级 Reactor 网络库 te::net（C++17 核心，兼容 C++20，零 Boost）
 │   ├── tcmalloc_lite/             # 简化版 TCMalloc 分层内存分配器 te::mem（C++17 核心，兼容 C++20）
 │   └── telemetry/                 # 低开销延迟采集、HDR 直方图与 Prometheus HTTP Metrics
@@ -38,7 +39,7 @@ TradeEngine/
 ### 依赖方向原则
 
 ```text
-common/ (common_ds, coro, net, tcmalloc_lite, telemetry)
+common/ (common_ds, coro, io_uring, net, tcmalloc_lite, telemetry)
    ▲                  ▲
    │                  │
 raft_storage/  ◄──  trade_engine/
@@ -82,7 +83,7 @@ raft_storage/  ◄──  trade_engine/
 - **Reactor 核心**：`Channel`（`Tie` 弱引用生命周期保护）、`Poller` 接口与 `EPollPoller`/`PollPoller` 双后端、`EventLoop`（`std::atomic<bool> quit_`、`eventfd` 唤醒、`LoopOnce`、`IgnoreSigPipe`）、基于 `timerfd(CLOCK_MONOTONIC)` 的单调时钟 `TimerQueue`。
 - **多线程 TCP 抽象**：`EventLoopThread`/`EventLoopThreadPool`（含 `DrainWorkers`）、`Acceptor`（`EMFILE` 空闲 fd 兜底）、`TcpConnection`（原子状态机、零拷贝 `Send(Buffer*)`、背压与 `ForceCloseWithDelay`）、`TcpServer`（`ThreadInitCallback` 与安全析构排空）、`Connector`/`TcpClient`（指数退避重连、取消 `retry_timer_id_`、禁用 C++20 已移除的 `shared_ptr::unique()`）。
 - **通用协议与基准**：`LengthHeaderCodec`（4 字节网络序长度前缀，溢出安全校验）、`HttpContext`/`HttpRequest`/`HttpResponse`/`HttpServer`（含 `Content-Length` POST body 分片解析、Keep-Alive 流水线、CRLF/头名校验与拒绝不支持的 `Transfer-Encoding`）、`tests/bench/pingpong_{server,client}.cc` 吞吐与延迟基准测试。
-- **验收状态**：**22/22 测试** 在 Debug C++17、ASan+UBSan+LSan、TSan（`setarch x86_64 -R`）、Release C++20 下零警告通过；独立外部 CMake 工程已验证 C++17/C++20 链接且无 Boost/业务依赖。`F5.5`（`IoUringPoller` 后端）作为后续扩展预留。
+- **验收状态**：**22/22 测试** 在 Debug C++17、ASan+UBSan+LSan、TSan（`setarch x86_64 -R`）、Release C++20 下零警告通过；`EventLoop` 已提供最小 `PollerFactory` 注入缝隙，并由 `common/io_uring/adapters/net_io_uring_poller.h` 完成可选 `IoUringPoller` 适配器联调。
 
 ---
 
@@ -110,7 +111,19 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 六、后续添加新功能 / 新模块应放在哪里
+## 六、`common/io_uring/` 原生 Linux 异步 I/O 引擎（`te::io_uring`）
+
+`common/io_uring/` 基于 **纯原生 Linux syscall + `mmap`** 构建（**零 `liburing`、零 Boost、零反向业务依赖**），采用 **C++17 核心（兼容 C++20）**，已完成 Phase 0–4（`F0.1`–`F4.4`）全部 19 个特性与五配置验证（详见 [io_uring_technical_design.md](common/io_uring/io_uring_technical_design.md) 与 [io_uring_feature_record.md](common/io_uring/io_uring_feature_record.md)）：
+
+- **基座与核心环（Phase 0–1）**：自有 `Opcode` 枚举与显式映射、`CapabilityProbe`、单/双 `mmap` 兼容与 `__atomic_*` 环形指针、`RingToken` 析构顺序守卫、`Sqe`/`SqeBuilder` 与 `(slot, generation)` `user_data` 编码、`CqeView` 批量收割与 `CQ_OVERFLOW` 冲刷、`IoUring` 参数互斥校验与绝对 deadline 超时。
+- **文件 I/O 与注册资源（Phase 2）**：`Read`/`Write`/`Readv`/`Writev`/`Fsync`/`Fdatasync`、`FixedBuffers`（`RingToken` 与在途计数守卫）、`FixedFiles`（稀疏槽初值 `-1` + direct close）、`Timeout`/`LinkTimeout`/`Cancel` 控制操作。
+- **网络 I/O 与高级特性（Phase 3）**：基础 Socket 异步 I/O 与 `PollAdd`/`PollRemove`（含大端 `poll32_events` 半字交换）、`IORING_ACCEPT_MULTISHOT` 与 `POLL_ADD + IORING_POLL_ADD_MULTI`、`SQPOLL` 模式与 `seq_cst` 防丢唤醒屏障、`ProvidedBufferRing`（`RingToken` 守卫 + `const`/`non-const` 读写分离）、`IORING_OP_MSG_RING` 跨环唤醒。
+- **生态适配与基准（Phase 4）**：可选 header-only `te::net::IoUringPoller` 适配器（`common/io_uring/adapters/net_io_uring_poller.h`，零核心库耦合）、`AsyncWalWriter` 演示组件（含短写残余字节补写、`needs_sync_` 与 `poisoned_` 保护）、`epoll` vs `io_uring` TCP 回环 Ping-Pong 与 WAL `fdatasync` 基准（`tests/bench/io_uring_bench.cc`）。
+- **验收状态**：**13/13 测试** 在 Debug C++17、ASan+UBSan、TSan（`setarch x86_64 -R`）、Release C++17、Release C++20 五配置下零警告通过；`ldd` 仅链接 `libstdc++`/`libc`/`libm`/`libgcc_s`。Release `-O3` 单线程 256B TCP Ping-Pong 达 **120.4k QPS**（`epoll` 83.0k，P50 8.01 µs vs 11.56 µs）；4 线程 4KB 达 **2.47 GB/s**。注：当前宿主机 `6.8.0-155-generic` 对 `io_uring_register` op 22–26 返回 `-EINVAL`，F3.4 live `pbuf_ring` 用例优雅 `[SKIP]`。
+
+---
+
+## 七、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
 | :--- | :--- | :--- |
@@ -123,7 +136,7 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 七、常用构建与测试命令
+## 八、常用构建与测试命令
 
 ```bash
 # 1. 构建并测试公共数据结构库（同时验证 C++17 与 C++20）
@@ -156,12 +169,23 @@ ctest --test-dir build/tcmalloc_lite --output-on-failure
 # cmake --build build/tcmalloc_lite_release --target te_tcmalloc_lite_bench
 # ./build/tcmalloc_lite_release/tests/te_tcmalloc_lite_bench
 
-# 5. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 5. 构建并测试原生 Linux 异步 I/O 引擎（te::io_uring，支持 ASan/UBSan/TSan/C++20/基准测试）
+cmake -S common/io_uring -B build/io_uring -DCMAKE_BUILD_TYPE=Debug -DTE_IO_URING_BUILD_TESTS=ON
+cmake --build build/io_uring --parallel
+ctest --test-dir build/io_uring --output-on-failure
+# Release 基准测试：
+# cmake -S common/io_uring -B build/io_uring_release -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG" -DTE_IO_URING_BUILD_TESTS=ON
+# cmake --build build/io_uring_release --target te_io_uring_bench
+# ./build/io_uring_release/tests/te_io_uring_bench
+# 可选 net IoUringPoller 适配器测试：
+# cmake -S common/io_uring -B build/io_uring_net -DTE_IO_URING_BUILD_TESTS=ON -DTE_IO_URING_BUILD_NET_ADAPTER_TESTS=ON
+
+# 6. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug
 
-# 6. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
+# 7. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
 #    -DBUILD_NET=ON                    -> 注册 te::net (common/net)
 #    -DBUILD_CORO=ON                   -> 注册 te::coro (common/coro)
 #    -DBUILD_TCMALLOC_LITE=ON          -> 注册 te::tcmalloc_lite（命名空间 te::mem，common/tcmalloc_lite）

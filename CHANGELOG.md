@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前（`bed62f5`，2026-12-25）的核心演进划分为 **16 个演进批次**（合计 **258 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`，以及 Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）以及三者向主体模块的可选接入与基准对比（`refine/20261225`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **17 个演进批次**（合计 **277 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`，以及 Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）以及零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）的完整历程。
 
 ## 演进路线总览
 
@@ -21,6 +21,7 @@ flowchart LR
     B13 --> B14["Batch 14: common/coro\nC++20 协程库 (19)"]
     B14 --> B15["Batch 15: common/tcmalloc_lite\n分层内存分配器 (17)"]
     B15 --> B16["Batch 16: 公共基础库接入\nrefine/20261225 (12)"]
+    B16 --> B17["Batch 17: common/io_uring\n异步 I/O 引擎 (19)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -41,7 +42,8 @@ flowchart LR
 | **Batch 14** | `common/coro`（轻量级 C++20 无栈协程库，F0.1–F4.2 + 审查收尾） | 2026-12-24 | 19 | `7c27623` → `91b0e14` |
 | **Batch 15** | `common/tcmalloc_lite`（简化版 TCMalloc 分层内存分配器，F0.1–F4.2 + 审查收尾） | 2026-12-24 | 17 | `f23da48` → `65c4e32` |
 | **Batch 16** | 公共基础库接入主体模块（`refine/20261225`，I0.1–I4.3） | 2026-12-25 | 12 | `fd2c7b9` → `bed62f5` |
-| **合计** | — | 2026-11-24 ~ 2026-12-25 | **258** | `a26864d` → `bed62f5`（批次内） |
+| **Batch 17** | `common/io_uring`（零依赖原生 Linux 异步 I/O 引擎，F0.1–F4.4） | 2026-12-25 | 19 | `6807f0b` → `7dee31f` |
+| **合计** | — | 2026-11-24 ~ 2026-12-25 | **277** | `a26864d` → `7dee31f`（批次内） |
 
 ---
 
@@ -497,3 +499,56 @@ flowchart LR
 - 为 `trade_engine/bridge/include/tradebridge/runtime/trading_runtime.h` 中 `TradingRuntimeOptions::fast_journal` 补上 `{}` 默认初始化器，修复 GCC 13 `-Werror=missing-field-initializers` 下 2 个既有测试（`ashare_replay_driver_test`、`session_auction_integration_test`）无法编译的问题。
 - 在 `raft_storage/RaftKV/src/net/tcp_connection.cc` 构造函数中启用 `TCP_NODELAY`，将 `rpc_c64` P99.9 尾延迟从 `40.58 ms` 降至 `0.76 ms`（**~53×**）。
 - 优化 `raft_storage/RaftProxy/include/raftproxy/coro/te_rpc_awaiter.h`，将 `{loop, cb, completed}` 合并进单个 `RpcCallState` 控制块，使 `std::function` 捕获收敛至 16B SBO。
+
+---
+
+## Batch 17：`common/io_uring` — 零依赖原生 Linux 异步 I/O 引擎（19 commits）
+
+基于纯原生 Linux syscall + `mmap`（**零 `liburing`、零 Boost、零反向业务依赖**）实现 C++17 核心（兼容 C++20）的轻量级 `te::io_uring` 异步 I/O 引擎，完成 Phase 0–4（`F0.1`–`F4.4`）全部 19 个 Feature、独立代码审查修复（Phase 3–4 采用 `qoderclicn` `DeepSeek-Flash` 执行 + `Gemini Helium (High)` 独立审查）以及五配置全量验证与零依赖审计（详见 `common/io_uring/io_uring_technical_design.md` 与 `common/io_uring/io_uring_feature_record.md`）。
+
+### Phase 0 — 工程脚手架与内核基座（1 commit）
+- `6807f0b` (2026-12-25) `feat(io_uring): implement Phase 0 CMake scaffold, syscall wrapper, and CapabilityProbe (F0.1, F0.2)`
+
+### Phase 1 — SQ/CQ 环形缓冲与核心 `IoUring` 引擎（4 commits）
+- `d5c487c` (2026-12-25) `feat(io_uring): implement F1.1 SQ/CQ mmap, atomic ring pointers, and RingToken`
+- `968d808` (2026-12-25) `feat(io_uring): implement F1.2 Sqe, SqeFlag, SqeBuilder, and user_data packing`
+- `f3e3903` (2026-12-25) `feat(io_uring): implement F1.3 CqeView batch reaping and CQ_OVERFLOW flush`
+- `29741f5` (2026-12-25) `feat(io_uring): implement F1.4 IoUring core instance, SQPOLL fence, and deadline timeout`
+
+### Phase 2 — 文件异步 I/O 与内核注册资源（4 commits）
+- `15b7f99` (2026-12-25) `feat(io_uring): implement F2.1 file async I/O ops and sync short-I/O link docs`
+- `00b5eed` (2026-12-25) `feat(io_uring): implement F2.2 FixedBuffers with RingToken and inflight guard`
+- `d3d536a` (2026-12-25) `feat(io_uring): implement F2.3 FixedFiles sparse table and direct close, sync ABI docs`
+- `f0278a1` (2026-12-25) `feat(io_uring): implement F2.4 async timeout and cancel control ops`
+
+### Phase 3 — 网络异步 I/O 与高级内核特性（7 commits）
+- `474a31b` (2026-12-25) `feat(io_uring): implement F3.1 basic socket async I/O and poll ops`
+- `bdfa7a5` (2026-12-25) `feat(io_uring): implement F3.2 multishot accept and poll`
+- `bab2c48` (2026-12-25) `feat(io_uring): complete F3.3 SQPOLL enter accounting and live tests`
+- `64b5fb9` (2026-12-25) `fix(io_uring): include io_ring_test_access.h declarations for F3.3`
+- `3983801` (2026-12-25) `feat(io_uring): implement F3.4 ProvidedBufferRing with RingToken guard`
+- `e4ab29d` (2026-12-25) `feat(io_uring): implement F3.5 MSG_RING cross-ring wakeup`
+- `21671e1` (2026-12-25) `chore(io_uring): address Phase 3 P2 review polish items`
+
+### Phase 4 — 生态适配、异步 WAL、性能基准与五配置验收（3 commits）
+- `1f69d23` (2026-12-25) `feat(io_uring): implement F4.1 IoUringPoller adapter and EventLoop PollerFactory seam`
+- `177e547` (2026-12-25) `feat(io_uring): implement F4.2 AsyncWalWriter with short-write recovery`
+- `7dee31f` (2026-12-25) `feat(io_uring): implement F4.3 epoll vs io_uring bench and pass F4.4 five-config verification`
+
+**关键测试与基准结果（`F4.3`–`F4.4`，Linux `6.8.0-155-generic`，Release `-O3`）**：
+
+| Benchmark | Backend | Threads | Size/Batch | Ops | QPS | MB/s | P50(us) | P99(us) | P99.9(us) |
+| :--- | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TCP PingPong | `epoll` | 1 | 256B | 2000 | 83003.4 | 42.50 | 11.56 | 24.69 | 54.04 |
+| TCP PingPong | `io_uring` | 1 | 256B | 2000 | 120447.5 | 61.67 | 8.01 | 13.73 | 19.42 |
+| TCP PingPong | `epoll` | 1 | 4KB | 2000 | 77236.6 | 632.72 | 13.17 | 26.34 | 31.41 |
+| TCP PingPong | `io_uring` | 1 | 4KB | 2000 | 107698.5 | 882.27 | 8.75 | 14.58 | 21.21 |
+| TCP PingPong | `epoll` | 4 | 256B | 8000 | 320688.8 | 164.19 | 9.11 | 20.05 | 29.53 |
+| TCP PingPong | `io_uring` | 4 | 256B | 8000 | 366561.7 | 187.68 | 8.02 | 16.44 | 26.63 |
+| TCP PingPong | `epoll` | 4 | 4KB | 8000 | 287381.9 | 2354.23 | 9.74 | 18.48 | 31.93 |
+| TCP PingPong | `io_uring` | 4 | 4KB | 8000 | 301230.7 | 2467.68 | 8.78 | 18.64 | 30.74 |
+| WAL append+fdatasync | `sync` | 1 | 16×256B | 500 | 23898.3 | 6.12 | 638.17 | 1026.87 | 1026.87 |
+| WAL append+fdatasync | `io_uring` | 1 | 16×256B | 500 | 21040.5 | 5.39 | 676.50 | 1305.74 | 1305.74 |
+
+- **五配置回归**：Debug C++17 / ASan+UBSan / TSan（`setarch x86_64 -R`）/ Release C++17 / Release C++20 均 **13/13 通过，零编译警告**；`common/net` 22/22 与 `IoUringPoller` 可选适配器 Debug / ASan+UBSan / TSan 全通过。
+- **环境说明**：宿主机 `6.8.0-155-generic` 支持 live `SQPOLL`（活跃态 `enter_calls=0`）与 `MSG_RING`（双环双向 10,000 条零丢失）；对 `io_uring_register` op 22–26（含 `IORING_REGISTER_PBUF_RING`）连 `arg == NULL` 均返回 `-EINVAL`，F3.4 live 用例优雅 `[SKIP]`。
