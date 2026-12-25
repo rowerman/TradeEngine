@@ -25,7 +25,7 @@
 
 ## Phase 1：SQ/CQ 环形缓冲与核心 `IoUring` 引擎
 
-### [ ] F1.1 `SQ`/`CQ` 内存映射、`RingToken` 与 `__atomic_*` 环形指针
+### [x] F1.1 `SQ`/`CQ` 内存映射、`RingToken` 与 `__atomic_*` 环形指针
 
 - **目标**：实现 `IORING_FEAT_SINGLE_MMAP` 兼容的单/双区域 `mmap` 与 `sqes` 映射；统一用 `__atomic_load_n`/`__atomic_store_n`（严禁 C++17 `std::atomic_load_explicit(uint32_t*)`）封装 `head`/`tail`/`flags`/`dropped`/`overflow`；提供 `RingToken`（`shared_ptr`/`weak_ptr`）守卫注册资源析构顺序。
 - **文件位置**：`src/ring_memory.h`、`src/ring_memory.cc`

@@ -52,6 +52,7 @@ endif()
 
 add_library(te_io_uring STATIC
     src/probe.cc
+    src/ring_memory.cc
 )
 add_library(te::io_uring ALIAS te_io_uring)
 set_target_properties(te_io_uring PROPERTIES CXX_EXTENSIONS OFF)
