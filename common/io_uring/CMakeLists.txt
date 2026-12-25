@@ -55,6 +55,7 @@ add_library(te_io_uring STATIC
     src/fixed_buffers.cc
     src/fixed_files.cc
     src/io_ring.cc
+    src/ops_control.cc
     src/ops_file.cc
     src/probe.cc
     src/ring_memory.cc

@@ -2,7 +2,7 @@
 
 本清单将 `common/io_uring/` 拆分为 **5 个阶段（Phase 0–4）、19 个细粒度 Feature**，基于 **C++17 核心（兼容 C++20）** 与 **纯原生 Linux syscall + `mmap`**，严格遵守 **零 `liburing`、零 Boost、零反向业务耦合** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 文档审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.2）与 Phase 1（F1.1–F1.4）已完成实现、独立审查修复并通过 Debug C++17 / ASan+UBSan / TSan / Release C++20 全量验证**，其余阶段待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 文档审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.2）、Phase 1（F1.1–F1.4）与 Phase 2（F2.1–F2.4）已完成实现、独立审查修复并通过 Debug C++17 / ASan+UBSan / TSan / Release C++20 全量验证**，其余阶段待开发（`[ ]`）。
 
 ---
 
@@ -71,7 +71,7 @@
 - **文件位置**：`include/te/io_uring/fixed_files.h`、`src/fixed_files.cc`
 - **测试验收**：动态注册/更新/direct close 多个 fd，校验路由精确且无 fd 泄漏。
 
-### [ ] F2.4 异步超时与取消（`Timeout`/`LinkTimeout`/`Cancel`）
+### [x] F2.4 异步超时与取消（`Timeout`/`LinkTimeout`/`Cancel`）
 
 - **目标**：封装 `IORING_OP_TIMEOUT`、`IORING_OP_LINK_TIMEOUT`、`IORING_OP_ASYNC_CANCEL`（含 `_ALL` / `_FD`），将 `-ENOENT`/`-EALREADY` 归类为正常竞态返回；契约明确取消完成前原请求缓冲区不可释放。
 - **文件位置**：`include/te/io_uring/ops_control.h`
