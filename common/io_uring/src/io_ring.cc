@@ -18,6 +18,7 @@
 
 #include "cqe_ops.h"
 #include "io_ring_test_access.h"
+#include "ring_access.h"
 #include "ring_memory.h"
 #include "sys_uring.h"
 
@@ -912,6 +913,20 @@ void IoUringTestAccess::PushStashedCqe(IoUring& ring, const CqeView& cqe) {
   if (ring.impl_ != nullptr) {
     ring.impl_->stashed_cqes.push_back(cqe);
   }
+}
+
+std::weak_ptr<RingToken> RingAccess::GetToken(const IoUring& ring) noexcept {
+  if (ring.impl_ == nullptr) {
+    return {};
+  }
+  return ring.impl_->ring.weak_token();
+}
+
+int RingAccess::GetRingFd(const IoUring& ring) noexcept {
+  if (ring.impl_ == nullptr) {
+    return -1;
+  }
+  return ring.impl_->ring.ring_fd();
 }
 
 }  // namespace detail

@@ -59,7 +59,7 @@
 - **文件位置**：`include/te/io_uring/ops_file.h`
 - **测试验收**：偏移写 + 链式 `Fdatasync` + 随机读逐字节校验；验证短读/短写返回实际字节数。
 
-### [ ] F2.2 `FixedBuffers` 预注册缓冲池（受 `RingToken` 与在途计数守卫）
+### [x] F2.2 `FixedBuffers` 预注册缓冲池（受 `RingToken` 与在途计数守卫）
 
 - **目标**：封装 `IORING_REGISTER_BUFFERS`/`UNREGISTER_BUFFERS`、槽位借用/归还与 `inflight_count`；`IoUring` 先析构时安全跳过 `UNREGISTER`，有借出槽位未归还时拒绝注销/释放（Debug 断言 + 错误返回）。
 - **文件位置**：`include/te/io_uring/fixed_buffers.h`、`src/fixed_buffers.cc`

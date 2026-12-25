@@ -62,6 +62,7 @@ struct RingOptions {
 
 namespace detail {
 struct IoUringTestAccess;
+struct RingAccess;
 }  // namespace detail
 
 class IoUring {
@@ -130,6 +131,7 @@ class IoUring {
  private:
   struct Impl;
   friend struct detail::IoUringTestAccess;
+  friend struct detail::RingAccess;
 
   explicit IoUring(std::unique_ptr<Impl> impl) noexcept;
 
