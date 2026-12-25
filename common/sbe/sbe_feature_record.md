@@ -87,7 +87,7 @@
 - **文件位置**：`include/te/sbe/crc32c.h`
 - **测试验收**：`"123456789"` → `0xE3069283`；未对齐偏移 +1/+3/+5 及长度 0..64 逐字节比对软硬结果 100% 一致。
 
-### [ ] F3.2 冻结 24B `EnvelopeCodec`（CRC32C 置零覆盖 header+payload）
+### [x] F3.2 冻结 24B `EnvelopeCodec`（CRC32C 置零覆盖 header+payload）
 
 - **目标**：实现 §3.2 冻结布局（2B magic + 1B version + 1B flags + 4B `payload_size` + 8B seq + 4B `crc32c` + 4B reserved，默认上限 16 MiB），`crc32c` 字段置 0 后覆盖 `header || payload`；支持粘包/半包 `kNeedMoreData`。
 - **文件位置**：`include/te/sbe/envelope.h`
