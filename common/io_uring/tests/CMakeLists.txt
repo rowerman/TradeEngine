@@ -261,3 +261,38 @@ if(TE_IO_URING_ENABLE_TSAN AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$"
 else()
     add_test(NAME te_io_uring_async_wal_writer_test COMMAND te_io_uring_async_wal_writer_test)
 endif()
+
+find_package(Threads REQUIRED)
+
+add_executable(te_io_uring_bench bench/io_uring_bench.cc)
+set_target_properties(
+    te_io_uring_bench
+    PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+)
+target_compile_features(te_io_uring_bench PRIVATE cxx_std_17)
+target_link_libraries(
+    te_io_uring_bench
+    PRIVATE
+        te::io_uring
+        Threads::Threads
+)
+target_compile_options(
+    te_io_uring_bench
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+)
+if(TE_IO_URING_ENABLE_TSAN AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    add_test(
+        NAME te_io_uring_bench_quick
+        COMMAND setarch x86_64 -R $<TARGET_FILE:te_io_uring_bench> --quick
+    )
+else()
+    add_test(NAME te_io_uring_bench_quick COMMAND te_io_uring_bench --quick)
+endif()
+set_tests_properties(te_io_uring_bench_quick PROPERTIES TIMEOUT 30)

@@ -2,7 +2,7 @@
 
 本清单将 `common/io_uring/` 拆分为 **5 个阶段（Phase 0–4）、19 个细粒度 Feature**，基于 **C++17 核心（兼容 C++20）** 与 **纯原生 Linux syscall + `mmap`**，严格遵守 **零 `liburing`、零 Boost、零反向业务耦合** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 文档审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.2）、Phase 1（F1.1–F1.4）、Phase 2（F2.1–F2.4）与 Phase 3（F3.1–F3.5）已完成实现、独立审查修复并通过 Debug C++17 / ASan+UBSan / TSan / Release C++20 全量验证**（注：F3.4 的 live `IORING_REGISTER_PBUF_RING` 用例在当前宿主机内核 `6.8.0-155-generic` 返回 `-EINVAL` 故优雅 `[SKIP]`），其余阶段待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 文档审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.2）、Phase 1（F1.1–F1.4）、Phase 2（F2.1–F2.4）、Phase 3（F3.1–F3.5）与 Phase 4（F4.1–F4.4）全部 19 个 Feature 已完成实现、独立审查修复并通过五配置（Debug C++17 / ASan+UBSan / TSan / Release C++17 / Release C++20）全量验证与零依赖审计**（注：F3.4 的 live `IORING_REGISTER_PBUF_RING` 用例在当前宿主机内核 `6.8.0-155-generic` 返回 `-EINVAL` 故优雅 `[SKIP]`）。
 
 ---
 
@@ -127,13 +127,13 @@
 - **文件位置**：`common/io_uring/tests/support/async_wal_writer.h`
 - **测试验收**：写入 10,000 条带校验和记录后重开验真；模拟短写注入验证补写无丢字节。
 
-### [ ] F4.3 `epoll` vs `io_uring` 网络与磁盘 `fsync` 基准测试
+### [x] F4.3 `epoll` vs `io_uring` 网络与磁盘 `fsync` 基准测试
 
 - **目标**：Release `-O3` 对比 TCP 回环 Ping-Pong（1/4 线程，256B/4KB）与顺序 WAL 追加落盘（同步 `write+fdatasync` vs `io_uring` 批提交）。
 - **文件位置**：`common/io_uring/tests/bench/io_uring_bench.cc`
 - **测试验收**：输出含吞吐、QPS、P50/P99/P99.9 延迟的数据表。
 
-### [ ] F4.4 五配置回归与独立工程零依赖验收
+### [x] F4.4 五配置回归与独立工程零依赖验收
 
 - **目标**：在 Debug、ASan+UBSan、TSan（`setarch x86_64 -R`）、Release C++17 与 Release C++20 下全量通过，并校验零 `liburing`/Boost/业务依赖。
 - **文件位置**：`common/io_uring/tests/`
