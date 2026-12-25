@@ -109,7 +109,7 @@
 - **文件位置**：`common/sbe/tests/gateway_wire_compare_test.cc`
 - **测试验收**：随机 10,000 组订单与多档 L2 快照语义字段 100% 一致。
 
-### [ ] F4.2 确定性 Fuzz 与畸形包边界测试
+### [x] F4.2 确定性 Fuzz 与畸形包边界测试
 
 - **目标**：固定种子生成 1,000,000 次截断、长度篡改、嵌套超深、版本错乱、sNaN 位模式输入。
 - **文件位置**：`common/sbe/tests/fuzz_decode_test.cc`

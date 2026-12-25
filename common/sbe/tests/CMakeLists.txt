@@ -362,6 +362,34 @@ endif()
 
 add_test(NAME te_sbe_batch_frame_test COMMAND te_sbe_batch_frame_test)
 
+add_executable(te_sbe_fuzz_decode_test fuzz_decode_test.cc)
+set_target_properties(
+    te_sbe_fuzz_decode_test
+    PROPERTIES
+        CXX_EXTENSIONS OFF
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+)
+target_link_libraries(te_sbe_fuzz_decode_test PRIVATE te::sbe)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(
+        te_sbe_fuzz_decode_test
+        PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Werror
+            ${TE_SBE_SANITIZER_COMPILE_OPTIONS}
+    )
+    target_link_options(
+        te_sbe_fuzz_decode_test
+        PRIVATE
+            ${TE_SBE_SANITIZER_LINK_OPTIONS}
+    )
+endif()
+
+add_test(NAME te_sbe_fuzz_decode_test COMMAND te_sbe_fuzz_decode_test)
+
 set(_te_sbe_gateway_include_dir
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../trade_engine/gateway/include")
 set(_te_sbe_trading_common_include_dir
