@@ -8,7 +8,7 @@
 
 ## Phase 0：工程脚手架与核心契约
 
-### [ ] F0.1 初始化 `common/tracing` CMake 工程
+### [x] F0.1 初始化 `common/tracing` CMake 工程
 
 - **目标**：搭建 `te_tracing_core`（C++17 `STATIC`，alias `te::tracing_core`）与 `te::tracing`（C++20 `INTERFACE`），仅依赖 `common_ds::common_ds`；配置 ASan/UBSan/TSan（`setarch x86_64 -R` 及 GCC 13 `PRIVATE -Wno-tsan`）与 `TE_TRACING_ENABLED` 开关。
 - **文件位置**：`common/tracing/CMakeLists.txt`、`include/te/tracing/`、`src/`、`tools/`、`tests/`

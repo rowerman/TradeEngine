@@ -1,0 +1,73 @@
+set(_te_tracing_test_compile_options)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  list(APPEND _te_tracing_test_compile_options -Wall -Wextra -Wpedantic -Werror)
+  if(TE_TRACING_ENABLE_TSAN
+     AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+     AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
+    list(APPEND _te_tracing_test_compile_options -Wno-tsan)
+  endif()
+endif()
+
+add_executable(te_tracing_cpp17_smoke_test smoke_cpp17_test.cc)
+set_target_properties(
+  te_tracing_cpp17_smoke_test
+  PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_compile_features(te_tracing_cpp17_smoke_test PRIVATE cxx_std_17)
+target_link_libraries(te_tracing_cpp17_smoke_test PRIVATE te::tracing_core)
+if(_te_tracing_test_compile_options)
+  target_compile_options(
+    te_tracing_cpp17_smoke_test
+    PRIVATE ${_te_tracing_test_compile_options}
+  )
+endif()
+
+add_executable(te_tracing_cpp20_smoke_test smoke_cpp20_test.cc)
+set_target_properties(
+  te_tracing_cpp20_smoke_test
+  PROPERTIES
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(te_tracing_cpp20_smoke_test PRIVATE te::tracing)
+if(_te_tracing_test_compile_options)
+  target_compile_options(
+    te_tracing_cpp20_smoke_test
+    PRIVATE ${_te_tracing_test_compile_options}
+  )
+endif()
+
+if(TE_TRACING_ENABLED)
+  set(_te_tracing_expected_enabled 1)
+else()
+  set(_te_tracing_expected_enabled 0)
+endif()
+
+set(_te_tracing_test_wrapper)
+if(TE_TRACING_ENABLE_TSAN
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  find_program(_te_tracing_setarch setarch)
+  if(NOT _te_tracing_setarch)
+    message(FATAL_ERROR "TSan tests on Linux x86_64 require setarch")
+  endif()
+  list(APPEND _te_tracing_test_wrapper ${_te_tracing_setarch} x86_64 -R)
+endif()
+
+add_test(
+  NAME te_tracing_cpp17_smoke_test
+  COMMAND
+    ${_te_tracing_test_wrapper}
+    $<TARGET_FILE:te_tracing_cpp17_smoke_test>
+    ${_te_tracing_expected_enabled}
+)
+add_test(
+  NAME te_tracing_cpp20_smoke_test
+  COMMAND
+    ${_te_tracing_test_wrapper}
+    $<TARGET_FILE:te_tracing_cpp20_smoke_test>
+    ${_te_tracing_expected_enabled}
+)
