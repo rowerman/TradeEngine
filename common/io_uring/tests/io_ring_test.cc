@@ -13,6 +13,7 @@
 #endif
 
 #include <sys/time.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -27,9 +28,11 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "io_ring_test_access.h"
+#include "te/io_uring/ops_file.h"
 
 #define TE_CHECK(expr)                                                  \
   do {                                                                  \
@@ -570,34 +573,193 @@ void TestStashedCqesAndStraddlingAdvance() {
   }
 }
 
-void TestSqPollWithoutPrivilegeOrSuccess() {
+void TestSqPollZeroEnterAndWakeup() {
   using namespace te::io_uring;
+  using te::io_uring::detail::IoUringTestAccess;
 
   RingOptions opts;
-  opts.entries = 8;
+  opts.entries = 16;
   opts.enable_sqpoll = true;
   opts.sq_thread_idle_ms = 20;
-  opts.sq_thread_cpu = 0;
   auto res = IoUring::Create(opts);
-  if (res.ok()) {
-    auto& ring = **res;
-    Sqe* sqe = ring.GetSqe();
-    TE_CHECK(sqe != nullptr);
-    PrepNop(sqe, 0x7777ULL);
-    auto w = ring.SubmitAndWait(1, std::chrono::milliseconds(500));
-    TE_CHECK(w.ok());
-    CqeView cqe;
-    TE_CHECK(ring.PeekBatchCqe(&cqe, 1) == 1);
-    TE_CHECK(cqe.res() == 0);
-    TE_CHECK(cqe.user_data() == 0x7777ULL);
-    ring.CqAdvance(1);
-    std::printf("SQPOLL+SQ_AFF test: succeeded (privileged host)\n");
-  } else {
+  if (!res.ok()) {
     TE_CHECK(res.status().code() == StatusCode::kPermissionDenied ||
              res.status().code() == StatusCode::kInvalidArgument ||
              res.status().code() == StatusCode::kNotSupported);
-    std::printf("SQPOLL+SQ_AFF test: clean error (%s)\n",
+    std::printf("SQPOLL test: Create failed cleanly (%s)\n",
                 res.status().ToString().c_str());
+    return;
+  }
+  auto& ring = **res;
+  std::printf("SQPOLL test: live SQPOLL ring created (no SQ_AFF)\n");
+
+  auto wait_nop = [&](std::uint64_t expected_ud) -> std::int32_t {
+    const auto deadline = SteadyClock::now() + std::chrono::milliseconds{2000};
+    CqeView cqe;
+    while (true) {
+      if (ring.PeekBatchCqe(&cqe, 1) == 1) {
+        TE_CHECK(cqe.user_data() == expected_ud);
+        const std::int32_t cqe_res = cqe.res();
+        ring.CqAdvance(1);
+        return cqe_res;
+      }
+      if (SteadyClock::now() >= deadline) {
+        TE_CHECK(false && "timed out waiting for NOP completion");
+        return -1;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+  };
+
+  // Warm up with a NOP so the SQPOLL thread is confirmed live.
+  {
+    Sqe* sqe = ring.GetSqe();
+    TE_CHECK(sqe != nullptr);
+    PrepNop(sqe, 0xA000ULL);
+    auto sub = ring.Submit();
+    TE_CHECK(sub.ok());
+    TE_CHECK(*sub == 1);
+    TE_CHECK(wait_nop(0xA000ULL) == 0);
+  }
+
+  int fds[2];
+  TE_CHECK(::pipe(fds) == 0);
+  const char payload[] = "sqpoll-live";
+  constexpr std::size_t kPayloadLen = sizeof(payload) - 1;
+
+  auto run_awake_batch = [&](std::uint64_t ud_base, char* read_buf,
+                             std::uint64_t* enters_out) -> bool {
+    const std::uint64_t ud_nop = ud_base + 1;
+    const std::uint64_t ud_write = ud_base + 2;
+    const std::uint64_t ud_read = ud_base + 3;
+
+    Sqe* sqe_nop = ring.GetSqe();
+    TE_CHECK(sqe_nop != nullptr);
+    PrepNop(sqe_nop, ud_nop);
+
+    Sqe* sqe_write = ring.GetSqe();
+    TE_CHECK(sqe_write != nullptr);
+    PrepWrite(sqe_write, fds[1], payload,
+              static_cast<std::uint32_t>(kPayloadLen), 0, ud_write);
+
+    Sqe* sqe_read = ring.GetSqe();
+    TE_CHECK(sqe_read != nullptr);
+    PrepRead(sqe_read, fds[0], read_buf,
+             static_cast<std::uint32_t>(kPayloadLen), 0, ud_read);
+
+    auto sub = ring.Submit();
+    TE_CHECK(sub.ok());
+    TE_CHECK(*sub == 3);
+
+    bool saw_nop = false;
+    bool saw_write = false;
+    bool saw_read = false;
+    std::size_t got = 0;
+    const auto deadline = SteadyClock::now() + std::chrono::milliseconds{2000};
+    CqeView cqes[8];
+    while (got < 3) {
+      const std::size_t n = ring.PeekBatchCqe(cqes, 8);
+      if (n == 0) {
+        if (SteadyClock::now() >= deadline) {
+          *enters_out = IoUringTestAccess::EnterCallCount(ring);
+          return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        continue;
+      }
+      for (std::size_t i = 0; i < n; ++i) {
+        const std::uint64_t ud = cqes[i].user_data();
+        if (ud == ud_nop) {
+          TE_CHECK(cqes[i].res() == 0);
+          saw_nop = true;
+        } else if (ud == ud_write) {
+          TE_CHECK(cqes[i].res() == static_cast<std::int32_t>(kPayloadLen));
+          saw_write = true;
+        } else if (ud == ud_read) {
+          TE_CHECK(cqes[i].res() == static_cast<std::int32_t>(kPayloadLen));
+          TE_CHECK(std::memcmp(read_buf, payload, kPayloadLen) == 0);
+          saw_read = true;
+        } else {
+          TE_CHECK(false && "unexpected user_data in SQPOLL batch");
+        }
+      }
+      ring.CqAdvance(n);
+      got += n;
+    }
+    *enters_out = IoUringTestAccess::EnterCallCount(ring);
+    return saw_nop && saw_write && saw_read;
+  };
+
+  // (a) Zero-enter awake submit test.
+  char read_buf[sizeof(payload)] = {};
+  IoUringTestAccess::ResetEnterCallCount(ring);
+  std::uint64_t enters = 0;
+  bool complete = run_awake_batch(0xB000ULL, read_buf, &enters);
+  TE_CHECK(complete && "awake SQPOLL batch did not complete");
+  if (enters != 0) {
+    std::printf(
+        "SQPOLL awake-submit note: first batch raced idle sleep "
+        "(enter_calls=%llu); retrying immediately after wakeup\n",
+        static_cast<unsigned long long>(enters));
+    IoUringTestAccess::ResetEnterCallCount(ring);
+    enters = 0;
+    std::memset(read_buf, 0, sizeof(read_buf));
+    complete = run_awake_batch(0xC000ULL, read_buf, &enters);
+    TE_CHECK(complete && "retry SQPOLL batch did not complete");
+  }
+  TE_CHECK(enters == 0);
+  std::printf(
+      "SQPOLL awake-submit test: 3 completions (NOP + pipe write/read) with "
+      "enter_calls=%llu\n",
+      static_cast<unsigned long long>(enters));
+
+  // (b) Idle-sleep wakeup recovery test.
+  std::this_thread::sleep_for(std::chrono::milliseconds{80});
+  IoUringTestAccess::ResetEnterCallCount(ring);
+  Sqe* wake_sqe = ring.GetSqe();
+  TE_CHECK(wake_sqe != nullptr);
+  PrepNop(wake_sqe, 0xD000ULL);
+  auto wake_sub = ring.Submit();
+  TE_CHECK(wake_sub.ok());
+  TE_CHECK(*wake_sub == 1);
+  const std::uint64_t wake_enters = IoUringTestAccess::EnterCallCount(ring);
+  const std::int32_t wake_res = wait_nop(0xD000ULL);
+  TE_CHECK(wake_res == 0);
+  TE_CHECK(IoUringTestAccess::EnterCallCount(ring) == wake_enters);
+  std::printf(
+      "SQPOLL idle-wakeup test: res=%d, wakeup enter_calls=%llu (%s)\n",
+      wake_res, static_cast<unsigned long long>(wake_enters),
+      wake_enters > 0 ? "wakeup syscall used" : "no wakeup syscall needed");
+
+  (void)::close(fds[0]);
+  (void)::close(fds[1]);
+
+  // (c) SQ_AFF affinity test in a separate Create().
+  RingOptions aff_opts;
+  aff_opts.entries = 16;
+  aff_opts.enable_sqpoll = true;
+  aff_opts.sq_thread_idle_ms = 20;
+  aff_opts.sq_thread_cpu = 0;
+  auto aff_res = IoUring::Create(aff_opts);
+  if (aff_res.ok()) {
+    auto& aff_ring = **aff_res;
+    Sqe* sqe = aff_ring.GetSqe();
+    TE_CHECK(sqe != nullptr);
+    PrepNop(sqe, 0x7777ULL);
+    auto w = aff_ring.SubmitAndWait(1, std::chrono::milliseconds(500));
+    TE_CHECK(w.ok());
+    CqeView cqe;
+    TE_CHECK(aff_ring.PeekBatchCqe(&cqe, 1) == 1);
+    TE_CHECK(cqe.res() == 0);
+    TE_CHECK(cqe.user_data() == 0x7777ULL);
+    aff_ring.CqAdvance(1);
+    std::printf("SQPOLL+SQ_AFF test: succeeded (privileged host)\n");
+  } else {
+    TE_CHECK(aff_res.status().code() == StatusCode::kPermissionDenied ||
+             aff_res.status().code() == StatusCode::kInvalidArgument ||
+             aff_res.status().code() == StatusCode::kNotSupported);
+    std::printf("SQPOLL+SQ_AFF test: clean error (%s)\n",
+                aff_res.status().ToString().c_str());
   }
 }
 
@@ -611,7 +773,7 @@ int main() {
   TestSubmitAndWaitBehavior(/*use_ext_arg=*/true);
   TestSubmitAndWaitBehavior(/*use_ext_arg=*/false);
   TestStashedCqesAndStraddlingAdvance();
-  TestSqPollWithoutPrivilegeOrSuccess();
+  TestSqPollZeroEnterAndWakeup();
   std::printf("te_io_uring_io_ring_test PASSED\n");
   return 0;
 }

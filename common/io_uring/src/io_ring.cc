@@ -157,6 +157,7 @@ struct IoUring::Impl {
 
   bool sqpoll_enabled = false;
   bool use_ext_arg = false;
+  std::uint64_t enter_calls = 0;
 
   // Used only by the non-EXT_ARG fallback path to hide sentinel CQEs without
   // dropping or reordering user completions.
@@ -202,6 +203,19 @@ struct IoUring::Impl {
     return sqe;
   }
 
+  int Enter(std::uint32_t to_submit, std::uint32_t min_complete,
+            std::uint32_t flags, const void* arg = nullptr,
+            std::size_t arg_sz = 0) noexcept {
+    ++enter_calls;
+    return detail::IoUringEnter(ring.ring_fd(), to_submit, min_complete, flags,
+                                arg, arg_sz);
+  }
+
+  // Publishes pending SQEs in strict order:
+  //   1) store sq.array[tail & mask] with __ATOMIC_RELAXED
+  //   2) store sq.tail with __ATOMIC_RELEASE
+  // In SQPOLL mode SqPollNeedsWakeup() then performs the mandatory
+  // seq_cst fence + relaxed sq.flags load before any wakeup decision.
   std::uint32_t FlushSq() noexcept {
     const std::uint32_t to_submit =
         static_cast<std::uint32_t>(sqe_tail - sqe_head);
@@ -244,8 +258,7 @@ struct IoUring::Impl {
       }
       int ret = -EINTR;
       while (ret == -EINTR) {
-        ret = detail::IoUringEnter(ring.ring_fd(), to_submit, 0,
-                                   IORING_ENTER_SQ_WAKEUP, nullptr, 0);
+        ret = Enter(to_submit, 0, IORING_ENTER_SQ_WAKEUP, nullptr, 0);
       }
       if (ret < 0) {
         return detail::ErrnoToStatus(ret, "io_uring_enter(SQ_WAKEUP)");
@@ -260,8 +273,7 @@ struct IoUring::Impl {
     std::uint32_t remaining = to_submit;
     int submitted_total = 0;
     while (remaining > 0) {
-      const int ret =
-          detail::IoUringEnter(ring.ring_fd(), remaining, 0, 0, nullptr, 0);
+      const int ret = Enter(remaining, 0, 0, nullptr, 0);
       if (ret < 0) {
         if (ret == -EINTR) {
           const std::uint32_t pending =
@@ -310,8 +322,8 @@ struct IoUring::Impl {
         flags |= IORING_ENTER_SQ_WAKEUP;
       }
 
-      const int ret = detail::IoUringEnter(ring.ring_fd(), cur_to_submit,
-                                           kernel_wait_nr, flags, nullptr, 0);
+      const int ret =
+          Enter(cur_to_submit, kernel_wait_nr, flags, nullptr, 0);
       if (ret < 0) {
         if (ret == -EINTR) {
           if (cur_to_submit > 0 && !sqpoll_enabled) {
@@ -396,9 +408,8 @@ struct IoUring::Impl {
         flags |= IORING_ENTER_SQ_WAKEUP;
       }
 
-      const int ret = detail::IoUringEnter(ring.ring_fd(), cur_to_submit,
-                                           kernel_wait_nr, flags, &arg,
-                                           sizeof(arg));
+      const int ret = Enter(cur_to_submit, kernel_wait_nr, flags, &arg,
+                            sizeof(arg));
       if (ret < 0) {
         if (ret == -EINTR) {
           if (cur_to_submit > 0 && !sqpoll_enabled) {
@@ -485,8 +496,7 @@ struct IoUring::Impl {
         if (sqpoll_enabled && SqPollNeedsWakeup()) {
           flags |= IORING_ENTER_SQ_WAKEUP;
         }
-        const int r =
-            detail::IoUringEnter(ring.ring_fd(), 0, 1, flags, nullptr, 0);
+        const int r = Enter(0, 1, flags, nullptr, 0);
         if (r < 0 && r != -EINTR) {
           return detail::ErrnoToStatus(r, "io_uring_enter(CANCEL_WAIT)");
         }
@@ -521,8 +531,7 @@ struct IoUring::Impl {
       if (sqpoll_enabled && SqPollNeedsWakeup()) {
         flags |= IORING_ENTER_SQ_WAKEUP;
       }
-      const int ret =
-          detail::IoUringEnter(ring.ring_fd(), 0, 1, flags, nullptr, 0);
+      const int ret = Enter(0, 1, flags, nullptr, 0);
       if (ret < 0 && ret != -EINTR) {
         return detail::ErrnoToStatus(ret, "io_uring_enter(DRAIN_SENTINEL)");
       }
@@ -617,8 +626,8 @@ struct IoUring::Impl {
       const std::uint32_t min_complete =
           (cur_to_submit > 0 && stashed_cqes.size() >= wait_nr) ? 0U : 1U;
 
-      const int ret = detail::IoUringEnter(ring.ring_fd(), cur_to_submit,
-                                           min_complete, flags, nullptr, 0);
+      const int ret =
+          Enter(cur_to_submit, min_complete, flags, nullptr, 0);
       if (cur_to_submit > 0) {
         if (sqpoll_enabled) {
           if (ret >= 0) {
@@ -912,6 +921,21 @@ std::size_t IoUringTestAccess::StashedCqeCount(const IoUring& ring) noexcept {
 void IoUringTestAccess::PushStashedCqe(IoUring& ring, const CqeView& cqe) {
   if (ring.impl_ != nullptr) {
     ring.impl_->stashed_cqes.push_back(cqe);
+  }
+}
+
+bool IoUringTestAccess::SqPollNeedsWakeup(const IoUring& ring) noexcept {
+  return ring.impl_ != nullptr && ring.impl_->SqPollNeedsWakeup();
+}
+
+std::uint64_t IoUringTestAccess::EnterCallCount(
+    const IoUring& ring) noexcept {
+  return ring.impl_ != nullptr ? ring.impl_->enter_calls : 0;
+}
+
+void IoUringTestAccess::ResetEnterCallCount(IoUring& ring) noexcept {
+  if (ring.impl_ != nullptr) {
+    ring.impl_->enter_calls = 0;
   }
 }
 

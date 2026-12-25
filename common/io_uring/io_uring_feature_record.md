@@ -93,7 +93,7 @@
 - **文件位置**：`include/te/io_uring/ops_net.h`
 - **测试验收**：单个 multishot accept SQE 连续接受 64 个连接；取消至 `HasMore() == false` 后安全回收上下文。
 
-### [ ] F3.3 `SQPOLL` 模式与 `seq_cst` 防丢唤醒屏障
+### [x] F3.3 `SQPOLL` 模式与 `seq_cst` 防丢唤醒屏障
 
 - **目标**：支持 `IORING_SETUP_SQPOLL` 与空闲超时/绑核；严格执行 `store(sq.tail, release) → atomic_thread_fence(seq_cst) → load(sq.flags)` 后按 `IORING_SQ_NEED_WAKEUP` 唤醒；`EPERM` 环境优雅返回。
 - **文件位置**：`src/io_ring.cc`
