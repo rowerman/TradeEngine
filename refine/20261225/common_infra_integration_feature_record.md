@@ -109,12 +109,12 @@
 * **目标**：在测试工程中将 `te::net::EventLoop` 包装为 `te::coro::Executor`（补齐 `coro` F4.2 的 `MockEventLoop`），跑通 `co_await` 版异步 TCP Echo 与定时任务示例。
 * **测试验收**：ASan/TSan 零告警，确保 `common/net` 与 `common/coro` 无任何相互 `#include`。
 
-### \[ \] I4.2 全链路 TradeEngine 端到端回归测试
+### \[x\] I4.2 全链路 TradeEngine 端到端回归测试
 
 * **目标**：在 `bridge` 集成测试中启用 `GATEWAY_USE_TE_NET`、`MATCHCORE_ENABLE_TCMALLOC_LITE` 与 `RAFTPROXY_USE_TE_CORO`，运行全系统不变量审计。
 * **测试验收**：订单、成交、行情、清算对账、快照恢复不变量 100% 通过。
 
-### \[ \] I4.3 汇总压测报告与默认开关决策
+### \[x\] I4.3 汇总压测报告与默认开关决策
 
 * **目标**：在 `refine/20261225/` 下留档最终基准报告（硬件环境、编译参数、前后对比表、踩坑记录），并基于实测数据决策各开关是否具备切换默认 `ON` 的条件。
 * **测试验收**：所有性能数据均附可复现命令。
