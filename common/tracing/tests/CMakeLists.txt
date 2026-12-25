@@ -276,6 +276,70 @@ if(TE_TRACING_ENABLE_TSAN
   list(APPEND _te_tracing_test_wrapper ${_te_tracing_setarch} x86_64 -R)
 endif()
 
+add_executable(
+  te_tracing_span_and_macros_disabled_test
+  span_and_macros_disabled_test.cc
+)
+set_target_properties(
+  te_tracing_span_and_macros_disabled_test
+  PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_compile_features(
+  te_tracing_span_and_macros_disabled_test
+  PRIVATE cxx_std_17
+)
+target_include_directories(
+  te_tracing_span_and_macros_disabled_test
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include
+)
+target_compile_definitions(
+  te_tracing_span_and_macros_disabled_test
+  PRIVATE TE_TRACING_ENABLED=0
+)
+if(TARGET te_tracing_sanitizers)
+  target_link_libraries(
+    te_tracing_span_and_macros_disabled_test
+    PRIVATE $<BUILD_INTERFACE:te_tracing_sanitizers>
+  )
+endif()
+if(_te_tracing_test_compile_options)
+  target_compile_options(
+    te_tracing_span_and_macros_disabled_test
+    PRIVATE ${_te_tracing_test_compile_options}
+  )
+endif()
+
+if(TE_TRACING_ENABLED)
+  add_executable(
+    te_tracing_span_and_macros_enabled_test
+    span_and_macros_enabled_test.cc
+  )
+  set_target_properties(
+    te_tracing_span_and_macros_enabled_test
+    PROPERTIES
+      CXX_STANDARD 17
+      CXX_STANDARD_REQUIRED ON
+      CXX_EXTENSIONS OFF
+  )
+  target_compile_features(
+    te_tracing_span_and_macros_enabled_test
+    PRIVATE cxx_std_17
+  )
+  target_link_libraries(
+    te_tracing_span_and_macros_enabled_test
+    PRIVATE te::tracing_core Threads::Threads
+  )
+  if(_te_tracing_test_compile_options)
+    target_compile_options(
+      te_tracing_span_and_macros_enabled_test
+      PRIVATE ${_te_tracing_test_compile_options}
+    )
+  endif()
+endif()
+
 add_test(
   NAME te_tracing_cpp17_smoke_test
   COMMAND
@@ -344,3 +408,17 @@ add_test(
     ${_te_tracing_test_wrapper}
     $<TARGET_FILE:te_tracing_rolling_file_sink_test>
 )
+add_test(
+  NAME te_tracing_span_and_macros_disabled_test
+  COMMAND
+    ${_te_tracing_test_wrapper}
+    $<TARGET_FILE:te_tracing_span_and_macros_disabled_test>
+)
+if(TE_TRACING_ENABLED)
+  add_test(
+    NAME te_tracing_span_and_macros_enabled_test
+    COMMAND
+      ${_te_tracing_test_wrapper}
+      $<TARGET_FILE:te_tracing_span_and_macros_enabled_test>
+  )
+endif()

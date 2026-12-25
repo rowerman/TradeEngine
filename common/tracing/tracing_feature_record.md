@@ -71,7 +71,7 @@
 - **文件位置**：`src/rolling_file_sink.h`、`src/rolling_file_sink.cc`
 - **测试验收**：写入 5 倍段上限确认磁盘保留文件数严格受配额约束。
 
-### [ ] F2.4 协程安全 `ScopedSpan`、采样率与零副作用裁剪宏
+### [x] F2.4 协程安全 `ScopedSpan`、采样率与零副作用裁剪宏
 
 - **目标**：提供显式接受 `parent_span_id` 的 `ScopedSpan` 重载（严禁协程跨线程依赖 TLS span 栈）；`TE_TRACING_ENABLED=0` 时宏展开为 `((void)0)`（不求值参数、不产生 `-Wunused-variable`）。
 - **文件位置**：`include/te/tracing/span.h`、`include/te/tracing/macros.h`
