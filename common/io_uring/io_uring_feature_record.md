@@ -2,20 +2,20 @@
 
 本清单将 `common/io_uring/` 拆分为 **5 个阶段（Phase 0–4）、19 个细粒度 Feature**，基于 **C++17 核心（兼容 C++20）** 与 **纯原生 Linux syscall + `mmap`**，严格遵守 **零 `liburing`、零 Boost、零反向业务耦合** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；当前全部特性仍为待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 文档审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1、F0.2）已完成实现、独立审查修复并通过 Debug C++17 / ASan+UBSan / TSan / Release C++20 验证**，其余阶段待开发（`[ ]`）。
 
 ---
 
 ## Phase 0：工程脚手架与内核基座
 
-### [ ] F0.1 初始化 `common/io_uring` CMake 工程
+### [x] F0.1 初始化 `common/io_uring` CMake 工程
 
 - **目标**：搭建 `te_io_uring`（`STATIC`，alias `te::io_uring`），`target_compile_features(... PUBLIC cxx_std_17)`，仅 `PRIVATE` 开启 `-Wall -Wextra -Wpedantic -Werror`；配置 `TE_IO_URING_BUILD_TESTS`、`TE_IO_URING_ENABLE_ASAN`、`TE_IO_URING_ENABLE_UBSAN`、`TE_IO_URING_ENABLE_TSAN`（TSan 附带 `setarch x86_64 -R` 及 `PRIVATE -Wno-tsan`，避开 GCC 13 `-Werror=tsan` 对 `atomic_thread_fence` 的报错）。
 - **文件位置**：`common/io_uring/CMakeLists.txt`、`include/te/io_uring/`、`src/`、`tests/`
 - **核心约束**：不依赖 `liburing`、Boost 或任何业务模块。
 - **测试验收**：独立配置构建通过 `smoke_test`，可被外部 C++17 与 C++20 工程同时链接。
 
-### [ ] F0.2 原生 syscall 封装、自有 `Opcode` 枚举与能力探测
+### [x] F0.2 原生 syscall 封装、自有 `Opcode` 枚举与能力探测
 
 - **目标**：封装 `__NR_io_uring_setup`/`enter`/`register`、errno → `Status` 映射；在公共头定义自有连续 `Opcode` 枚举（不泄露 `<linux/io_uring.h>`），内部通过 **显式查表/switch 函数 `ToKernelOpcode(Opcode) -> __u8`** 转换（`static_assert` 仅校验映射表完备性/大小，**严禁**假设枚举值等于内核 `IORING_OP_*` 宏值！），并实现基于 `IORING_REGISTER_PROBE` 的 `CapabilityProbe`。
 - **文件位置**：`include/te/io_uring/status.h`、`include/te/io_uring/opcodes.h`、`include/te/io_uring/probe.h`、`src/sys_uring.h`、`src/probe.cc`
