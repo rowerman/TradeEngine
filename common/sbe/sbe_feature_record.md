@@ -81,7 +81,7 @@
 
 ## Phase 3：完整性校验与批量帧编解码
 
-### [ ] F3.1 独立 CRC32C（`__x86_64__` + `target("sse4.2")` 隔离）
+### [x] F3.1 独立 CRC32C（`__x86_64__` + `target("sse4.2")` 隔离）
 
 - **目标**：内置独立 Castagnoli CRC32C（有意不依赖其他未合入 Batch），硬件函数隔离在 `#if defined(__x86_64__)` 与 `__attribute__((target("sse4.2")))` 内防 32 位构建错误与老 CPU `SIGILL`；未对齐块走 `std::memcpy`。
 - **文件位置**：`include/te/sbe/crc32c.h`
