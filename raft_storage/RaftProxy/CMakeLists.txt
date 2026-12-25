@@ -363,6 +363,9 @@ target_link_libraries(task_test PRIVATE
   raftproxy_dependencies
   GTest::gtest_main
 )
+if(RAFTPROXY_USE_TE_CORO)
+  target_link_libraries(task_test PRIVATE te::coro)
+endif()
 
 if(RAFTPROXY_TSAN_TEST_LAUNCHER)
   set_property(TARGET task_test PROPERTY CROSSCOMPILING_EMULATOR

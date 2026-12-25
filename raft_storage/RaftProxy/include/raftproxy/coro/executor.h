@@ -8,6 +8,11 @@
 
 #include "raftproxy/coro/task.h"
 
+#if RAFTPROXY_USE_TE_CORO
+#include "raftproxy/coro/event_loop_executor.h"
+#include "te/coro/async_event.h"
+#endif
+
 namespace raftkv {
 class EventLoop;
 }
@@ -44,12 +49,17 @@ class AsyncEvent {
   bool IsSet() const;
 
  private:
+#if RAFTPROXY_USE_TE_CORO
+  EventLoopExecutor executor_;
+  te::coro::AsyncEvent event_;
+#else
   class Awaiter;
 
   raftkv::EventLoop* loop_;
   mutable std::mutex mutex_;
   bool signaled_ = false;
   std::vector<std::coroutine_handle<>> waiters_;
+#endif
 };
 
 }  // namespace raftproxy

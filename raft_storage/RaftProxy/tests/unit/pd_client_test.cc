@@ -181,8 +181,8 @@ TEST(PdClientTest, FollowsLeaderHintForRegionAndTso) {
   TsoClient tso_client(
       &loop, MakeOptions(Endpoint(follower.Port())));
   SwitchOutcome outcome;
-  Task<void> driver = RunSwitchCalls(
-      &loop, &pd_client, &tso_client, &outcome);
+  auto driver = DriveTask(RunSwitchCalls(
+      &loop, &pd_client, &tso_client, &outcome));
   bool timed_out = false;
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(5000, [&] {
@@ -228,8 +228,8 @@ TEST(PdClientTest, ReturnsNotLeaderWithoutHint) {
   PdClient client(&loop, MakeOptions(Endpoint(server.Port())));
   std::optional<StatusOr<RegionRoute>> result;
   bool completed = false;
-  Task<void> driver =
-      RunRegionCall(&loop, &client, &result, &completed);
+  auto driver =
+      DriveTask(RunRegionCall(&loop, &client, &result, &completed));
   bool timed_out = false;
 
   loop.QueueInLoop([&] { driver.Resume(); });
@@ -274,8 +274,8 @@ TEST(PdClientTest, HandlesConsecutiveSuccessfulRegionCalls) {
   PdClient client(&loop, MakeOptions(Endpoint(server.Port())));
   SequentialRegionOutcome outcome;
   bool timed_out = false;
-  Task<void> driver =
-      RunSequentialRegionCalls(&loop, &client, &outcome);
+  auto driver =
+      DriveTask(RunSequentialRegionCalls(&loop, &client, &outcome));
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(3000, [&] {
     timed_out = true;
@@ -324,8 +324,8 @@ TEST(PdClientTest, HandlesRepeatedSuccessfulRegionCalls) {
   PdClient client(&loop, MakeOptions(Endpoint(server.Port())));
   RepeatedRegionOutcome outcome;
   bool timed_out = false;
-  Task<void> driver =
-      RunRepeatedRegionCalls(&loop, &client, kCallCount, &outcome);
+  auto driver =
+      DriveTask(RunRepeatedRegionCalls(&loop, &client, kCallCount, &outcome));
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(10000, [&] {
     timed_out = true;
@@ -365,8 +365,8 @@ TEST(PdClientTest, RejectsIncompleteRegionAndTsoResponses) {
   TsoClient tso_client(
       &loop, MakeOptions(Endpoint(server.Port())));
   SwitchOutcome outcome;
-  Task<void> driver = RunSwitchCalls(
-      &loop, &pd_client, &tso_client, &outcome);
+  auto driver = DriveTask(RunSwitchCalls(
+      &loop, &pd_client, &tso_client, &outcome));
   bool timed_out = false;
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(3000, [&] {
@@ -435,8 +435,8 @@ TEST(PdClientTest, RotatesAcrossConfiguredPdEndpoints) {
   PdClient client(&loop, std::move(options));
   std::optional<StatusOr<RegionRoute>> result;
   bool completed = false;
-  Task<void> driver =
-      RunRegionCall(&loop, &client, &result, &completed);
+  auto driver =
+      DriveTask(RunRegionCall(&loop, &client, &result, &completed));
   bool timed_out = false;
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(3000, [&] {

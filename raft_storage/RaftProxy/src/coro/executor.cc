@@ -62,6 +62,31 @@ Task<void> AsyncSleep(raftkv::EventLoop* loop, uint64_t delay_ms) {
   co_await SleepAwaiter(loop, delay_ms);
 }
 
+#if RAFTPROXY_USE_TE_CORO
+
+AsyncEvent::AsyncEvent(raftkv::EventLoop* loop) : executor_(loop) {}
+
+Task<void> AsyncEvent::Wait() {
+  co_await event_;
+  if (!executor_.IsInExecutorThread()) {
+    co_await te::coro::SwitchTo(executor_);
+  }
+}
+
+void AsyncEvent::Notify() {
+  event_.Set();
+}
+
+void AsyncEvent::Reset() {
+  event_.Reset();
+}
+
+bool AsyncEvent::IsSet() const {
+  return event_.IsSet();
+}
+
+#else  // !RAFTPROXY_USE_TE_CORO
+
 class AsyncEvent::Awaiter {
  public:
   explicit Awaiter(AsyncEvent* event) noexcept : event_(event) {}
@@ -126,5 +151,7 @@ bool AsyncEvent::IsSet() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return signaled_;
 }
+
+#endif  // RAFTPROXY_USE_TE_CORO
 
 }  // namespace raftproxy

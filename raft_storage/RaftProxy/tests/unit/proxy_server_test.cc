@@ -21,6 +21,10 @@
 #include "raftproxy/server/rate_limiter.h"
 #include "raftproxy/server/session_handler.h"
 
+#if RAFTPROXY_USE_TE_CORO
+#include "raftproxy/coro/executor.h"
+#endif
+
 namespace raftproxy {
 namespace {
 
@@ -254,6 +258,125 @@ TEST(ProxyServerTest, RejectsMalformedRespAndClosesConnection) {
   ::close(fd);
   proxy.Stop();
 }
+
+#if RAFTPROXY_USE_TE_CORO
+class SuspendedSession final : public SessionHandler {
+ public:
+  SuspendedSession(std::shared_ptr<AsyncEvent> gate,
+                   std::shared_ptr<std::atomic<bool>> entered,
+                   std::shared_ptr<std::atomic<bool>> finished)
+      : gate_(std::move(gate)),
+        entered_(std::move(entered)),
+        finished_(std::move(finished)) {}
+
+  Task<RespValue> Execute(const RespValue&) override {
+    entered_->store(true, std::memory_order_release);
+    co_await gate_->Wait();
+    finished_->store(true, std::memory_order_release);
+    RespValue response;
+    response.type = RespType::kSimpleString;
+    response.text = "DRAINED";
+    co_return response;
+  }
+
+ private:
+  std::shared_ptr<AsyncEvent> gate_;
+  std::shared_ptr<std::atomic<bool>> entered_;
+  std::shared_ptr<std::atomic<bool>> finished_;
+};
+
+TEST(ProxyServerTest, WaitsForInFlightCommandBeforeStopping) {
+  auto entered = std::make_shared<std::atomic<bool>>(false);
+  auto finished = std::make_shared<std::atomic<bool>>(false);
+  auto loop_exited = std::make_shared<std::atomic<bool>>(false);
+  std::shared_ptr<AsyncEvent> gate;
+
+  std::mutex startup_mutex;
+  std::condition_variable startup_cv;
+  raftkv::EventLoop* loop_ptr = nullptr;
+  std::unique_ptr<ProxyServer> server;
+  bool loop_created = false;
+  bool server_ready = false;
+  bool start_finished = false;
+  bool start_ok = false;
+
+  std::thread loop_thread([&] {
+    raftkv::EventLoop loop;
+    gate = std::make_shared<AsyncEvent>(&loop);
+    {
+      std::lock_guard<std::mutex> lock(startup_mutex);
+      loop_ptr = &loop;
+      loop_created = true;
+    }
+    startup_cv.notify_all();
+
+    {
+      std::unique_lock<std::mutex> lock(startup_mutex);
+      startup_cv.wait(lock, [&] { return server_ready; });
+    }
+    const bool ok = server->Start().ok();
+    {
+      std::lock_guard<std::mutex> lock(startup_mutex);
+      start_finished = true;
+      start_ok = ok;
+    }
+    startup_cv.notify_all();
+    if (ok) {
+      loop.Loop();
+    }
+    loop_exited->store(true, std::memory_order_release);
+  });
+
+  {
+    std::unique_lock<std::mutex> lock(startup_mutex);
+    startup_cv.wait(lock, [&] { return loop_created; });
+  }
+
+  ProxyServerOptions options;
+  options.listen_ip = "127.0.0.1";
+  options.port = 0;
+  server = std::make_unique<ProxyServer>(
+      loop_ptr, std::move(options),
+      [gate, entered, finished] {
+        return std::unique_ptr<SessionHandler>(
+            std::make_unique<SuspendedSession>(gate, entered, finished));
+      });
+  {
+    std::lock_guard<std::mutex> lock(startup_mutex);
+    server_ready = true;
+  }
+  startup_cv.notify_all();
+
+  {
+    std::unique_lock<std::mutex> lock(startup_mutex);
+    startup_cv.wait(lock, [&] { return start_finished; });
+  }
+  ASSERT_TRUE(start_ok);
+
+  const int fd = ConnectTo(server->Port());
+  ASSERT_GE(fd, 0);
+  ASSERT_TRUE(WriteAll(fd, "*1\r\n$4\r\nWAIT\r\n"));
+
+  while (!entered->load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+
+  // Request stop while the command coroutine is suspended inside AsyncScope.
+  server->RequestStop();
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_FALSE(loop_exited->load(std::memory_order_acquire));
+  EXPECT_FALSE(finished->load(std::memory_order_acquire));
+
+  // Unblocking the in-flight command allows AsyncScope::Join() to complete.
+  gate->Notify();
+  loop_thread.join();
+
+  EXPECT_TRUE(finished->load(std::memory_order_acquire));
+  EXPECT_TRUE(loop_exited->load(std::memory_order_acquire));
+  ::close(fd);
+  server.reset();
+}
+#endif
 
 }  // namespace
 }  // namespace raftproxy

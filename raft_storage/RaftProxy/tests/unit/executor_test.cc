@@ -161,9 +161,9 @@ TEST(ExecutorTest, AsyncEventWakesWaiterFromAnotherThread) {
   std::atomic<bool> resumed{false};
   std::atomic<bool> correct_thread{false};
 
-  Task<void> waiter = WaitForEvent(
+  auto waiter = DriveTask(WaitForEvent(
       event, loop_thread.Get(), resumed, correct_thread,
-      loop_thread.ThreadId());
+      loop_thread.ThreadId()));
   loop_thread.Get()->QueueInLoop([&] {
     waiter.Resume();
     started.store(true, std::memory_order_release);
@@ -189,16 +189,16 @@ TEST(ExecutorTest, AsyncSleepWakesFiveHundredCoroutinesInOrderThread) {
   LoopThread loop_thread;
   std::vector<SleepRecord> records(kCoroutineCount);
   std::vector<uint64_t> delays(kCoroutineCount);
-  std::vector<Task<void>> tasks;
+  std::vector<decltype(DriveTask(std::declval<Task<void>>()))> tasks;
   tasks.reserve(kCoroutineCount);
   std::size_t completed = 0;
   bool timed_out = false;
 
   for (std::size_t index = 0; index < kCoroutineCount; ++index) {
     delays[index] = 1 + index % 20;
-    tasks.push_back(SleepAndRecord(
+    tasks.push_back(DriveTask(SleepAndRecord(
         loop_thread.Get(), delays[index], loop_thread.ThreadId(),
-        &records[index], &completed, kCoroutineCount));
+        &records[index], &completed, kCoroutineCount)));
   }
 
   loop_thread.Get()->RunAfter(5000, [&] {
@@ -206,7 +206,7 @@ TEST(ExecutorTest, AsyncSleepWakesFiveHundredCoroutinesInOrderThread) {
     loop_thread.Get()->Quit();
   });
   loop_thread.Get()->QueueInLoop([&] {
-    for (Task<void>& task : tasks) {
+    for (auto& task : tasks) {
       task.Resume();
     }
   });

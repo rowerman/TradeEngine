@@ -1,9 +1,33 @@
 #ifndef RAFTPROXY_CORO_WHEN_ALL_H_
 #define RAFTPROXY_CORO_WHEN_ALL_H_
 
-#include <atomic>
 #include <concepts>
 #include <coroutine>
+
+#include "raftproxy/coro/task.h"
+
+#if RAFTPROXY_USE_TE_CORO
+
+#include "te/coro/when_all.h"
+
+namespace raftproxy {
+
+// 判断类型本身是否提供协程等待器接口。
+template <typename A>
+concept Awaitable = requires(A awaiter,
+                             std::coroutine_handle<> handle) {
+  { awaiter.await_ready() } -> std::convertible_to<bool>;
+  awaiter.await_suspend(handle);
+  awaiter.await_resume();
+};
+
+using te::coro::WhenAll;
+
+}  // namespace raftproxy
+
+#else  // !RAFTPROXY_USE_TE_CORO
+
+#include <atomic>
 #include <cstddef>
 #include <exception>
 #include <memory>
@@ -13,8 +37,6 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
-
-#include "raftproxy/coro/task.h"
 
 namespace raftproxy {
 
@@ -198,5 +220,7 @@ Task<std::vector<T>> WhenAll(std::vector<Task<T>> tasks) {
 }
 
 }  // namespace raftproxy
+
+#endif  // RAFTPROXY_USE_TE_CORO
 
 #endif  // RAFTPROXY_CORO_WHEN_ALL_H_

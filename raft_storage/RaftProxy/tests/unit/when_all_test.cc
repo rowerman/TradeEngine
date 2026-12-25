@@ -100,8 +100,8 @@ TEST(WhenAllTest, RunsTasksConcurrentlyAndPreservesOrder) {
   std::vector<int> result;
   std::chrono::steady_clock::duration elapsed{};
   bool timed_out = false;
-  Task<void> driver = DriveWhenAll(
-      loop_thread.Get(), WhenAll(std::move(tasks)), result, elapsed);
+  auto driver = DriveTask(DriveWhenAll(
+      loop_thread.Get(), WhenAll(std::move(tasks)), result, elapsed));
   loop_thread.Get()->RunAfter(3000, [&] {
     timed_out = true;
     loop_thread.Get()->Quit();
@@ -120,7 +120,7 @@ TEST(WhenAllTest, RunsTasksConcurrentlyAndPreservesOrder) {
 
 TEST(WhenAllTest, EmptyInputReturnsEmptyResult) {
   std::vector<Task<int>> tasks;
-  Task<std::vector<int>> all = WhenAll(std::move(tasks));
+  auto all = DriveTask(WhenAll(std::move(tasks)));
 
   all.Resume();
 
@@ -133,7 +133,7 @@ TEST(WhenAllTest, PropagatesFirstExceptionAfterAllTasksFinish) {
   tasks.push_back(ThrowValue(1));
   tasks.push_back(ThrowValue(2));
 
-  Task<std::vector<int>> all = WhenAll(std::move(tasks));
+  auto all = DriveTask(WhenAll(std::move(tasks)));
   all.Resume();
 
   ASSERT_TRUE(all.Done());
@@ -145,8 +145,7 @@ TEST(WhenAllTest, SupportsMoveOnlyResultValues) {
   tasks.push_back(ReturnPointer(11));
   tasks.push_back(ReturnPointer(22));
 
-  Task<std::vector<std::unique_ptr<int>>> all =
-      WhenAll(std::move(tasks));
+  auto all = DriveTask(WhenAll(std::move(tasks)));
   all.Resume();
 
   ASSERT_TRUE(all.Done());

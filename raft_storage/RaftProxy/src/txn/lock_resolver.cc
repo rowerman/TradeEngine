@@ -176,8 +176,8 @@ LockResolver::FindCommittedWrite(
         co_return decoded_write.status();
       }
       if (decoded_write.value().start_ts == start_ts) {
-        co_return CommittedWrite{
-            key.timestamp, std::move(decoded_write).value()};
+        co_return std::optional<CommittedWrite>{CommittedWrite{
+            key.timestamp, std::move(decoded_write).value()}};
       }
     }
 

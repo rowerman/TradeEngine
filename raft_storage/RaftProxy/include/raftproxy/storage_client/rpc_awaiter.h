@@ -1,6 +1,30 @@
 #ifndef RAFTPROXY_STORAGE_CLIENT_RPC_AWAITER_H_
 #define RAFTPROXY_STORAGE_CLIENT_RPC_AWAITER_H_
 
+#if RAFTPROXY_USE_TE_CORO
+
+#include <cstdint>
+#include <type_traits>
+
+#include "raftproxy/coro/task.h"
+#include "raftproxy/coro/te_rpc_awaiter.h"
+
+namespace raftproxy {
+
+// 在协程中调用一次 RPC（RAFTPROXY_USE_TE_CORO=ON 时复用 TeCoCall）。
+template <typename RespMsg, typename ReqMsg>
+Task<StatusOr<RespMsg>> CoCall(raftkv::RpcClient* client,
+                               uint32_t method_id,
+                               const ReqMsg& request,
+                               uint64_t timeout_ms) {
+  static_assert(std::is_base_of_v<google::protobuf::Message, ReqMsg>);
+  return TeCoCall<RespMsg>(client, method_id, request, timeout_ms);
+}
+
+}  // namespace raftproxy
+
+#else  // !RAFTPROXY_USE_TE_CORO
+
 #include <coroutine>
 #include <cstdint>
 #include <memory>
@@ -142,5 +166,7 @@ Task<StatusOr<RespMsg>> CoCall(raftkv::RpcClient* client,
 }
 
 }  // namespace raftproxy
+
+#endif  // RAFTPROXY_USE_TE_CORO
 
 #endif  // RAFTPROXY_STORAGE_CLIENT_RPC_AWAITER_H_

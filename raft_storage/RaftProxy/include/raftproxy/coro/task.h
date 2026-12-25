@@ -1,6 +1,185 @@
 #ifndef RAFTPROXY_CORO_TASK_H_
 #define RAFTPROXY_CORO_TASK_H_
 
+#if RAFTPROXY_USE_TE_CORO
+
+#include <coroutine>
+#include <exception>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+#include <variant>
+
+#include "te/coro/task.h"
+
+namespace raftproxy {
+
+template <typename T = void>
+using Task = te::coro::Task<T>;
+
+// Thin manual driver adapting a lazy te::coro::Task<T> to the legacy
+// Resume()/Done()/Result() interface used by unit tests and RegionCache.
+template <typename T>
+class TaskDriver {
+  static_assert(!std::is_void_v<T>, "TaskDriver<void> uses specialization");
+  static_assert(!std::is_reference_v<T>,
+                "TaskDriver does not store reference results");
+
+ public:
+  struct promise_type {
+    TaskDriver get_return_object() noexcept {
+      return TaskDriver{
+          std::coroutine_handle<promise_type>::from_promise(*this)};
+    }
+
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+
+    void return_value(T value) noexcept(
+        std::is_nothrow_move_constructible_v<T>) {
+      result_.template emplace<1>(std::move(value));
+    }
+
+    void unhandled_exception() noexcept {
+      result_.template emplace<2>(std::current_exception());
+    }
+
+    std::variant<std::monostate, T, std::exception_ptr> result_{};
+  };
+
+  using handle_type = std::coroutine_handle<promise_type>;
+
+  TaskDriver(const TaskDriver&) = delete;
+  TaskDriver& operator=(const TaskDriver&) = delete;
+
+  TaskDriver(TaskDriver&& other) noexcept
+      : handle_(std::exchange(other.handle_, {})) {}
+
+  TaskDriver& operator=(TaskDriver&& other) noexcept {
+    if (this != &other) {
+      if (handle_) {
+        handle_.destroy();
+      }
+      handle_ = std::exchange(other.handle_, {});
+    }
+    return *this;
+  }
+
+  ~TaskDriver() {
+    if (handle_) {
+      handle_.destroy();
+    }
+  }
+
+  void Resume() {
+    if (handle_ && !handle_.done()) {
+      te::coro::detail::Trampoline::Resume(handle_);
+    }
+  }
+
+  bool Done() const noexcept { return !handle_ || handle_.done(); }
+
+  T Result() && {
+    if (!handle_ || !handle_.done()) {
+      throw std::logic_error("Task 尚未完成");
+    }
+    auto& result = handle_.promise().result_;
+    if (result.index() == 2) {
+      std::rethrow_exception(std::exchange(std::get<2>(result), nullptr));
+    }
+    if (result.index() == 1) {
+      return std::move(std::get<1>(result));
+    }
+    throw std::logic_error("Task 没有有效结果");
+  }
+
+ private:
+  explicit TaskDriver(handle_type handle) noexcept : handle_(handle) {}
+
+  handle_type handle_;
+};
+
+template <>
+class TaskDriver<void> {
+ public:
+  struct promise_type {
+    TaskDriver get_return_object() noexcept {
+      return TaskDriver{
+          std::coroutine_handle<promise_type>::from_promise(*this)};
+    }
+
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() noexcept {}
+
+    void unhandled_exception() noexcept {
+      exception_ = std::current_exception();
+    }
+
+    std::exception_ptr exception_{};
+  };
+
+  using handle_type = std::coroutine_handle<promise_type>;
+
+  TaskDriver(const TaskDriver&) = delete;
+  TaskDriver& operator=(const TaskDriver&) = delete;
+
+  TaskDriver(TaskDriver&& other) noexcept
+      : handle_(std::exchange(other.handle_, {})) {}
+
+  TaskDriver& operator=(TaskDriver&& other) noexcept {
+    if (this != &other) {
+      if (handle_) {
+        handle_.destroy();
+      }
+      handle_ = std::exchange(other.handle_, {});
+    }
+    return *this;
+  }
+
+  ~TaskDriver() {
+    if (handle_) {
+      handle_.destroy();
+    }
+  }
+
+  void Resume() {
+    if (handle_ && !handle_.done()) {
+      te::coro::detail::Trampoline::Resume(handle_);
+    }
+  }
+
+  bool Done() const noexcept { return !handle_ || handle_.done(); }
+
+  void Result() && {
+    if (!handle_ || !handle_.done()) {
+      throw std::logic_error("Task 尚未完成");
+    }
+    if (handle_.promise().exception_) {
+      std::rethrow_exception(
+          std::exchange(handle_.promise().exception_, nullptr));
+    }
+  }
+
+ private:
+  explicit TaskDriver(handle_type handle) noexcept : handle_(handle) {}
+
+  handle_type handle_;
+};
+
+template <typename T>
+TaskDriver<T> DriveTask(Task<T> task) {
+  if constexpr (std::is_void_v<T>) {
+    co_await std::move(task);
+  } else {
+    co_return co_await std::move(task);
+  }
+}
+
+}  // namespace raftproxy
+
+#else  // !RAFTPROXY_USE_TE_CORO
+
 #include <concepts>
 #include <coroutine>
 #include <exception>
@@ -282,6 +461,13 @@ class Task<void> {
   handle_type handle_;
 };
 
+template <typename T>
+inline Task<T> DriveTask(Task<T> task) noexcept {
+  return task;
+}
+
 }  // namespace raftproxy
+
+#endif  // RAFTPROXY_USE_TE_CORO
 
 #endif  // RAFTPROXY_CORO_TASK_H_

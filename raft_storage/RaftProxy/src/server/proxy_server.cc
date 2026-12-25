@@ -27,6 +27,10 @@
 #include "raftproxy/storage_client/kv_backend_client.h"
 #include "raftproxy/txn/txn_coordinator.h"
 
+#if RAFTPROXY_USE_TE_CORO
+#include "te/coro/async_scope.h"
+#endif
+
 #if RAFTPROXY_ENABLE_TELEMETRY
 #include "telemetry/metrics_registry.h"
 #endif
@@ -135,7 +139,7 @@ class ProxyServer::Impl {
         raftkv::TcpConnectionPtr connection,
         std::unique_ptr<SessionHandler> handler,
         TokenBucketRateLimiter* rate_limiter,
-#if RAFTPROXY_ENABLE_TELEMETRY
+#if RAFTPROXY_ENABLE_TELEMETRY || RAFTPROXY_USE_TE_CORO
         Impl* owner,
 #endif
         std::function<void()> remove_callback)
@@ -143,12 +147,15 @@ class ProxyServer::Impl {
           connection_(std::move(connection)),
           handler_(std::move(handler)),
           rate_limiter_(rate_limiter),
-#if RAFTPROXY_ENABLE_TELEMETRY
+#if RAFTPROXY_ENABLE_TELEMETRY || RAFTPROXY_USE_TE_CORO
           owner_(owner),
 #endif
           remove_callback_(std::move(remove_callback)) {}
 
     void OnMessage(raftkv::Buffer* input) {
+      if (closing_) {
+        return;
+      }
       while (connection_->Connected()) {
         RespValue command;
         const ParseResult result = TryParse(input, &command);
@@ -165,16 +172,27 @@ class ProxyServer::Impl {
       StartDrain();
     }
 
-    void OnConnectionClosed() {
+    void MarkClosing() {
       closing_ = true;
       commands_.clear();
+    }
+
+    void OnConnectionClosed() {
+      MarkClosing();
+#if RAFTPROXY_USE_TE_CORO
+      if (draining_) {
+        return;
+      }
+#else
       if (drain_task_.has_value() && !drain_task_->Done()) {
         return;
       }
+#endif
       RemoveSession();
     }
 
    private:
+#if !RAFTPROXY_USE_TE_CORO
     class FinishDrainAwaiter {
      public:
       FinishDrainAwaiter(
@@ -199,8 +217,24 @@ class ProxyServer::Impl {
       raftkv::EventLoop* loop_;
       std::shared_ptr<ConnectionState> self_;
     };
+#endif
 
     void StartDrain() {
+#if RAFTPROXY_USE_TE_CORO
+      if (draining_) {
+        return;
+      }
+      if (closing_ || commands_.empty() || !connection_->Connected()) {
+        return;
+      }
+      draining_ = true;
+      try {
+        owner_->drain_scope_.Spawn(Drain(shared_from_this()));
+      } catch (...) {
+        draining_ = false;
+        throw;
+      }
+#else
       if (drain_task_.has_value() && !drain_task_->Done()) {
         return;
       }
@@ -213,6 +247,7 @@ class ProxyServer::Impl {
 
       drain_task_.emplace(Drain());
       drain_task_->Resume();
+#endif
     }
 
 #if RAFTPROXY_ENABLE_TELEMETRY
@@ -271,6 +306,65 @@ class ProxyServer::Impl {
     };
 #endif
 
+#if RAFTPROXY_USE_TE_CORO
+    static Task<void> Drain(std::shared_ptr<ConnectionState> self) {
+      struct DrainGuard {
+        ConnectionState* state;
+        bool active = true;
+        ~DrainGuard() {
+          if (!active) {
+            return;
+          }
+          state->draining_ = false;
+          if (state->closing_ || !state->connection_->Connected()) {
+            state->RemoveSession();
+          }
+        }
+      } guard{self.get()};
+
+      while (!self->closing_ && self->connection_->Connected() &&
+             !self->commands_.empty()) {
+        RespValue command = std::move(self->commands_.front());
+        self->commands_.pop_front();
+
+        RespValue response;
+#if RAFTPROXY_ENABLE_TELEMETRY
+        CommandScopeGuard command_scope(self->owner_);
+#endif
+        if (self->rate_limiter_ != nullptr && !self->rate_limiter_->Allow()) {
+          response = MakeError("ERR rate limit exceeded");
+#if RAFTPROXY_ENABLE_TELEMETRY
+          command_scope.Finish(false);
+#endif
+        } else {
+          try {
+            response = co_await self->handler_->Execute(command);
+          } catch (const std::exception& error) {
+            response = MakeError(
+                std::string("ERR session execution failed: ") +
+                error.what());
+          } catch (...) {
+            response = MakeError(
+                "ERR session execution failed");
+          }
+#if RAFTPROXY_ENABLE_TELEMETRY
+          command_scope.Finish(
+              response.type != RespType::kError);
+#endif
+        }
+        self->Send(response);
+      }
+
+      guard.active = false;
+      self->draining_ = false;
+      if (self->closing_ || !self->connection_->Connected()) {
+        self->RemoveSession();
+      } else if (!self->commands_.empty()) {
+        self->StartDrain();
+      }
+      co_return;
+    }
+#else
     Task<void> Drain() {
       while (!closing_ && connection_->Connected() &&
              !commands_.empty()) {
@@ -316,6 +410,7 @@ class ProxyServer::Impl {
       }
       StartDrain();
     }
+#endif
 
     void RemoveSession() {
       if (remove_callback_) {
@@ -335,12 +430,16 @@ class ProxyServer::Impl {
     raftkv::TcpConnectionPtr connection_;
     std::unique_ptr<SessionHandler> handler_;
     TokenBucketRateLimiter* rate_limiter_;
-#if RAFTPROXY_ENABLE_TELEMETRY
+#if RAFTPROXY_ENABLE_TELEMETRY || RAFTPROXY_USE_TE_CORO
     Impl* owner_;
 #endif
     std::function<void()> remove_callback_;
     std::deque<RespValue> commands_;
+#if RAFTPROXY_USE_TE_CORO
+    bool draining_ = false;
+#else
     std::optional<Task<void>> drain_task_;
+#endif
     bool closing_ = false;
   };
 
@@ -380,7 +479,7 @@ class ProxyServer::Impl {
     const std::string connection_name = connection->Name();
     auto session = std::make_shared<ConnectionState>(
         loop_, connection, std::move(handler), rate_limiter_,
-#if RAFTPROXY_ENABLE_TELEMETRY
+#if RAFTPROXY_ENABLE_TELEMETRY || RAFTPROXY_USE_TE_CORO
         this,
 #endif
         [this, connection_name] {
@@ -402,20 +501,52 @@ class ProxyServer::Impl {
     session->OnMessage(input);
   }
 
+#if RAFTPROXY_USE_TE_CORO
+  Task<void> JoinAndQuit() {
+    try {
+      co_await drain_scope_.Join();
+    } catch (...) {
+      // Drain catches execution exceptions; swallow unexpected scope errors
+      // so graceful shutdown always terminates the EventLoop.
+    }
+    loop_->Quit();
+  }
+#endif
+
   void StopInLoop() {
     if (stopped_.exchange(true)) {
       return;
     }
     tcp_server_.Stop();
+#if RAFTPROXY_USE_TE_CORO
+    SessionMap pending_sessions;
+    {
+      std::lock_guard<std::mutex> lock(sessions_mutex_);
+      pending_sessions.swap(sessions_);
+    }
+    for (auto& [name, session] : pending_sessions) {
+      static_cast<void>(name);
+      session->MarkClosing();
+    }
+    pending_sessions.clear();
+#else
     {
       std::lock_guard<std::mutex> lock(sessions_mutex_);
       sessions_.clear();
     }
+#endif
     {
       std::unique_lock<std::mutex> lock(stop_mutex_);
       stop_cv_.wait(lock, [this] { return stop_scheduled_; });
     }
     started_.store(false);
+#if RAFTPROXY_USE_TE_CORO
+    if (drain_scope_.ActiveCount() > 0) {
+      // Spawn JoinAndQuit in a separate scope so it does not wait on itself.
+      shutdown_scope_.Spawn(JoinAndQuit());
+      return;
+    }
+#endif
     loop_->Quit();
   }
 
@@ -438,6 +569,10 @@ class ProxyServer::Impl {
 #endif
   std::mutex sessions_mutex_;
   SessionMap sessions_;
+#if RAFTPROXY_USE_TE_CORO
+  te::coro::AsyncScope drain_scope_;
+  te::coro::AsyncScope shutdown_scope_;
+#endif
   std::atomic<bool> started_{false};
   std::atomic<bool> stopped_{false};
   std::mutex stop_mutex_;

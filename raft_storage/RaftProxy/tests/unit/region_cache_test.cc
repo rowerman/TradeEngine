@@ -257,8 +257,8 @@ TEST(RegionCacheTest, CoalescesConcurrentMissingKeyRefresh) {
   RegionCache cache(&loop, &pd_client);
   LocateSummary summary;
   bool timed_out = false;
-  Task<void> driver = RunConcurrentLocates(
-      &loop, &cache, "hot-key", kConcurrentLookups, &summary);
+  auto driver = DriveTask(RunConcurrentLocates(
+      &loop, &cache, "hot-key", kConcurrentLookups, &summary));
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(5000, [&] {
     timed_out = true;
@@ -289,7 +289,7 @@ TEST(RegionCacheTest, ReusesCachedRouteBeforePdRefresh) {
   RegionCache cache(&loop, &pd_client);
   CacheHitSummary summary;
   bool timed_out = false;
-  Task<void> driver = RunCacheHitCheck(&loop, &cache, &summary);
+  auto driver = DriveTask(RunCacheHitCheck(&loop, &cache, &summary));
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(3000, [&] {
     timed_out = true;
@@ -325,8 +325,8 @@ TEST(RegionCacheTest, RetriesPdLeaderTransition) {
   RegionCache cache(&loop, &pd_client);
   SingleLocateSummary summary;
   bool timed_out = false;
-  Task<void> driver = RunSingleLocate(
-      &loop, &cache, "transition-key", &summary);
+  auto driver = DriveTask(RunSingleLocate(
+      &loop, &cache, "transition-key", &summary));
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(3000, [&] {
     timed_out = true;
@@ -358,8 +358,8 @@ TEST(RegionCacheTest, InvalidatesAndRefreshesStaleRoute) {
   RegionCache cache(&loop, &pd_client);
   InvalidateSummary summary;
   bool timed_out = false;
-  Task<void> driver =
-      RunInvalidateCheck(&loop, &cache, state, &summary);
+  auto driver =
+      DriveTask(RunInvalidateCheck(&loop, &cache, state, &summary));
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(3000, [&] {
     timed_out = true;
@@ -397,8 +397,8 @@ TEST(RegionCacheTest, SharesRefreshErrorAndAllowsLaterRetry) {
   RegionCache cache(&loop, &pd_client);
   ErrorRetrySummary summary;
   bool timed_out = false;
-  Task<void> driver =
-      RunErrorRetryCheck(&loop, &cache, state, &summary);
+  auto driver =
+      DriveTask(RunErrorRetryCheck(&loop, &cache, state, &summary));
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(5000, [&] {
     timed_out = true;
@@ -433,8 +433,8 @@ TEST(RegionCacheTest, RejectsInvalidRouteAndArguments) {
   EXPECT_THROW(RegionCache(nullptr, &pd_client), std::invalid_argument);
   EXPECT_THROW(RegionCache(&loop, nullptr), std::invalid_argument);
 
-  Task<StatusOr<CachedRegion>> invalidate =
-      cache.InvalidateAndRefresh(0, "key");
+  auto invalidate =
+      DriveTask(cache.InvalidateAndRefresh(0, "key"));
   invalidate.Resume();
   ASSERT_TRUE(invalidate.Done());
   StatusOr<CachedRegion> invalidate_result =
@@ -446,8 +446,8 @@ TEST(RegionCacheTest, RejectsInvalidRouteAndArguments) {
 
   SingleLocateSummary summary;
   bool timed_out = false;
-  Task<void> driver =
-      RunSingleLocate(&loop, &cache, "m", &summary);
+  auto driver =
+      DriveTask(RunSingleLocate(&loop, &cache, "m", &summary));
   loop.QueueInLoop([&] { driver.Resume(); });
   loop.RunAfter(3000, [&] {
     timed_out = true;

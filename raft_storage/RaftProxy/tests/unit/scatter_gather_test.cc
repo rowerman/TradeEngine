@@ -423,9 +423,10 @@ Task<void> RunBackendScanPages(
 }
 
 void StartDriver(raftkv::EventLoop* loop,
-                 Task<void> driver,
+                 Task<void> task,
                  bool* timed_out,
                  uint64_t timeout_ms = 10000) {
+  auto driver = DriveTask(std::move(task));
   loop->QueueInLoop([&driver] { driver.Resume(); });
   loop->RunAfter(timeout_ms, [loop, timed_out] {
     *timed_out = true;

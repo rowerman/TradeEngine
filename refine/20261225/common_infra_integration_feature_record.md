@@ -85,7 +85,7 @@
 * **核心约束**：`common/coro` 源码保持零修改、零 `raftkv` 依赖。
 * **测试验收**：`RaftProxy` 编译通过且单个异步 RPC 往返与错误处理正确。
 
-### \[ \] I3.2 迁移 `Task`/`WhenAll`/`AsyncEvent` 并用 `AsyncScope` 替换 `drain_task_`
+### \[x\] I3.2 迁移 `Task`/`WhenAll`/`AsyncEvent` 并用 `AsyncScope` 替换 `drain_task_`
 
 * **目标**：将 `RaftProxy` 现有极简协程原语切换至 `te::coro`，并用 `AsyncScope::Spawn` + `Join` 替代 `proxy_server.cc` 中的手工 `drain_task_` 排空逻辑。
 * **文件位置**：`raft_storage/RaftProxy/src/server/proxy_server.cc` 及相关协程调用文件

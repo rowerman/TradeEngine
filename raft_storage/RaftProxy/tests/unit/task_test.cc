@@ -82,7 +82,7 @@ EagerTask DriveTask(Task<int> task, int& result) {
 
 TEST(TaskTest, StartsLazilyAndReturnsValue) {
   bool entered = false;
-  Task<int> task = ReturnAfterEntry(entered, 42);
+  auto task = raftproxy::DriveTask(ReturnAfterEntry(entered, 42));
 
   EXPECT_FALSE(entered);
   EXPECT_FALSE(task.Done());
@@ -96,13 +96,13 @@ TEST(TaskTest, StartsLazilyAndReturnsValue) {
 
 TEST(TaskTest, SupportsVoidAndMoveOnlyResults) {
   bool finished = false;
-  Task<void> void_task = MarkFinished(finished);
+  auto void_task = raftproxy::DriveTask(MarkFinished(finished));
   void_task.Resume();
   ASSERT_TRUE(void_task.Done());
   std::move(void_task).Result();
   EXPECT_TRUE(finished);
 
-  Task<std::unique_ptr<int>> value_task = ReturnMoveOnly(7);
+  auto value_task = raftproxy::DriveTask(ReturnMoveOnly(7));
   value_task.Resume();
   ASSERT_TRUE(value_task.Done());
   std::unique_ptr<int> value = std::move(value_task).Result();
@@ -111,7 +111,7 @@ TEST(TaskTest, SupportsVoidAndMoveOnlyResults) {
 }
 
 TEST(TaskTest, PropagatesChildException) {
-  Task<void> task = PropagateException();
+  auto task = raftproxy::DriveTask(PropagateException());
   task.Resume();
 
   ASSERT_TRUE(task.Done());
@@ -121,10 +121,10 @@ TEST(TaskTest, PropagatesChildException) {
 TEST(TaskTest, SupportsMoveConstructionAndAssignment) {
   bool first_entered = false;
   bool replaced_entered = false;
-  Task<int> first = ReturnAfterEntry(first_entered, 11);
-  Task<int> second = ReturnAfterEntry(replaced_entered, 22);
+  auto first = raftproxy::DriveTask(ReturnAfterEntry(first_entered, 11));
+  auto second = raftproxy::DriveTask(ReturnAfterEntry(replaced_entered, 22));
 
-  Task<int> moved(std::move(first));
+  auto moved(std::move(first));
   second = std::move(moved);
   EXPECT_FALSE(first_entered);
   EXPECT_FALSE(replaced_entered);
@@ -145,7 +145,7 @@ TEST(TaskTest, UsesSymmetricTransferOutsideResumeDriver) {
 
 TEST(TaskTest, SymmetricTransferHandlesOneHundredThousandLevels) {
   constexpr std::size_t kDepth = 100000;
-  Task<std::size_t> task = CountDown(kDepth);
+  auto task = raftproxy::DriveTask(CountDown(kDepth));
 
   task.Resume();
 

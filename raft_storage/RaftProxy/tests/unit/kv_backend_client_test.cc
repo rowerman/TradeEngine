@@ -458,9 +458,10 @@ Task<void> RunCircuitRecovery(
 }
 
 void StartDriver(raftkv::EventLoop* loop,
-                 Task<void> driver,
+                 Task<void> task,
                  bool* timed_out,
                  uint64_t timeout_ms = 5000) {
+  auto driver = DriveTask(std::move(task));
   loop->QueueInLoop([&driver] { driver.Resume(); });
   loop->RunAfter(timeout_ms, [loop, timed_out] {
     *timed_out = true;
@@ -1114,8 +1115,8 @@ TEST(KvBackendClientTest, RejectsInvalidArguments) {
                std::invalid_argument);
 
   KvBackendClient client(&loop, &cache, MakeBackendOptions());
-  Task<StatusOr<KvResponse>> empty_key =
-      client.ExecuteOnKey("", KvOperation::kGet);
+  auto empty_key =
+      DriveTask(client.ExecuteOnKey("", KvOperation::kGet));
   empty_key.Resume();
   ASSERT_TRUE(empty_key.Done());
   StatusOr<KvResponse> empty_result = std::move(empty_key).Result();
@@ -1123,9 +1124,9 @@ TEST(KvBackendClientTest, RejectsInvalidArguments) {
   EXPECT_EQ(empty_result.status().code(),
             raftkv::Code::kInvalidArgument);
 
-  Task<StatusOr<KvResponse>> unknown_operation =
-      client.ExecuteOnKey(
-          "key", static_cast<KvOperation>(999));
+  auto unknown_operation =
+      DriveTask(client.ExecuteOnKey(
+          "key", static_cast<KvOperation>(999)));
   unknown_operation.Resume();
   ASSERT_TRUE(unknown_operation.Done());
   StatusOr<KvResponse> unknown_result =
@@ -1135,8 +1136,8 @@ TEST(KvBackendClientTest, RejectsInvalidArguments) {
             raftkv::Code::kInvalidArgument);
 
   std::vector<KvWriteEntry> empty_batch;
-  Task<StatusOr<KvResponse>> empty_batch_call =
-      client.ExecuteBatchWrite(empty_batch);
+  auto empty_batch_call =
+      DriveTask(client.ExecuteBatchWrite(empty_batch));
   empty_batch_call.Resume();
   ASSERT_TRUE(empty_batch_call.Done());
   StatusOr<KvResponse> empty_batch_result =
@@ -1149,8 +1150,8 @@ TEST(KvBackendClientTest, RejectsInvalidArguments) {
       {KvOperation::kPut, "same-key", "one"},
       {KvOperation::kDelete, "same-key", ""},
   };
-  Task<StatusOr<KvResponse>> duplicate_call =
-      client.ExecuteBatchWrite(duplicate_batch);
+  auto duplicate_call =
+      DriveTask(client.ExecuteBatchWrite(duplicate_batch));
   duplicate_call.Resume();
   ASSERT_TRUE(duplicate_call.Done());
   StatusOr<KvResponse> duplicate_result =
@@ -1162,8 +1163,8 @@ TEST(KvBackendClientTest, RejectsInvalidArguments) {
   std::vector<KvWriteEntry> read_in_batch{
       {KvOperation::kGet, "key", ""},
   };
-  Task<StatusOr<KvResponse>> read_batch_call =
-      client.ExecuteBatchWrite(read_in_batch);
+  auto read_batch_call =
+      DriveTask(client.ExecuteBatchWrite(read_in_batch));
   read_batch_call.Resume();
   ASSERT_TRUE(read_batch_call.Done());
   StatusOr<KvResponse> read_batch_result =

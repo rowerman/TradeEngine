@@ -14,11 +14,12 @@ namespace {
 
 template <typename T>
 T RunTask(Task<T> task) {
-  task.Resume();
-  if (!task.Done()) {
+  auto driver = DriveTask(std::move(task));
+  driver.Resume();
+  if (!driver.Done()) {
     throw std::runtime_error("任务未完成");
   }
-  return std::move(task).Result();
+  return std::move(driver).Result();
 }
 
 class FixedTimestampOracle final : public TxnTimestampOracle {

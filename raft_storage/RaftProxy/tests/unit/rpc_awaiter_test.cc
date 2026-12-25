@@ -170,8 +170,8 @@ TEST(RpcAwaiterTest, CompletesOneThousandConcurrentCalls) {
       &loop, "rpc-awaiter-echo-client", "127.0.0.1",
       server.Port());
   ConcurrentSummary summary;
-  Task<void> driver =
-      RunConcurrentCalls(&loop, &client, kCallCount, &summary);
+  auto driver =
+      DriveTask(RunConcurrentCalls(&loop, &client, kCallCount, &summary));
   bool timed_out = false;
 
   RunWhenConnected(&loop, &client, [&] { driver.Resume(); });
@@ -204,7 +204,7 @@ TEST(RpcAwaiterTest, ReturnsRemoteErrorStatus) {
       &loop, "rpc-awaiter-error-client", "127.0.0.1",
       server.Port());
   std::optional<StatusOr<raftkv::proto::KvGetResponse>> output;
-  Task<void> driver = AwaitError(&loop, &client, &output);
+  auto driver = DriveTask(AwaitError(&loop, &client, &output));
   bool timed_out = false;
 
   RunWhenConnected(&loop, &client, [&] { driver.Resume(); });
@@ -244,7 +244,7 @@ TEST(RpcAwaiterTest, ReturnsTimeoutStatus) {
       &loop, "rpc-awaiter-timeout-client", "127.0.0.1",
       server.Port());
   std::optional<StatusOr<raftkv::proto::KvGetResponse>> output;
-  Task<void> driver = AwaitTimeout(&loop, &client, &output);
+  auto driver = DriveTask(AwaitTimeout(&loop, &client, &output));
   bool timed_out = false;
 
   RunWhenConnected(&loop, &client, [&] { driver.Resume(); });
@@ -267,9 +267,9 @@ TEST(RpcAwaiterTest, ReturnsInvalidArgumentForInvalidInputs) {
   raftkv::proto::KvGetRequest request;
   request.set_key("key");
 
-  Task<StatusOr<raftkv::proto::KvGetResponse>> null_client =
-      CoCall<raftkv::proto::KvGetResponse>(
-          nullptr, kEchoMethod, request, 100);
+  auto null_client =
+      DriveTask(CoCall<raftkv::proto::KvGetResponse>(
+          nullptr, kEchoMethod, request, 100));
   null_client.Resume();
   ASSERT_TRUE(null_client.Done());
   StatusOr<raftkv::proto::KvGetResponse> null_result =
@@ -281,9 +281,9 @@ TEST(RpcAwaiterTest, ReturnsInvalidArgumentForInvalidInputs) {
   raftkv::EventLoop loop;
   raftkv::RpcClient client(
       &loop, "rpc-awaiter-zero-timeout", "127.0.0.1", 1);
-  Task<StatusOr<raftkv::proto::KvGetResponse>> zero_timeout =
-      CoCall<raftkv::proto::KvGetResponse>(
-          &client, kEchoMethod, request, 0);
+  auto zero_timeout =
+      DriveTask(CoCall<raftkv::proto::KvGetResponse>(
+          &client, kEchoMethod, request, 0));
   zero_timeout.Resume();
   ASSERT_TRUE(zero_timeout.Done());
   StatusOr<raftkv::proto::KvGetResponse> timeout_result =

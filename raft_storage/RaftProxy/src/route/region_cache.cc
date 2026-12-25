@@ -125,10 +125,14 @@ class RegionCache::Impl {
     RefreshEntry(std::shared_ptr<Flight> flight_value,
                  Task<void> task_value)
         : flight(std::move(flight_value)),
-          task(std::move(task_value)) {}
+          task(DriveTask(std::move(task_value))) {}
 
     std::shared_ptr<Flight> flight;
+#if RAFTPROXY_USE_TE_CORO
+    TaskDriver<void> task;
+#else
     Task<void> task;
+#endif
   };
 
   class FlightAwaiter {
