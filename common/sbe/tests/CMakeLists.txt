@@ -53,3 +53,31 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_test(NAME te_sbe_endian_test COMMAND te_sbe_endian_test)
+
+add_executable(te_sbe_message_header_test message_header_test.cc)
+set_target_properties(
+    te_sbe_message_header_test
+    PROPERTIES
+        CXX_EXTENSIONS OFF
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+)
+target_link_libraries(te_sbe_message_header_test PRIVATE te::sbe)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(
+        te_sbe_message_header_test
+        PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Werror
+            ${TE_SBE_SANITIZER_COMPILE_OPTIONS}
+    )
+    target_link_options(
+        te_sbe_message_header_test
+        PRIVATE
+            ${TE_SBE_SANITIZER_LINK_OPTIONS}
+    )
+endif()
+
+add_test(NAME te_sbe_message_header_test COMMAND te_sbe_message_header_test)

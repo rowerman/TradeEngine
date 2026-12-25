@@ -25,7 +25,7 @@
 
 ## Phase 1：定长消息头、Flyweight 视图与基本字段类型
 
-### [ ] F1.1 `MessageHeader` 定长帧头编解码
+### [x] F1.1 `MessageHeader` 定长帧头编解码
 
 - **目标**：实现 8B 标准头（`block_length`/`template_id`/`schema_id`/`version`）的 `noexcept` 编解码与 `schema_id`/`template_id` 校验。
 - **文件位置**：`include/te/sbe/message_header.h`
