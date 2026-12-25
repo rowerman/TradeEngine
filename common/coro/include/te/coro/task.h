@@ -83,7 +83,7 @@ public:
 
     // Optional helper for top-level drivers that explicitly want to launch a
     // coroutine inside the trampoline loop.
-    static void Resume(std::coroutine_handle<> target) {
+    static void Resume(std::coroutine_handle<> target) noexcept {
         if (!target || target == std::noop_coroutine() || target.done()) {
             return;
         }
@@ -315,7 +315,7 @@ public:
 
     T ConsumeResult() {
         if (result_.index() == 2) {
-            std::rethrow_exception(std::move(std::get<2>(result_)));
+            std::rethrow_exception(std::exchange(std::get<2>(result_), nullptr));
         }
         assert(result_.index() == 1 &&
                "Task completed without storing a result");

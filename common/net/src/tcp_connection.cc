@@ -349,6 +349,7 @@ void TcpConnection::HandleWrite() {
         LOG_SYSERR << "TcpConnection::HandleWrite[" << name_ << "]";
         channel_->DisableWriting();
         shutdown_pending_ = false;
+        HandleError();
       }
     }
   } else {

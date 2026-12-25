@@ -10,68 +10,8 @@
 #include <cstdint>
 #include <limits>
 #include <new>
-#include <unordered_map>
 
 namespace te::mem::internal {
-
-// Retained for direct transition-layer tests; PageCache uses RadixPageMap.
-class HashPageMap {
-public:
-    void Set(PageId id, Span* span) {
-        if (span == nullptr) {
-            Erase(id);
-            return;
-        }
-        entries_[id] = span;
-    }
-
-    void UpdateExisting(PageId id, Span* span) noexcept {
-        assert(span != nullptr);
-        const auto it = entries_.find(id);
-        assert(it != entries_.end());
-        if (it != entries_.end()) {
-            it->second = span;
-        }
-    }
-
-    Span* Get(PageId id) const noexcept {
-        const auto it = entries_.find(id);
-        return it == entries_.end() ? nullptr : it->second;
-    }
-
-    void Erase(PageId id) noexcept {
-        entries_.erase(id);
-    }
-
-    void SetRange(PageId start, std::size_t num_pages, Span* span) {
-        PageId id = start;
-        for (std::size_t remaining = num_pages; remaining != 0; --remaining) {
-            Set(id, span);
-            if (id == std::numeric_limits<PageId>::max()) {
-                break;
-            }
-            ++id;
-        }
-    }
-
-    void EraseRange(PageId start, std::size_t num_pages) noexcept {
-        PageId id = start;
-        for (std::size_t remaining = num_pages; remaining != 0; --remaining) {
-            Erase(id);
-            if (id == std::numeric_limits<PageId>::max()) {
-                break;
-            }
-            ++id;
-        }
-    }
-
-    std::size_t Size() const noexcept {
-        return entries_.size();
-    }
-
-private:
-    std::unordered_map<PageId, Span*> entries_;
-};
 
 class RadixPageMap {
 private:
@@ -192,6 +132,24 @@ public:
         }
     }
 
+    // Pre-allocates every L2/L3 node covering [start, start + num_pages)
+    // without modifying any leaf entry.
+    bool PrepareRange(PageId start, std::size_t num_pages) noexcept {
+        if (!IsValidPageId(start) ||
+            num_pages >
+                static_cast<std::size_t>(kValidPageIdMask - start) + 1) {
+            return false;
+        }
+        PageId id = start;
+        for (std::size_t remaining = num_pages; remaining != 0; --remaining) {
+            if (PrepareLeaf(id) == nullptr) {
+                return false;
+            }
+            ++id;
+        }
+        return true;
+    }
+
     // Returns false without changing page entries if any ID is invalid or a
     // radix node cannot be allocated.
     bool TrySetRange(
@@ -210,15 +168,11 @@ public:
 
         // Prepare every path before changing leaves so allocation failure
         // leaves the visible map unchanged.
-        PageId id = start;
-        for (std::size_t remaining = num_pages; remaining != 0; --remaining) {
-            if (PrepareLeaf(id) == nullptr) {
-                return false;
-            }
-            ++id;
+        if (!PrepareRange(start, num_pages)) {
+            return false;
         }
 
-        id = start;
+        PageId id = start;
         for (std::size_t remaining = num_pages; remaining != 0; --remaining) {
             Level3Node* const level3 = FindLevel3(id);
             assert(level3 != nullptr);
@@ -271,7 +225,9 @@ private:
         if (storage == nullptr) {
             return nullptr;
         }
-        return ::new (storage) Node{};
+        // MAP_ANONYMOUS pages from SystemAlloc are already zero-filled by the
+        // kernel; default-initialize without redundantly zeroing 32 KiB.
+        return ::new (storage) Node;
     }
 
     Level2Node* GetOrCreateRootEntry(std::size_t index) noexcept {

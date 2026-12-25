@@ -56,6 +56,7 @@ void ThreadPool::Start(int num_threads) {
     }
 
     init_callback = thread_init_callback_;
+    expected_threads_ = static_cast<std::size_t>(num_threads);
     state_ = State::kRunning;
   }
 
@@ -67,6 +68,7 @@ void ThreadPool::Start(int num_threads) {
       init_callback();
     } catch (...) {
       std::lock_guard<std::mutex> lock(mutex_);
+      expected_threads_ = 0;
       state_ = State::kIdle;
       throw;
     }
@@ -98,6 +100,7 @@ void ThreadPool::Start(int num_threads) {
     }
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      expected_threads_ = 0;
       state_ = State::kIdle;
     }
     throw;
@@ -138,7 +141,7 @@ void ThreadPool::Run(Task task) {
   if (state_ == State::kStopped) {
     return;
   }
-  if (state_ == State::kIdle || threads_.empty()) {
+  if (state_ == State::kIdle || expected_threads_ == 0) {
     lock.unlock();
     task();
     return;

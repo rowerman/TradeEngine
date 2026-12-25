@@ -122,39 +122,48 @@ void CentralCache::ReleaseListToSpans(void* start,
     const std::size_t aligned_size = SizeClass::RoundUp(size);
     const std::size_t index = SizeClass::Index(aligned_size);
     SpanList& list = span_lists_[index];
-    std::unique_lock<std::mutex> lock(list.Mutex());
+    Span* empty_spans = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(list.Mutex());
 
-    while (start != nullptr) {
-        void* const next = NextObj(start);
-        Span* const span =
-            PageCache::GetInstance().MapObjectToSpan(start);
-        assert(span != nullptr);
-        if (span == nullptr) {
+        while (start != nullptr) {
+            void* const next = NextObj(start);
+            Span* const span =
+                PageCache::GetInstance().MapObjectToSpan(start);
+            assert(span != nullptr);
+            if (span == nullptr) {
+                start = next;
+                continue;
+            }
+
+            assert(span->use_count > 0);
+            if (span->use_count == 0) {
+                start = next;
+                continue;
+            }
+
+            SetNextObj(start, span->free_list);
+            span->free_list = start;
+            --span->use_count;
+
+            if (span->use_count == 0) {
+                list.Erase(span);
+                span->free_list = nullptr;
+                span->prev = nullptr;
+                span->next = empty_spans;
+                empty_spans = span;
+            }
+
             start = next;
-            continue;
         }
+    }
 
-        assert(span->use_count > 0);
-        if (span->use_count == 0) {
-            start = next;
-            continue;
-        }
-
-        SetNextObj(start, span->free_list);
-        span->free_list = start;
-        --span->use_count;
-
-        if (span->use_count == 0) {
-            list.Erase(span);
-            span->free_list = nullptr;
-            span->next = nullptr;
-            span->prev = nullptr;
-            lock.unlock();
-            PageCache::GetInstance().ReleaseSpanToPageCache(span);
-            lock.lock();
-        }
-
-        start = next;
+    PageCache& page_cache = PageCache::GetInstance();
+    while (empty_spans != nullptr) {
+        Span* const next_span = empty_spans->next;
+        empty_spans->next = nullptr;
+        page_cache.ReleaseSpanToPageCache(empty_spans);
+        empty_spans = next_span;
     }
 }
 

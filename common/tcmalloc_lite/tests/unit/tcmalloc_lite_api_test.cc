@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <limits>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -227,6 +228,67 @@ void TestStats() {
     CHECK(after.active_spans == baseline.active_spans);
 }
 
+void TestMultiThreadedSizelessDeallocate() {
+    constexpr std::size_t kThreads = 4;
+    constexpr std::size_t kIters = 200;
+    constexpr std::size_t kSizes[] = {16, 64, 256, 1024, 4096, 300000};
+
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (std::size_t t = 0; t < kThreads; ++t) {
+        threads.emplace_back([t, &kSizes] {
+            std::vector<void*> ptrs;
+            ptrs.reserve(kIters);
+            for (std::size_t i = 0; i < kIters; ++i) {
+                const std::size_t sz = kSizes[(t + i) % 6];
+                void* p = te::mem::Allocate(sz);
+                CHECK(p != nullptr);
+                if (p != nullptr) {
+                    WriteAndVerify(p, sz < 128 ? sz : 128);
+                    ptrs.push_back(p);
+                }
+                if (ptrs.size() >= 16) {
+                    te::mem::Deallocate(ptrs.front());
+                    ptrs.erase(ptrs.begin());
+                }
+            }
+            for (void* p : ptrs) {
+                te::mem::Deallocate(p);
+            }
+        });
+    }
+    for (auto& th : threads) {
+        th.join();
+    }
+}
+
+void TestMultiThreadedAlignedStress() {
+    constexpr std::size_t kThreads = 4;
+    constexpr std::size_t kIters = 64;
+    constexpr std::size_t kAlignments[] = {64, 4096, 64 * 1024};
+
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (std::size_t t = 0; t < kThreads; ++t) {
+        threads.emplace_back([t, &kAlignments] {
+            for (std::size_t i = 0; i < kIters; ++i) {
+                const std::size_t align = kAlignments[(t + i) % 3];
+                const std::size_t sz = 128 + ((i * 73) % 8192);
+                void* p = te::mem::AllocateAligned(sz, align);
+                CHECK(p != nullptr);
+                if (p != nullptr) {
+                    CHECK(reinterpret_cast<std::uintptr_t>(p) % align == 0);
+                    WriteAndVerify(p, sz < 128 ? sz : 128);
+                    te::mem::DeallocateAligned(p, sz, align);
+                }
+            }
+        });
+    }
+    for (auto& th : threads) {
+        th.join();
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -235,6 +297,8 @@ int main() {
     TestNullAndInvalidAlignedRequests();
     TestValidAlignedAllocations();
     TestCrossThreadDeallocation();
+    TestMultiThreadedSizelessDeallocate();
+    TestMultiThreadedAlignedStress();
     TestStats();
     return g_failures == 0 ? 0 : 1;
 }

@@ -124,7 +124,7 @@ auto FromCallback(StartFn&& start_fn);
 - **对称转移与 GCC 13.3.0 ASan Trampoline**：
   - 优化构建（`-O2`）下 `FinalAwaiter::await_suspend` 返回 `std::coroutine_handle<>` 实现 $O(1)$ 栈；针对 GCC 13.3.0 在 `-O0`/ASan 下抑制尾调用的问题，提供 `thread_local` trampoline 队列兜底（在 Debug/ASan 宏下启用或由顶层驱动使用）。
 - **`SyncWait` 安全退出**：
-  - `SyncWaitTask::final_suspend()` 必须保持挂起并在其 `await_suspend()` 中释放同步原语（推荐 C++20 `std::binary_semaphore`，或 `mutex` 持锁下 `cv.notify_one()`），杜绝主线程提前销毁栈帧导致 UAF。
+  - `SyncWaitTask::final_suspend()` 必须保持挂起并在其 `await_suspend()` 中释放同步原语（当前实现采用 `std::mutex` 持锁下 `cv.notify_one()`，杜绝 C++20 `std::binary_semaphore` 唤醒即销毁竞态），杜绝主线程提前销毁栈帧导致 UAF。
   - **禁止**在 `ThreadPoolExecutor` 工作线程或单线程 `EventLoop` 线程上调用 `SyncWait`（易导致池饥饿/自死锁）。
 - **`FromCallback` 四步单写者状态机（`std::shared_ptr<State>`）**：
   - `called_`（`atomic<bool>`）+ `state_`（`kPending` / `kSuspended` / `kCompleted`）+ `continuation_`。

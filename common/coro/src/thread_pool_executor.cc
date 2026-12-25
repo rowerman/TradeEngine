@@ -1,4 +1,5 @@
 #include "te/coro/thread_pool_executor.h"
+#include "te/coro/sync_wait.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -14,13 +15,16 @@ thread_local const ThreadPoolExecutor* g_current_pool = nullptr;
 class WorkerScope {
 public:
     explicit WorkerScope(const ThreadPoolExecutor* pool) noexcept
-        : prev_pool_(g_current_pool) {
+        : prev_pool_(g_current_pool),
+          prev_in_pool_(detail::CurrentThreadInPoolFlag()) {
         g_current_pool = pool;
+        detail::CurrentThreadInPoolFlag() = true;
         ++g_pool_depth;
     }
 
     ~WorkerScope() {
         --g_pool_depth;
+        detail::CurrentThreadInPoolFlag() = prev_in_pool_;
         g_current_pool = prev_pool_;
     }
 
@@ -29,6 +33,7 @@ public:
 
 private:
     const ThreadPoolExecutor* prev_pool_;
+    bool prev_in_pool_;
 };
 
 std::size_t ResolveThreadCount(std::size_t requested) noexcept {

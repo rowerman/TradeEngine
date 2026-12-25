@@ -239,6 +239,11 @@ inline SyncWaitTask<T&> MakeSyncWaitTask(Task<T&>&& task) {
     co_return co_await std::move(task);
 }
 
+inline bool& CurrentThreadInPoolFlag() noexcept {
+    thread_local bool in_pool = false;
+    return in_pool;
+}
+
 }  // namespace detail
 
 /// Blocks the calling thread until `task` completes, then returns its value
@@ -249,10 +254,11 @@ inline SyncWaitTask<T&> MakeSyncWaitTask(Task<T&>&& task) {
 /// WARNING: Do NOT call `SyncWait` from a `ThreadPoolExecutor` worker thread,
 /// a single-threaded `EventLoop` thread, or inside an active coroutine
 /// (`Trampoline` loop) on the same thread. Doing so can cause thread-pool
-/// starvation, self-deadlock, or re-entrant trampoline disruption. (Debug
-/// assertions will be wired in when `ThreadPoolExecutor` is introduced.)
+/// starvation, self-deadlock, or re-entrant trampoline disruption.
 template <typename T>
 T SyncWait(Task<T>&& task) {
+    assert(!detail::CurrentThreadInPoolFlag() &&
+           "SyncWait must not be called on a ThreadPoolExecutor worker thread");
     if (!task.valid() || task.done()) {
         throw std::logic_error(
             "Cannot SyncWait on an empty, moved-from, or completed Task");

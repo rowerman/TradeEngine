@@ -49,7 +49,7 @@
 
 ### [x] F2.1 `SyncWait(Task<T>&&)`
 
-- **目标**：支持 `T`、`void`、`T&` 与 move-only；在 `SyncWaitTask::final_suspend()` 的 `await_suspend()` 中释放 C++20 `std::binary_semaphore`（或持锁 `cv.notify_one()`），杜绝提前销毁栈帧 UAF；文档明确禁止在 `ThreadPoolExecutor`/`EventLoop` 线程内调用（Debug 下可断言）。
+- **目标**：支持 `T`、`void`、`T&` 与 move-only；在 `SyncWaitTask::final_suspend()` 的 `await_suspend()` 中持锁执行 `cv.notify_one()`（替代 `std::binary_semaphore` 避免唤醒即销毁竞态），杜绝提前销毁栈帧 UAF；文档明确禁止在 `ThreadPoolExecutor`/`EventLoop` 线程内调用（Debug 下已接入 `ThreadPoolExecutor` 工作线程断言）。
 - **文件位置**：`include/te/coro/sync_wait.h`
 - **测试验收**：覆盖 `int`、`void`、`int&`、move-only、跨线程恢复与异常透传，TSan 零告警。
 

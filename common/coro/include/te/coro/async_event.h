@@ -75,7 +75,7 @@ public:
     AsyncEvent(AsyncEvent&&) = delete;
     AsyncEvent& operator=(AsyncEvent&&) = delete;
 
-    bool IsSet() const noexcept {
+    [[nodiscard]] bool IsSet() const noexcept {
         return state_.load(std::memory_order_acquire) ==
                static_cast<const void*>(this);
     }

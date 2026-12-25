@@ -110,12 +110,13 @@ void ThreadCache::ReleaseAll() noexcept {
             continue;
         }
 
+        const std::size_t aligned_size = AlignedSizeForIndex(index);
         void* start = nullptr;
         void* end = nullptr;
-        const std::size_t actual = list.PopRange(start, end, list.Size());
+        const std::size_t actual =
+            list.PopRange(start, end, list.Size(), aligned_size);
         if (actual != 0) {
-            central.ReleaseListToSpans(
-                start, AlignedSizeForIndex(index));
+            central.ReleaseListToSpans(start, aligned_size);
         }
     }
 }
@@ -132,7 +133,7 @@ void* ThreadCache::FetchFromCentralCache(
     if (batch_num == list.MaxSize() &&
         batch_num < move_size) {
         list.MaxSize() =
-            std::min(list.MaxSize() + 1, move_size);
+            std::min(list.MaxSize() * 2, move_size);
     }
 
     void* start = nullptr;
@@ -152,7 +153,7 @@ void* ThreadCache::FetchFromCentralCache(
         return start;
     }
 
-    list.PushRange(NextObj(start), end, actual_num - 1);
+    list.PushRange(NextObj(start), end, actual_num - 1, aligned_size);
     return start;
 }
 
@@ -160,10 +161,12 @@ void ThreadCache::ListTooLong(
     FreeList& list,
     std::size_t aligned_size) noexcept {
     const std::size_t max_size = list.MaxSize();
+    const std::size_t return_count =
+        std::max<std::size_t>(1, (max_size + 1) / 2);
     void* start = nullptr;
     void* end = nullptr;
     const std::size_t actual =
-        list.PopRange(start, end, max_size);
+        list.PopRange(start, end, return_count, aligned_size);
     if (actual != 0) {
         CentralCache::GetInstance().ReleaseListToSpans(
             start, aligned_size);
@@ -172,7 +175,7 @@ void ThreadCache::ListTooLong(
     const std::size_t move_size =
         SizeClass::NumMoveSize(aligned_size);
     if (max_size < move_size) {
-        list.MaxSize() = std::min(max_size + 1, move_size);
+        list.MaxSize() = std::min(max_size * 2, move_size);
     }
 }
 

@@ -25,7 +25,7 @@ public:
         const std::size_t aligned_size =
             SizeClass::RoundUp(size == 0 ? 1 : size);
         const std::size_t index = SizeClass::Index(aligned_size);
-        void* const object = free_lists_[index].Pop();
+        void* const object = free_lists_[index].Pop(aligned_size);
         if (object != nullptr) {
             return object;
         }
@@ -41,7 +41,7 @@ public:
             SizeClass::RoundUp(size == 0 ? 1 : size);
         const std::size_t index = SizeClass::Index(aligned_size);
         FreeList& list = free_lists_[index];
-        list.Push(ptr);
+        list.Push(ptr, aligned_size);
         if (list.Size() >= list.MaxSize()) {
             ListTooLong(list, aligned_size);
         }

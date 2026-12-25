@@ -128,6 +128,10 @@ Span* PageCache::SplitSpanLocked(Span* free_span, std::size_t k) {
     assert(k < free_span->num_pages);
     assert(free_span->num_pages < kNumPages);
 
+    if (!page_map_.PrepareRange(free_span->page_id, free_span->num_pages)) {
+        return nullptr;
+    }
+
     Span* const span = NewSpanMetadataLocked();
     if (span == nullptr) {
         return nullptr;

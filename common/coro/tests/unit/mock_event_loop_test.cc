@@ -126,6 +126,9 @@ public:
         for (auto& fn : functors) {
             fn();
         }
+        if (quit_.load(std::memory_order_acquire)) {
+            return did_work;
+        }
 
         std::vector<Functor> due_timers;
         {

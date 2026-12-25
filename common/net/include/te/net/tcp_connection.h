@@ -91,6 +91,8 @@ class TcpConnection : public NonCopyable,
   void ForceClose();
 
   // Thread-safe delayed close using WeakCallback.
+  // Note: transitions state to kDisconnecting immediately, so subsequent
+  // Send() and Shutdown() calls during the delay window become no-ops.
   void ForceCloseWithDelay(double seconds);
 
   // Thread-safe read flow control.

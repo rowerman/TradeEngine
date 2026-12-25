@@ -48,6 +48,7 @@ TcpServer::TcpServer(EventLoop* loop, const InetAddress& listen_addr,
 }
 
 TcpServer::~TcpServer() {
+  loop_->AssertInLoopThread();
   alive_->store(false, std::memory_order_release);
   LOG_TRACE << "TcpServer::~TcpServer [" << name_ << "] destructing";
 

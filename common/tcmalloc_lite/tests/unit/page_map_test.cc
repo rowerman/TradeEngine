@@ -10,10 +10,10 @@
 #include <type_traits>
 
 #include <sys/mman.h>
+#include <unordered_map>
 
 namespace {
 
-using te::mem::internal::HashPageMap;
 using te::mem::internal::kPageShift;
 using te::mem::internal::kPageSize;
 using te::mem::internal::PageId;
@@ -21,6 +21,63 @@ using te::mem::internal::PageMap;
 using te::mem::internal::RadixPageMap;
 using te::mem::internal::SetMmapHookForTesting;
 using te::mem::internal::Span;
+
+// Local reference implementation kept for transition-layer parity tests.
+class HashPageMap {
+public:
+    void Set(PageId id, Span* span) {
+        if (span == nullptr) {
+            Erase(id);
+            return;
+        }
+        entries_[id] = span;
+    }
+
+    void UpdateExisting(PageId id, Span* span) noexcept {
+        const auto it = entries_.find(id);
+        if (it != entries_.end()) {
+            it->second = span;
+        }
+    }
+
+    Span* Get(PageId id) const noexcept {
+        const auto it = entries_.find(id);
+        return it == entries_.end() ? nullptr : it->second;
+    }
+
+    void Erase(PageId id) noexcept {
+        entries_.erase(id);
+    }
+
+    void SetRange(PageId start, std::size_t num_pages, Span* span) {
+        PageId id = start;
+        for (std::size_t remaining = num_pages; remaining != 0; --remaining) {
+            Set(id, span);
+            if (id == std::numeric_limits<PageId>::max()) {
+                break;
+            }
+            ++id;
+        }
+    }
+
+    void EraseRange(PageId start, std::size_t num_pages) noexcept {
+        PageId id = start;
+        for (std::size_t remaining = num_pages; remaining != 0; --remaining) {
+            Erase(id);
+            if (id == std::numeric_limits<PageId>::max()) {
+                break;
+            }
+            ++id;
+        }
+    }
+
+    std::size_t Size() const noexcept {
+        return entries_.size();
+    }
+
+private:
+    std::unordered_map<PageId, Span*> entries_;
+};
 
 int g_failures = 0;
 

@@ -100,10 +100,11 @@ public:
 
         AsyncLockGuard& operator=(AsyncLockGuard&& other) noexcept {
             if (this != &other) {
-                if (mutex_ != nullptr) {
-                    mutex_->Unlock();
+                AsyncMutex* old =
+                    std::exchange(mutex_, std::exchange(other.mutex_, nullptr));
+                if (old != nullptr) {
+                    old->Unlock();
                 }
-                mutex_ = std::exchange(other.mutex_, nullptr);
             }
             return *this;
         }

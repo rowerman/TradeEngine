@@ -49,6 +49,7 @@ class ThreadPool : public NonCopyable {
   Task thread_init_callback_;
   std::size_t max_queue_size_;
   State state_;
+  std::size_t expected_threads_{0};
   std::vector<std::unique_ptr<Thread>> threads_;
 };
 

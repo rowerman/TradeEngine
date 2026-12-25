@@ -159,8 +159,7 @@ private:
             std::exception_ptr error;
             {
                 std::lock_guard<std::mutex> lock(scope_->mu_);
-                if (scope_->has_error_) {
-                    scope_->has_error_ = false;
+                if (scope_->first_error_) {
                     error = std::exchange(scope_->first_error_, nullptr);
                 }
             }
@@ -177,8 +176,7 @@ private:
         std::coroutine_handle<> to_resume{};
         {
             std::lock_guard<std::mutex> lock(mu_);
-            if (ex && !has_error_) {
-                has_error_ = true;
+            if (ex && !first_error_) {
                 first_error_ = std::move(ex);
             }
             assert(active_ > 0 && "AsyncScope active count underflow");
@@ -193,7 +191,6 @@ private:
     mutable std::mutex mu_;
     std::size_t active_ = 0;
     std::coroutine_handle<> waiter_{};
-    bool has_error_ = false;
     std::exception_ptr first_error_{};
 };
 

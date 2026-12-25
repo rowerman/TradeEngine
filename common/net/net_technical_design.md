@@ -21,7 +21,7 @@
 
 | 架构层次 | 核心技术方案 | 关键设计考量 |
 | :--- | :--- | :--- |
-| 开发语言与构建 | C++17（兼容 C++20）+ CMake + GoogleTest | 零 Boost；`PRIVATE` `-Wall -Wextra -Wpedantic -Werror`；ASan/TSan（含 `setarch x86_64 -R`） |
+| 开发语言与构建 | C++17（兼容 C++20）+ CMake + 无框架独立测试可执行文件 | 零 Boost；`PRIVATE` `-Wall -Wextra -Wpedantic -Werror`；ASan/TSan（含 `setarch x86_64 -R`） |
 | 基础工具层 | `NonCopyable`、`Timestamp`、`Thread`、`CountDownLatch`、`ThreadPool`、`BlockingQueue`、`WeakCallback`、`Singleton`、`ThreadLocal` | 替换 muduo 对 `boost::any`、`boost::operators`、`boost::circular_buffer` 的依赖（零 Boost） |
 | 异步日志层 | `FileUtil` + `LogFile`（按大小/按天滚动）+ 双缓冲 `AsyncLogging` | `stop()` 加锁唤醒并**排空剩余缓冲**；`LogFile` 支持同秒多次滚动后缀；直接用 `::gethostname`/`::getpid` |
 | 事件驱动层 | `Channel` + `Poller`（`EPollPoller` + `PollPoller`）+ `EventLoop`（含 `IgnoreSigPipe`） | `eventfd` 跨线程 `Wakeup()`；`timerfd(CLOCK_MONOTONIC)` + 单调时钟驱动 `TimerQueue`；提供 `LoopOnce(timeout_ms)` 支持混合轮询 |

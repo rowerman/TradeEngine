@@ -9,6 +9,18 @@
 #include <cstring>
 #include <mutex>
 
+#if defined(__SANITIZE_ADDRESS__)
+#define TE_TCMALLOC_LITE_COMMON_ADDRESS_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define TE_TCMALLOC_LITE_COMMON_ADDRESS_SANITIZER 1
+#endif
+#endif
+
+#if defined(TE_TCMALLOC_LITE_COMMON_ADDRESS_SANITIZER)
+#include <sanitizer/asan_interface.h>
+#endif
+
 namespace te::mem::internal {
 
 inline constexpr std::size_t kMaxBytes = 256 * 1024;
@@ -111,37 +123,58 @@ private:
 };
 
 inline void* NextObj(void* obj) noexcept {
+#if defined(TE_TCMALLOC_LITE_COMMON_ADDRESS_SANITIZER)
+    ASAN_UNPOISON_MEMORY_REGION(obj, sizeof(void*));
+#endif
     void* next = nullptr;
     std::memcpy(&next, obj, sizeof(next));
     return next;
 }
 
 inline void SetNextObj(void* obj, void* next) noexcept {
+#if defined(TE_TCMALLOC_LITE_COMMON_ADDRESS_SANITIZER)
+    ASAN_UNPOISON_MEMORY_REGION(obj, sizeof(void*));
+#endif
     std::memcpy(obj, &next, sizeof(next));
 }
 
 class FreeList {
 public:
-    void Push(void* obj) noexcept {
+    void Push(void* obj, std::size_t obj_size = 0) noexcept {
         if (obj == nullptr) {
             return;
         }
         SetNextObj(obj, free_list_);
         free_list_ = obj;
         ++size_;
+#if defined(TE_TCMALLOC_LITE_COMMON_ADDRESS_SANITIZER)
+        if (obj_size > 0) {
+            ASAN_POISON_MEMORY_REGION(obj, obj_size);
+        }
+#else
+        (void)obj_size;
+#endif
     }
 
-    void* Pop() noexcept {
+    void* Pop(std::size_t obj_size = 0) noexcept {
         if (free_list_ == nullptr) {
             return nullptr;
         }
         void* const obj = free_list_;
         free_list_ = NextObj(obj);
         --size_;
+#if defined(TE_TCMALLOC_LITE_COMMON_ADDRESS_SANITIZER)
+        if (obj_size > 0) {
+            ASAN_UNPOISON_MEMORY_REGION(obj, obj_size);
+        }
+#else
+        (void)obj_size;
+#endif
         return obj;
     }
 
-    void PushRange(void* start, void* end, std::size_t n) noexcept {
+    void PushRange(void* start, void* end, std::size_t n,
+                   std::size_t obj_size = 0) noexcept {
         assert(start != nullptr);
         assert(end != nullptr);
         assert(n > 0);
@@ -149,11 +182,24 @@ public:
             return;
         }
         SetNextObj(end, free_list_);
+#if defined(TE_TCMALLOC_LITE_COMMON_ADDRESS_SANITIZER)
+        if (obj_size > 0) {
+            void* current = start;
+            for (std::size_t i = 0; i < n; ++i) {
+                void* const next = NextObj(current);
+                ASAN_POISON_MEMORY_REGION(current, obj_size);
+                current = next;
+            }
+        }
+#else
+        (void)obj_size;
+#endif
         free_list_ = start;
         size_ += n;
     }
 
-    std::size_t PopRange(void*& start, void*& end, std::size_t n) noexcept {
+    std::size_t PopRange(void*& start, void*& end, std::size_t n,
+                         std::size_t obj_size = 0) noexcept {
         start = nullptr;
         end = nullptr;
         if (free_list_ == nullptr || n == 0) {
@@ -165,6 +211,11 @@ public:
         std::size_t actual = 1;
         while (actual < n) {
             void* const next = NextObj(end);
+#if defined(TE_TCMALLOC_LITE_COMMON_ADDRESS_SANITIZER)
+            if (obj_size > 0) {
+                ASAN_UNPOISON_MEMORY_REGION(end, obj_size);
+            }
+#endif
             if (next == nullptr) {
                 break;
             }
@@ -173,6 +224,13 @@ public:
         }
 
         free_list_ = NextObj(end);
+#if defined(TE_TCMALLOC_LITE_COMMON_ADDRESS_SANITIZER)
+        if (obj_size > 0) {
+            ASAN_UNPOISON_MEMORY_REGION(end, obj_size);
+        }
+#else
+        (void)obj_size;
+#endif
         size_ -= actual;
         SetNextObj(end, nullptr);
         return actual;

@@ -219,6 +219,12 @@ void AsyncLogging::WriteBuffers(LogFile& output,
 
 void AsyncLogging::RotateCurrentBuffer(std::vector<BufferPtr>& queued_buffers) {
   if (current_buffer_ != nullptr && current_buffer_->Length() > 0) {
+    if (max_buffers_to_write_ > 0 &&
+        queued_buffers.size() >= max_buffers_to_write_) {
+      // Bound producer-side memory during severe disk stalls.
+      current_buffer_->Reset();
+      return;
+    }
     queued_buffers.push_back(std::move(current_buffer_));
   }
   current_buffer_ = std::move(next_buffer_);

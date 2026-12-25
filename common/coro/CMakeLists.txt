@@ -28,7 +28,8 @@ endif()
 
 set(_te_coro_probe_dir "${CMAKE_CURRENT_BINARY_DIR}/cmake_probe")
 set(_te_coro_probe_src "${_te_coro_probe_dir}/check_coroutine.cc")
-file(WRITE "${_te_coro_probe_src}" [=[
+if(NOT DEFINED TE_CORO_HAS_COROUTINE)
+    file(WRITE "${_te_coro_probe_src}" [=[
 #include <coroutine>
 
 struct Probe {
@@ -55,18 +56,19 @@ int main() {
 }
 ]=])
 
-try_compile(TE_CORO_HAS_COROUTINE
-    "${_te_coro_probe_dir}"
-    "${_te_coro_probe_src}"
-    CXX_STANDARD 20
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-    OUTPUT_VARIABLE _te_coro_probe_output
-)
-if(NOT TE_CORO_HAS_COROUTINE)
-    unset(TE_CORO_HAS_COROUTINE CACHE)
-    message(FATAL_ERROR
-        "C++20 <coroutine> support is required to build te_coro.\n${_te_coro_probe_output}")
+    try_compile(TE_CORO_HAS_COROUTINE
+        "${_te_coro_probe_dir}"
+        "${_te_coro_probe_src}"
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        OUTPUT_VARIABLE _te_coro_probe_output
+    )
+    if(NOT TE_CORO_HAS_COROUTINE)
+        unset(TE_CORO_HAS_COROUTINE CACHE)
+        message(FATAL_ERROR
+            "C++20 <coroutine> support is required to build te_coro.\n${_te_coro_probe_output}")
+    endif()
 endif()
 
 set(THREADS_PREFER_PTHREAD_FLAG ON)
@@ -83,8 +85,8 @@ target_include_directories(te_coro_headers
 target_link_libraries(te_coro_headers INTERFACE Threads::Threads)
 
 if(TE_CORO_SANITIZER_COMPILE_OPTIONS)
-    target_compile_options(te_coro_headers INTERFACE ${TE_CORO_SANITIZER_COMPILE_OPTIONS})
-    target_link_options(te_coro_headers INTERFACE ${TE_CORO_SANITIZER_LINK_OPTIONS})
+    target_compile_options(te_coro_headers INTERFACE $<BUILD_INTERFACE:${TE_CORO_SANITIZER_COMPILE_OPTIONS}>)
+    target_link_options(te_coro_headers INTERFACE $<BUILD_INTERFACE:${TE_CORO_SANITIZER_LINK_OPTIONS}>)
 endif()
 
 add_library(te_coro STATIC
@@ -94,12 +96,17 @@ add_library(te_coro STATIC
 add_library(te::coro ALIAS te_coro)
 set_target_properties(te_coro PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_features(te_coro PUBLIC cxx_std_20)
-target_link_libraries(te_coro PUBLIC te_coro_headers Threads::Threads)
-target_compile_options(te_coro PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(te_coro PUBLIC te_coro_headers)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(te_coro PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
 
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     include(CTest)
 endif()
 if((CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND BUILD_TESTING) OR TE_CORO_BUILD_TESTS)
+    if(TE_CORO_BUILD_TESTS)
+        enable_testing()
+    endif()
     add_subdirectory(tests)
 endif()

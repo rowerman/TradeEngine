@@ -11,6 +11,8 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdio>
+#include <exception>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -82,7 +84,12 @@ void Thread::Start() {
       if (state->func) {
         state->func();
       }
+    } catch (const std::exception& ex) {
+      std::fprintf(stderr, "te::net::Thread[%s] uncaught exception: %s\n",
+                   state->name.c_str(), ex.what());
     } catch (...) {
+      std::fprintf(stderr, "te::net::Thread[%s] uncaught unknown exception\n",
+                   state->name.c_str());
     }
   });
 

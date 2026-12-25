@@ -258,7 +258,7 @@ void BenchPingPongSymmetricTransfer(const BenchConfig& cfg) {
     // optimize raw symmetric transfer; skip deep raw loop there if trampoline
     // mode is active to avoid stack overflow.
 #if TE_CORO_USE_TRAMPOLINE
-    const std::size_t hops = cfg.smoke ? 2000 : 2000;
+    const std::size_t hops = 2000;
 #else
     const std::size_t hops = cfg.pingpong_hops;
 #endif

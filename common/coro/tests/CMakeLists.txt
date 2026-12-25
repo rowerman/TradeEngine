@@ -79,7 +79,7 @@ set_target_properties(te_coro_bench PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(te_coro_bench PRIVATE te::coro)
 target_compile_options(te_coro_bench PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
-if(TE_CORO_ENABLE_TSAN)
+if(TE_CORO_ENABLE_TSAN AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
     add_test(NAME te_coro_smoke_test COMMAND setarch x86_64 -R $<TARGET_FILE:te_coro_smoke_test>)
     add_test(NAME te_coro_task_test COMMAND setarch x86_64 -R $<TARGET_FILE:te_coro_task_test>)
     add_test(NAME te_coro_task_trampoline_test COMMAND setarch x86_64 -R $<TARGET_FILE:te_coro_task_trampoline_test>)
