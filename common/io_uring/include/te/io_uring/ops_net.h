@@ -78,6 +78,9 @@ constexpr std::uint32_t ToPollAddFlagBits(PollAddFlag flag) noexcept {
   return static_cast<std::uint32_t>(flag);
 }
 
+inline constexpr std::uint32_t kPollAddMulti =
+    ToPollAddFlagBits(PollAddFlag::kMulti);
+
 // Public, kernel-header-independent SQE `ioprio` bits for IORING_OP_ACCEPT
 // matching Linux IORING_ACCEPT_MULTISHOT (verified via static_assert in
 // src/ops_net.cc).
@@ -148,9 +151,9 @@ inline void PrepAccept(Sqe* sqe, int fd, struct sockaddr* addr,
 //
 // Lifetime contract: one SQE accepts many connections. Keep the listener fd
 // (and this SQE's user_data context) alive until a CQE with
-// `CqeView::HasMore() == false` is reaped. To stop accepting, submit
-// `PrepCancel()` targeting the same user_data and reap the final CQE, which
-// reports `-ECANCELED` with `HasMore() == false`.
+// `CqeView::HasMore() == false` is reaped. That final CQE reports
+// `-ECANCELED` (after `PrepCancel()`) or a fatal error. To stop accepting,
+// submit `PrepCancel()` targeting the same user_data and reap the final CQE.
 inline void PrepMultishotAccept(Sqe* sqe, int fd,
                                 std::uint32_t accept_flags = 0,
                                 std::uint64_t user_data = 0) noexcept {
@@ -233,7 +236,7 @@ inline void PrepClose(Sqe* sqe, int fd, std::uint64_t user_data = 0) noexcept {
 // documented as "word-reversed for BE", so on big-endian hosts the two 16-bit
 // half-words are swapped internally here (a no-op on little-endian), matching
 // Linux `swahw32` / liburing `__io_uring_prep_poll_mask`. `sqe->len` is left
-// at 0 for one-shot polling (multishot command flags are a separate feature).
+// at 0 for one-shot polling (use `PrepMultishotPollAdd()` for multishot).
 inline void PrepPollAdd(Sqe* sqe, int fd, std::uint32_t events,
                         std::uint64_t user_data = 0) noexcept {
   if (sqe == nullptr) {
@@ -260,9 +263,9 @@ inline void PrepPollAdd(Sqe* sqe, int fd, std::uint32_t events,
 //
 // Lifetime contract: one SQE produces repeated readiness CQEs while
 // `CqeView::HasMore() == true`. Keep the polled fd alive and unmodified until
-// a CQE with `CqeView::HasMore() == false` is reaped. Cancel with
-// `PrepCancel()` or `PrepPollRemove()` targeting the same user_data and reap
-// the final CQE (`-ECANCELED`, `HasMore() == false`).
+// a CQE with `CqeView::HasMore() == false` is reaped. That final CQE reports
+// `-ECANCELED` (after cancel) or a fatal error. Cancel with `PrepCancel()` or
+// `PrepPollRemove()` targeting the same user_data and reap the final CQE.
 inline void PrepMultishotPollAdd(Sqe* sqe, int fd, std::uint32_t events,
                                  std::uint64_t user_data = 0) noexcept {
   if (sqe == nullptr) {

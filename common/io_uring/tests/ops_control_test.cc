@@ -1,8 +1,8 @@
 #include "te/io_uring/ops_control.h"
 
 // Verify public header does not leak <linux/io_uring.h>, IORING_TIMEOUT_*,
-// IORING_LINK_TIMEOUT_UPDATE, IORING_ASYNC_CANCEL_*, IORING_OP_*, or IOSQE_*
-// macros.
+// IORING_LINK_TIMEOUT_UPDATE, IORING_ASYNC_CANCEL_*, IORING_OP_*,
+// IORING_MSG_RING_*, or IOSQE_* macros.
 #if defined(LINUX_IO_URING_H) || defined(IORING_TIMEOUT_ABS) ||          \
     defined(IORING_TIMEOUT_BOOTTIME) ||                                  \
     defined(IORING_TIMEOUT_REALTIME) ||                                  \
@@ -595,7 +595,7 @@ struct MsgRingEndpointResult {
   std::uint32_t acked = 0;
 };
 
-MsgRingEndpointResult RunMsgRingEndpoint(std::unique_ptr<IoUring> ring,
+MsgRingEndpointResult RunMsgRingEndpoint(IoUring* ring,
                                          const MsgRingEndpointConfig& cfg) {
   constexpr std::uint32_t kMessages = 10000;
   constexpr std::uint32_t kBatch = 32;
@@ -623,6 +623,7 @@ MsgRingEndpointResult RunMsgRingEndpoint(std::unique_ptr<IoUring> ring,
           TE_CHECK(received[seq] == 0);
           TE_CHECK(cqe_buf[i].res() ==
                    static_cast<std::int32_t>(cfg.recv_res_base | seq));
+          TE_CHECK(cqe_buf[i].flags() == 0);
           received[seq] = 1;
           ++received_count;
         } else if (tag == cfg.send_ack_ud_base) {
@@ -725,11 +726,11 @@ void TestMsgRingCrossRingBidirectional() {
 
   MsgRingEndpointResult res_a;
   MsgRingEndpointResult res_b;
-  std::thread thread_a([ring = std::move(ring_a), cfg_a, &res_a]() mutable {
-    res_a = RunMsgRingEndpoint(std::move(ring), cfg_a);
+  std::thread thread_a([ring = ring_a.get(), cfg_a, &res_a]() {
+    res_a = RunMsgRingEndpoint(ring, cfg_a);
   });
-  std::thread thread_b([ring = std::move(ring_b), cfg_b, &res_b]() mutable {
-    res_b = RunMsgRingEndpoint(std::move(ring), cfg_b);
+  std::thread thread_b([ring = ring_b.get(), cfg_b, &res_b]() {
+    res_b = RunMsgRingEndpoint(ring, cfg_b);
   });
   thread_a.join();
   thread_b.join();

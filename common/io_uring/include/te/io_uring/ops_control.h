@@ -213,6 +213,12 @@ constexpr bool HasMsgRingFlag(MsgRingFlag flags, MsgRingFlag flag) noexcept {
 // - sender ring receives the MSG_RING request's own CQE with
 //   CQE.user_data = `user_data`.
 //
+// `target_ring_fd` MUST remain open until the sender's MSG_RING SQE
+// completes. `MsgRingFlag::kFlagsPass` reads the target CQE flags from
+// `sqe->file_index` (not parameterized by `PrepMsgRing`, which leaves
+// `file_index` as 0). `MsgRingFlag::kCqeSkip` does not apply to
+// `IORING_MSG_DATA`.
+//
 // Callers MUST verify `ring.SupportsOpcode(Opcode::kMsgRing)` (via
 // CapabilityProbe / IoUring::SupportsOpcode) before relying on this helper;
 // older kernels reject IORING_OP_MSG_RING with -EINVAL.

@@ -252,6 +252,10 @@ struct IoUring::Impl {
   }
 
   StatusOr<int> SubmitSq(std::uint32_t to_submit) {
+    if (to_submit == 0) {
+      return 0;
+    }
+
     if (sqpoll_enabled) {
       if (!SqPollNeedsWakeup()) {
         return static_cast<int>(to_submit);
@@ -264,10 +268,6 @@ struct IoUring::Impl {
         return detail::ErrnoToStatus(ret, "io_uring_enter(SQ_WAKEUP)");
       }
       return static_cast<int>(to_submit);
-    }
-
-    if (to_submit == 0) {
-      return 0;
     }
 
     std::uint32_t remaining = to_submit;

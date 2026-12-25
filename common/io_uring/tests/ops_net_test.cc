@@ -279,7 +279,12 @@ void TestSqePreparationAndNullSafety() {
   expected.opcode = ToKernelOpcode(Opcode::kPollAdd);
   expected.fd = 10;
   expected.len = 0;
-  expected.poll32_events = events;
+  std::uint32_t expected_one_shot_events = events;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  expected_one_shot_events =
+      (expected_one_shot_events >> 16) | (expected_one_shot_events << 16);
+#endif
+  expected.poll32_events = expected_one_shot_events;
   expected.user_data = 0x16ULL;
   TE_CHECK(std::memcmp(&sqe, &expected, sizeof(Sqe)) == 0);
 
@@ -616,7 +621,7 @@ void TestLoopbackTcpFlow() {
     TE_CHECK(cqes[0].res() == 0);
   }
 
-  // PrepClose closes the accepted direct fd; release RAII ownership first.
+  // PrepClose closes the regular accepted fd; release RAII ownership first.
   {
     const int fd_to_close = accepted_fd.Release();
     Sqe* close_sqe = ring->GetSqe();
@@ -787,8 +792,7 @@ void TestLiveMultishotPoll() {
     const auto cqes = WaitAndReap(*ring, 1, RemainingUntil(cancel_deadline));
     const CqeView& cqe = cqes[0];
     if (cqe.user_data() == kRemoveUd) {
-      TE_CHECK(cqe.res() == 0 || cqe.res() == -ENOENT ||
-               cqe.res() == -EALREADY);
+      TE_CHECK(cqe.res() == 0 || IsBenignCancelResult(cqe.res()));
       saw_remove = true;
     } else if (cqe.user_data() == kPollUd) {
       if (cqe.HasMore()) {

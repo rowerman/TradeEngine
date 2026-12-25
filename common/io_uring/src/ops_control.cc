@@ -77,12 +77,16 @@ static_assert(ToMsgRingCommand(MsgRingCommand::kSendFd) == IORING_MSG_SEND_FD,
               "MsgRingCommand::kSendFd must match IORING_MSG_SEND_FD");
 
 // Verify every public MsgRingFlag value matches <linux/io_uring.h>.
+#ifdef IORING_MSG_RING_CQE_SKIP
 static_assert(ToMsgRingFlagBits(MsgRingFlag::kCqeSkip) ==
                   IORING_MSG_RING_CQE_SKIP,
               "MsgRingFlag::kCqeSkip must match IORING_MSG_RING_CQE_SKIP");
+#endif
+#ifdef IORING_MSG_RING_FLAGS_PASS
 static_assert(ToMsgRingFlagBits(MsgRingFlag::kFlagsPass) ==
                   IORING_MSG_RING_FLAGS_PASS,
               "MsgRingFlag::kFlagsPass must match IORING_MSG_RING_FLAGS_PASS");
+#endif
 
 bool IsBenignCancelResult(std::int32_t cqe_res) noexcept {
   return cqe_res == -ENOENT || cqe_res == -EALREADY;

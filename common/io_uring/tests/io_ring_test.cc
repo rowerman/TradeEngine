@@ -640,12 +640,15 @@ void TestSqPollZeroEnterAndWakeup() {
     Sqe* sqe_write = ring.GetSqe();
     TE_CHECK(sqe_write != nullptr);
     PrepWrite(sqe_write, fds[1], payload,
-              static_cast<std::uint32_t>(kPayloadLen), 0, ud_write);
+              static_cast<std::uint32_t>(kPayloadLen), kCurrentFileOffset,
+              ud_write);
+    sqe_write->flags |= ToSqeFlagBits(SqeFlag::kIoLink);
 
     Sqe* sqe_read = ring.GetSqe();
     TE_CHECK(sqe_read != nullptr);
     PrepRead(sqe_read, fds[0], read_buf,
-             static_cast<std::uint32_t>(kPayloadLen), 0, ud_read);
+             static_cast<std::uint32_t>(kPayloadLen), kCurrentFileOffset,
+             ud_read);
 
     auto sub = ring.Submit();
     TE_CHECK(sub.ok());
@@ -714,7 +717,13 @@ void TestSqPollZeroEnterAndWakeup() {
       static_cast<unsigned long long>(enters));
 
   // (b) Idle-sleep wakeup recovery test.
-  std::this_thread::sleep_for(std::chrono::milliseconds{80});
+  const auto sleep_deadline =
+      SteadyClock::now() + std::chrono::milliseconds{200};
+  while (!IoUringTestAccess::SqPollNeedsWakeup(ring)) {
+    TE_CHECK(SteadyClock::now() < sleep_deadline &&
+             "timed out waiting for SQPOLL thread to sleep");
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+  }
   IoUringTestAccess::ResetEnterCallCount(ring);
   Sqe* wake_sqe = ring.GetSqe();
   TE_CHECK(wake_sqe != nullptr);
@@ -723,13 +732,13 @@ void TestSqPollZeroEnterAndWakeup() {
   TE_CHECK(wake_sub.ok());
   TE_CHECK(*wake_sub == 1);
   const std::uint64_t wake_enters = IoUringTestAccess::EnterCallCount(ring);
+  TE_CHECK(wake_enters > 0 && "expected SQ_WAKEUP enter for sleeping SQPOLL");
   const std::int32_t wake_res = wait_nop(0xD000ULL);
   TE_CHECK(wake_res == 0);
   TE_CHECK(IoUringTestAccess::EnterCallCount(ring) == wake_enters);
   std::printf(
-      "SQPOLL idle-wakeup test: res=%d, wakeup enter_calls=%llu (%s)\n",
-      wake_res, static_cast<unsigned long long>(wake_enters),
-      wake_enters > 0 ? "wakeup syscall used" : "no wakeup syscall needed");
+      "SQPOLL idle-wakeup test: res=%d, wakeup enter_calls=%llu\n",
+      wake_res, static_cast<unsigned long long>(wake_enters));
 
   (void)::close(fds[0]);
   (void)::close(fds[1]);
