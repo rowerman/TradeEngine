@@ -103,7 +103,7 @@
 
 ## Phase 4：协议对照、Fuzz 边界与性能基准
 
-### [ ] F4.1 `gateway` 订单/行情协议语义等价对照测试
+### [x] F4.1 `gateway` 订单/行情协议语义等价对照测试
 
 - **目标**：不修改 `trade_engine/gateway` 源码，在测试中映射订单消息及 `md_wire.h` 三帧聚合 L2 快照（`SnapshotBegin`/`SnapshotLevel`/`SnapshotEnd`）与 SBE 单帧重复组的**字段级语义等价性**（不混淆 IEEE CRC32 与 CRC32C）。
 - **文件位置**：`common/sbe/tests/gateway_wire_compare_test.cc`
