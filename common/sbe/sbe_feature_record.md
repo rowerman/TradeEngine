@@ -37,7 +37,7 @@
 - **文件位置**：`include/te/sbe/fixed_block.h`
 - **测试验收**：验证越界读写均返回 `kTruncated`/`kOverflow` 且不污染尾部哨兵字节；极端 `offset = SIZE_MAX` 不回绕。
 
-### [ ] F1.3 字段描述器、定长字符数组与 `ScaledDecimal<Scale>`
+### [x] F1.3 字段描述器、定长字符数组与 `ScaledDecimal<Scale>`
 
 - **目标**：实现 `FieldDesc<Offset, T, SinceVersion, DefaultValue>`（含编译期默认值参数）；定长 ASCII 字符串仅裁剪**尾部** `\0`/空格；`ScaledDecimal<Scale>` 提供无异常转换/加减及返回 `Result` 的 `__extension__ __int128` 乘除（含除零/溢出检查与明确向零/四舍五入策略）。
 - **文件位置**：`include/te/sbe/fields.h`
