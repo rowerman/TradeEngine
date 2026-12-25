@@ -43,7 +43,7 @@
 - **文件位置**：`include/te/sbe/fields.h`
 - **测试验收**：覆盖中间含空格字符数组保留、`ScaledDecimal` 乘除溢出与除零拦截。
 
-### [ ] F1.4 `BitSetView<Bits>` 零拷贝位域标志
+### [x] F1.4 `BitSetView<Bits>` 零拷贝位域标志
 
 - **目标**：支持 8/16/32/64 位编译期位域标志读写，直接映射字节序安全的整数槽位。
 - **文件位置**：`include/te/sbe/bit_set.h`
