@@ -121,7 +121,7 @@
 - **文件位置**：`common/io_uring/adapters/net_io_uring_poller.h`
 - **测试验收**：跑通 `common/net` 关键 `EventLoop`/TCP/Timer 回归用例，含高频建连销毁零 UAF。
 
-### [ ] F4.2 异步 WAL 写入器演示组件（`AsyncWalWriter`）
+### [x] F4.2 异步 WAL 写入器演示组件（`AsyncWalWriter`）
 
 - **目标**：批量 `Write + Link Fdatasync` 追加写封装，**显式检测并循环补写短写残余字节**后才提交下一批刷盘。
 - **文件位置**：`common/io_uring/tests/support/async_wal_writer.h`
