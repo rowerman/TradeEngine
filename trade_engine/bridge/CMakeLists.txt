@@ -286,4 +286,33 @@ if(TRADEBRIDGE_BUILD_TESTING)
   enable_testing()
   find_package(GTest CONFIG REQUIRED)
   add_subdirectory(tests)
+  if(TARGET te::net AND TARGET te::coro)
+    add_executable(
+      net_coro_integration_test
+      tests/net_coro_integration_test.cc
+    )
+    target_compile_features(net_coro_integration_test PRIVATE cxx_std_20)
+    target_link_libraries(
+      net_coro_integration_test
+      PRIVATE
+        te::net
+        te::coro
+        GTest::gtest_main
+    )
+    target_compile_options(
+      net_coro_integration_test
+      PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+    )
+    add_test(NAME net_coro_integration_test COMMAND net_coro_integration_test)
+    set_tests_properties(
+      net_coro_integration_test
+      PROPERTIES
+        LABELS integration
+        TIMEOUT 60
+    )
+  endif()
 endif()

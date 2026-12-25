@@ -104,7 +104,7 @@
 
 ## Phase 4：联合示例、全链路回归与压测报告汇总
 
-### \[ \] I4.1 `common/net` ↔ `common/coro` 真实 `EventLoop` 联调示例
+### \[x\] I4.1 `common/net` ↔ `common/coro` 真实 `EventLoop` 联调示例
 
 * **目标**：在测试工程中将 `te::net::EventLoop` 包装为 `te::coro::Executor`（补齐 `coro` F4.2 的 `MockEventLoop`），跑通 `co_await` 版异步 TCP Echo 与定时任务示例。
 * **测试验收**：ASan/TSan 零告警，确保 `common/net` 与 `common/coro` 无任何相互 `#include`。
