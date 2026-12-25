@@ -81,7 +81,7 @@
 
 ## Phase 3：网络异步 I/O 与高级内核特性
 
-### [ ] F3.1 网络异步 I/O（`Accept`/`Connect`/`Send`/`Recv`/`Close`/`PollAdd`）
+### [x] F3.1 网络异步 I/O（`Accept`/`Connect`/`Send`/`Recv`/`Close`/`PollAdd`）
 
 - **目标**：封装基础 Socket 异步操作与 `IORING_OP_POLL_ADD`/`POLL_REMOVE`，覆盖 `poll32_events` 字段与 `EAGAIN`/`ECONNRESET`/`EPIPE` 语义。
 - **文件位置**：`include/te/io_uring/ops_net.h`
