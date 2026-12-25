@@ -59,7 +59,7 @@
 - **文件位置**：`include/te/sbe/repeating_group.h`
 - **测试验收**：0/1/100 项往返、`num_in_group = 65535` 恶包拦截、嵌套 2 级与超深（>8 级）返回 `kMaxDepthExceeded`。
 
-### [ ] F2.2 `VarDataReader` / `Writer` 变长字节槽
+### [x] F2.2 `VarDataReader` / `Writer` 变长字节槽
 
 - **目标**：支持 2B/4B 长度前缀零拷贝视图，严格用减法校验 `len <= Remaining()` 防 32 位游标溢出。
 - **文件位置**：`include/te/sbe/var_data.h`
