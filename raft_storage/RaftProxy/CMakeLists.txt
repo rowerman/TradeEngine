@@ -891,6 +891,13 @@ if(RAFTPROXY_ENABLE_TELEMETRY)
   set_tests_properties(raftproxy_telemetry_test PROPERTIES TIMEOUT 30)
 endif()
 
+add_executable(coro_migration_bench
+  tests/bench/coro_migration_bench.cc
+)
+target_link_libraries(coro_migration_bench PRIVATE
+  raftproxy_coro
+)
+
 if(RAFTPROXY_ENABLE_FULL_CLUSTER_TEST)
   add_executable(full_cluster_txn_test
     tests/integration/full_cluster_txn_test.cc

@@ -91,7 +91,7 @@
 * **文件位置**：`raft_storage/RaftProxy/src/server/proxy_server.cc` 及相关协程调用文件
 * **测试验收**：`RaftProxy` 全部单测与集成测试（含 MVCC 2PC、优雅停机排空）100% 通过，ASan/TSan（`setarch x86_64 -R`）零告警。
 
-### \[ \] I3.3 `RaftProxy` 迁移前后并发性能对比
+### \[x\] I3.3 `RaftProxy` 迁移前后并发性能对比
 
 * **目标**：对比迁移前后在并发 KV 读写 / 2PC 事务场景下的吞吐（QPS）、P50/P99 延迟与内存占用。
 * **测试验收**：产出可复现的对比数据表格。
