@@ -87,7 +87,7 @@
 - **文件位置**：`include/te/io_uring/ops_net.h`
 - **测试验收**：回环 TCP 全流程收发与半关闭（`SHUT_WR`）验证。
 
-### [ ] F3.2 多发接收/监听（`IORING_ACCEPT_MULTISHOT` 与 `POLL_ADD + IORING_POLL_ADD_MULTI`）
+### [x] F3.2 多发接收/监听（`IORING_ACCEPT_MULTISHOT` 与 `POLL_ADD + IORING_POLL_ADD_MULTI`）
 
 - **目标**：使用正确 UAPI 标志 `IORING_OP_POLL_ADD` + `sqe->len |= IORING_POLL_ADD_MULTI`（不存在 `IORING_OP_POLL_MULTISHOT`）以及 `IORING_ACCEPT_MULTISHOT`，按 `CqeView::HasMore()` 驱动生命周期。
 - **文件位置**：`include/te/io_uring/ops_net.h`

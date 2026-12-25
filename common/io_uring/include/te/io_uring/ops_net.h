@@ -65,6 +65,34 @@ constexpr bool HasPollEvent(PollEvent events, PollEvent event) noexcept {
   return HasPollEvent(ToPollEventBits(events), event);
 }
 
+// Public, kernel-header-independent SQE `len` bits for IORING_OP_POLL_ADD
+// matching Linux IORING_POLL_ADD_MULTI (verified via static_assert in
+// src/ops_net.cc). Note that Linux UAPI has no IORING_OP_POLL_MULTISHOT
+// opcode; multishot poll is IORING_OP_POLL_ADD with these `sqe->len` bits.
+enum class PollAddFlag : std::uint32_t {
+  kNone = 0,
+  kMulti = 1U << 0,
+};
+
+constexpr std::uint32_t ToPollAddFlagBits(PollAddFlag flag) noexcept {
+  return static_cast<std::uint32_t>(flag);
+}
+
+// Public, kernel-header-independent SQE `ioprio` bits for IORING_OP_ACCEPT
+// matching Linux IORING_ACCEPT_MULTISHOT (verified via static_assert in
+// src/ops_net.cc).
+enum class AcceptIoprioFlag : std::uint16_t {
+  kNone = 0,
+  kMultishot = 1U << 0,
+};
+
+constexpr std::uint16_t ToAcceptIoprioBits(AcceptIoprioFlag flag) noexcept {
+  return static_cast<std::uint16_t>(flag);
+}
+
+inline constexpr std::uint16_t kAcceptMultishot =
+    ToAcceptIoprioBits(AcceptIoprioFlag::kMultishot);
+
 // Network async I/O SQE preparation helpers.
 //
 // Common contracts:
@@ -81,6 +109,14 @@ constexpr bool HasPollEvent(PollEvent events, PollEvent event) noexcept {
 //     (and `-EPROTO`): peer disconnected or connection broken; tear down.
 // - Layering flags: optional SQE flags (e.g. `SqeFlag::kIoLink`,
 //   `SqeFlag::kFixedFile`) may be applied to `*sqe` after any `Prep*` helper.
+// - Multishot lifetime: for `PrepMultishotAccept` and
+//   `PrepMultishotPollAdd`, a single SQE produces multiple CQEs. Each CQE
+//   except the final one has `CqeView::HasMore() == true`. Callers MUST keep
+//   the request context (listener fd/options for accept, polled fd/events for
+//   poll) alive and unchanged until a CQE with `CqeView::HasMore() == false`
+//   is reaped, which happens on a fatal error, on `-ECANCELED` after
+//   cancellation (`PrepCancel` / `PrepPollRemove`), or when the kernel stops
+//   the multishot request.
 
 // Prepares an IORING_OP_ACCEPT SQE.
 // `addr` may be null (peer address not captured); when `addr == nullptr`,
@@ -98,6 +134,33 @@ inline void PrepAccept(Sqe* sqe, int fd, struct sockaddr* addr,
       .SetAddr(static_cast<const void*>(addr))
       .SetOffset(static_cast<std::uint64_t>(
           reinterpret_cast<std::uintptr_t>(addrlen)))
+      .SetUserData(user_data);
+  sqe->accept_flags = accept_flags;
+}
+
+// Prepares an IORING_OP_ACCEPT SQE with IORING_ACCEPT_MULTISHOT set in
+// `sqe->ioprio` (see `kAcceptMultishot`).
+//
+// The kernel rejects multishot accept with non-null `addr`/`addrlen` with
+// `-EINVAL`, so this helper intentionally takes no address parameters and
+// leaves `sqe->addr`, `sqe->off`, and `sqe->len` at zero. `accept_flags` is
+// still written to `sqe->accept_flags` (e.g. SOCK_CLOEXEC / SOCK_NONBLOCK).
+//
+// Lifetime contract: one SQE accepts many connections. Keep the listener fd
+// (and this SQE's user_data context) alive until a CQE with
+// `CqeView::HasMore() == false` is reaped. To stop accepting, submit
+// `PrepCancel()` targeting the same user_data and reap the final CQE, which
+// reports `-ECANCELED` with `HasMore() == false`.
+inline void PrepMultishotAccept(Sqe* sqe, int fd,
+                                std::uint32_t accept_flags = 0,
+                                std::uint64_t user_data = 0) noexcept {
+  if (sqe == nullptr) {
+    return;
+  }
+  SqeBuilder(sqe)
+      .SetOpcode(Opcode::kAccept)
+      .SetFd(fd)
+      .SetIoprio(ToAcceptIoprioBits(AcceptIoprioFlag::kMultishot))
       .SetUserData(user_data);
   sqe->accept_flags = accept_flags;
 }
@@ -180,6 +243,35 @@ inline void PrepPollAdd(Sqe* sqe, int fd, std::uint32_t events,
       .SetOpcode(Opcode::kPollAdd)
       .SetFd(fd)
       .SetLen(0)
+      .SetUserData(user_data);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  events = (events >> 16) | (events << 16);
+#endif
+  sqe->poll32_events = events;
+}
+
+// Prepares a multishot IORING_OP_POLL_ADD SQE.
+//
+// Linux UAPI has no IORING_OP_POLL_MULTISHOT opcode; multishot is requested by
+// setting `sqe->len |= IORING_POLL_ADD_MULTI` on IORING_OP_POLL_ADD. `events`
+// uses the same host-native poll(2) mask and BE half-word swap as
+// `PrepPollAdd` (callers MUST NOT pre-swap bytes). `sqe->len` is set to
+// `PollAddFlag::kMulti`.
+//
+// Lifetime contract: one SQE produces repeated readiness CQEs while
+// `CqeView::HasMore() == true`. Keep the polled fd alive and unmodified until
+// a CQE with `CqeView::HasMore() == false` is reaped. Cancel with
+// `PrepCancel()` or `PrepPollRemove()` targeting the same user_data and reap
+// the final CQE (`-ECANCELED`, `HasMore() == false`).
+inline void PrepMultishotPollAdd(Sqe* sqe, int fd, std::uint32_t events,
+                                 std::uint64_t user_data = 0) noexcept {
+  if (sqe == nullptr) {
+    return;
+  }
+  SqeBuilder(sqe)
+      .SetOpcode(Opcode::kPollAdd)
+      .SetFd(fd)
+      .SetLen(ToPollAddFlagBits(PollAddFlag::kMulti))
       .SetUserData(user_data);
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
   events = (events >> 16) | (events << 16);
