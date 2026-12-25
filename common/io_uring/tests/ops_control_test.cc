@@ -14,7 +14,9 @@
     defined(IORING_ASYNC_CANCEL_FD_FIXED) ||                             \
     defined(IORING_OP_TIMEOUT) || defined(IORING_OP_TIMEOUT_REMOVE) ||   \
     defined(IORING_OP_LINK_TIMEOUT) ||                                   \
-    defined(IORING_OP_ASYNC_CANCEL) || defined(IOSQE_IO_LINK)
+    defined(IORING_OP_ASYNC_CANCEL) || defined(IOSQE_IO_LINK) ||         \
+    defined(IORING_OP_MSG_RING) || defined(IORING_MSG_RING_CQE_SKIP) ||  \
+    defined(IORING_MSG_RING_FLAGS_PASS)
 #error \
     "Public te/io_uring/ops_control.h must not leak <linux/io_uring.h> macros"
 #endif
@@ -22,6 +24,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -30,6 +33,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "sys_uring.h"
@@ -50,12 +54,17 @@ namespace {
 using te::io_uring::CancelFlag;
 using te::io_uring::CqeView;
 using te::io_uring::HasCancelFlag;
+using te::io_uring::HasMsgRingFlag;
 using te::io_uring::HasTimeoutFlag;
 using te::io_uring::IoUring;
 using te::io_uring::IsBenignCancelResult;
+using te::io_uring::MsgRingCommand;
+using te::io_uring::MsgRingFlag;
+using te::io_uring::Opcode;
 using te::io_uring::PrepCancel;
 using te::io_uring::PrepCancelFd;
 using te::io_uring::PrepLinkTimeout;
+using te::io_uring::PrepMsgRing;
 using te::io_uring::PrepRead;
 using te::io_uring::PrepTimeout;
 using te::io_uring::PrepTimeoutRemove;
@@ -65,6 +74,8 @@ using te::io_uring::SqeFlag;
 using te::io_uring::TimeoutFlag;
 using te::io_uring::Timespec;
 using te::io_uring::ToCancelFlagBits;
+using te::io_uring::ToMsgRingCommand;
+using te::io_uring::ToMsgRingFlagBits;
 using te::io_uring::ToSqeFlagBits;
 using te::io_uring::ToTimeoutFlagBits;
 using te::io_uring::ToTimespec;
@@ -178,10 +189,35 @@ void TestTimespecAndFlagHelpers() {
   mutable_cf |= CancelFlag::kFd | CancelFlag::kFdFixed;
   mutable_cf &= ~CancelFlag::kFd;
   TE_CHECK(mutable_cf == CancelFlag::kFdFixed);
+
+  static_assert(ToMsgRingCommand(MsgRingCommand::kData) == IORING_MSG_DATA);
+  static_assert(ToMsgRingCommand(MsgRingCommand::kSendFd) ==
+                IORING_MSG_SEND_FD);
+
+  static_assert(ToMsgRingFlagBits(MsgRingFlag::kNone) == 0U);
+  static_assert(ToMsgRingFlagBits(MsgRingFlag::kCqeSkip) ==
+                IORING_MSG_RING_CQE_SKIP);
+  static_assert(ToMsgRingFlagBits(MsgRingFlag::kFlagsPass) ==
+                IORING_MSG_RING_FLAGS_PASS);
+
+  constexpr MsgRingFlag mrf = MsgRingFlag::kCqeSkip | MsgRingFlag::kFlagsPass;
+  static_assert(HasMsgRingFlag(mrf, MsgRingFlag::kCqeSkip));
+  static_assert(HasMsgRingFlag(mrf, MsgRingFlag::kFlagsPass));
+  static_assert(!HasMsgRingFlag(mrf, MsgRingFlag::kNone));
+  static_assert(!HasMsgRingFlag(MsgRingFlag::kCqeSkip,
+                                MsgRingFlag::kFlagsPass));
+  static_assert(ToMsgRingFlagBits(mrf & MsgRingFlag::kCqeSkip) ==
+                ToMsgRingFlagBits(MsgRingFlag::kCqeSkip));
+  static_assert(ToMsgRingFlagBits(mrf ^ MsgRingFlag::kCqeSkip) ==
+                ToMsgRingFlagBits(MsgRingFlag::kFlagsPass));
+
+  MsgRingFlag mutable_mrf = MsgRingFlag::kNone;
+  mutable_mrf |= MsgRingFlag::kCqeSkip | MsgRingFlag::kFlagsPass;
+  mutable_mrf &= ~MsgRingFlag::kCqeSkip;
+  TE_CHECK(mutable_mrf == MsgRingFlag::kFlagsPass);
 }
 
 void TestSqeEncodingAndNullSafety() {
-  using te::io_uring::Opcode;
   using te::io_uring::detail::ToKernelOpcode;
 
   Timespec ts = ToTimespec(std::chrono::milliseconds{25});
@@ -192,6 +228,7 @@ void TestSqeEncodingAndNullSafety() {
   PrepLinkTimeout(nullptr, &ts, 0, 3);
   PrepCancel(nullptr, 42, 0, 4);
   PrepCancelFd(nullptr, 7, 0, 5);
+  PrepMsgRing(nullptr, 12, 99, 0xABCDULL, 0, 6);
 
   Sqe sqe;
   Sqe expected;
@@ -268,6 +305,37 @@ void TestSqeEncodingAndNullSafety() {
       IORING_ASYNC_CANCEL_ALL | IORING_ASYNC_CANCEL_FD_FIXED |
       IORING_ASYNC_CANCEL_FD;
   expected.user_data = 0x105ULL;
+  TE_CHECK(std::memcmp(&sqe, &expected, sizeof(Sqe)) == 0);
+
+  // PrepMsgRing (IORING_MSG_DATA: len -> target res, off -> target user_data)
+  PoisonSqe(&sqe);
+  const std::uint32_t msg_ring_flags =
+      ToMsgRingFlagBits(MsgRingFlag::kFlagsPass);
+  PrepMsgRing(&sqe, 17, 0x12345678U, 0x0102030405060708ULL, msg_ring_flags,
+              0x106ULL);
+  std::memset(&expected, 0, sizeof(expected));
+  expected.opcode = ToKernelOpcode(Opcode::kMsgRing);
+  expected.flags = 0;
+  expected.ioprio = 0;
+  expected.fd = 17;
+  expected.addr = ToMsgRingCommand(MsgRingCommand::kData);
+  expected.off = 0x0102030405060708ULL;
+  expected.len = 0x12345678U;
+  expected.msg_ring_flags = msg_ring_flags;
+  expected.user_data = 0x106ULL;
+  TE_CHECK(std::memcmp(&sqe, &expected, sizeof(Sqe)) == 0);
+
+  // Default flags/user_data must zero-init stale bytes via SqeBuilder.
+  PoisonSqe(&sqe);
+  PrepMsgRing(&sqe, 33, 7, 0x1122334455667788ULL);
+  std::memset(&expected, 0, sizeof(expected));
+  expected.opcode = ToKernelOpcode(Opcode::kMsgRing);
+  expected.fd = 33;
+  expected.addr = ToMsgRingCommand(MsgRingCommand::kData);
+  expected.off = 0x1122334455667788ULL;
+  expected.len = 7;
+  expected.msg_ring_flags = 0;
+  expected.user_data = 0;
   TE_CHECK(std::memcmp(&sqe, &expected, sizeof(Sqe)) == 0);
 }
 
@@ -513,6 +581,165 @@ void TestTimeoutRemove() {
   ts.reset();
 }
 
+struct MsgRingEndpointConfig {
+  int peer_ring_fd = -1;
+  std::uint64_t send_res_base = 0;
+  std::uint64_t send_target_ud_base = 0;
+  std::uint64_t send_ack_ud_base = 0;
+  std::uint64_t recv_target_ud_base = 0;
+  std::uint64_t recv_res_base = 0;
+};
+
+struct MsgRingEndpointResult {
+  std::uint32_t received = 0;
+  std::uint32_t acked = 0;
+};
+
+MsgRingEndpointResult RunMsgRingEndpoint(std::unique_ptr<IoUring> ring,
+                                         const MsgRingEndpointConfig& cfg) {
+  constexpr std::uint32_t kMessages = 10000;
+  constexpr std::uint32_t kBatch = 32;
+  constexpr std::uint64_t kTagMask = 0xFFFF000000000000ULL;
+  constexpr std::uint64_t kSeqMask = 0x00000000FFFFFFFFULL;
+
+  std::array<std::uint8_t, kMessages> received{};
+  std::array<std::uint8_t, kMessages> acked{};
+  std::uint32_t received_count = 0;
+  std::uint32_t acked_count = 0;
+
+  auto drain_available = [&]() {
+    CqeView cqe_buf[64];
+    for (;;) {
+      const std::size_t n = ring->PeekBatchCqe(cqe_buf, 64);
+      if (n == 0) {
+        return;
+      }
+      for (std::size_t i = 0; i < n; ++i) {
+        const std::uint64_t ud = cqe_buf[i].user_data();
+        const std::uint64_t tag = ud & kTagMask;
+        const std::uint32_t seq = static_cast<std::uint32_t>(ud & kSeqMask);
+        if (tag == cfg.recv_target_ud_base) {
+          TE_CHECK(seq < kMessages);
+          TE_CHECK(received[seq] == 0);
+          TE_CHECK(cqe_buf[i].res() ==
+                   static_cast<std::int32_t>(cfg.recv_res_base | seq));
+          received[seq] = 1;
+          ++received_count;
+        } else if (tag == cfg.send_ack_ud_base) {
+          TE_CHECK(seq < kMessages);
+          TE_CHECK(acked[seq] == 0);
+          TE_CHECK(cqe_buf[i].res() == 0);
+          acked[seq] = 1;
+          ++acked_count;
+        } else {
+          TE_CHECK(false);
+        }
+      }
+      ring->CqAdvance(n);
+    }
+  };
+
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(20);
+
+  for (std::uint32_t seq_begin = 0; seq_begin < kMessages;
+       seq_begin += kBatch) {
+    const std::uint32_t count = std::min(kBatch, kMessages - seq_begin);
+    for (std::uint32_t j = 0; j < count; ++j) {
+      const std::uint32_t seq = seq_begin + j;
+      Sqe* sqe = ring->GetSqe();
+      TE_CHECK(sqe != nullptr);
+      PrepMsgRing(sqe, cfg.peer_ring_fd,
+                  static_cast<std::uint32_t>(cfg.send_res_base | seq),
+                  cfg.send_target_ud_base | seq,
+                  ToMsgRingFlagBits(MsgRingFlag::kNone),
+                  cfg.send_ack_ud_base | seq);
+    }
+    auto sub = ring->Submit();
+    TE_CHECK(sub.ok());
+    TE_CHECK(*sub == static_cast<int>(count));
+
+    const std::uint32_t expected_total = seq_begin + count;
+    for (;;) {
+      drain_available();
+      if (received_count >= expected_total && acked_count >= expected_total) {
+        break;
+      }
+      const auto now = std::chrono::steady_clock::now();
+      TE_CHECK(now < deadline);
+      const auto remaining =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now);
+      TE_CHECK(remaining.count() > 0);
+      auto wait = ring->SubmitAndWait(1, remaining);
+      TE_CHECK(wait.ok());
+    }
+  }
+
+  drain_available();
+  TE_CHECK(received_count == kMessages);
+  TE_CHECK(acked_count == kMessages);
+  for (std::uint32_t i = 0; i < kMessages; ++i) {
+    TE_CHECK(received[i] == 1);
+    TE_CHECK(acked[i] == 1);
+  }
+  CqeView extra[4];
+  TE_CHECK(ring->PeekBatchCqe(extra, 4) == 0);
+
+  return MsgRingEndpointResult{received_count, acked_count};
+}
+
+void TestMsgRingCrossRingBidirectional() {
+  auto ring_a = MakeRing(128);
+  if (!ring_a->SupportsOpcode(Opcode::kMsgRing)) {
+    std::printf(
+        "[SKIP] IoUring::SupportsOpcode(Opcode::kMsgRing) is false; "
+        "skipping live cross-ring MSG_RING test\n");
+    return;
+  }
+  auto ring_b = MakeRing(128);
+  if (!ring_b->SupportsOpcode(Opcode::kMsgRing)) {
+    std::printf(
+        "[SKIP] Second IoUring reports Opcode::kMsgRing unsupported; "
+        "skipping live cross-ring MSG_RING test\n");
+    return;
+  }
+
+  const int fd_a = ring_a->ring_fd();
+  const int fd_b = ring_b->ring_fd();
+
+  MsgRingEndpointConfig cfg_a;
+  cfg_a.peer_ring_fd = fd_b;
+  cfg_a.send_res_base = 0x10000000ULL;
+  cfg_a.send_target_ud_base = 0xA000000000000000ULL;
+  cfg_a.send_ack_ud_base = 0x5A00000000000000ULL;
+  cfg_a.recv_target_ud_base = 0xB000000000000000ULL;
+  cfg_a.recv_res_base = 0x20000000ULL;
+
+  MsgRingEndpointConfig cfg_b;
+  cfg_b.peer_ring_fd = fd_a;
+  cfg_b.send_res_base = 0x20000000ULL;
+  cfg_b.send_target_ud_base = 0xB000000000000000ULL;
+  cfg_b.send_ack_ud_base = 0x5B00000000000000ULL;
+  cfg_b.recv_target_ud_base = 0xA000000000000000ULL;
+  cfg_b.recv_res_base = 0x10000000ULL;
+
+  MsgRingEndpointResult res_a;
+  MsgRingEndpointResult res_b;
+  std::thread thread_a([ring = std::move(ring_a), cfg_a, &res_a]() mutable {
+    res_a = RunMsgRingEndpoint(std::move(ring), cfg_a);
+  });
+  std::thread thread_b([ring = std::move(ring_b), cfg_b, &res_b]() mutable {
+    res_b = RunMsgRingEndpoint(std::move(ring), cfg_b);
+  });
+  thread_a.join();
+  thread_b.join();
+
+  TE_CHECK(res_a.received == 10000);
+  TE_CHECK(res_a.acked == 10000);
+  TE_CHECK(res_b.received == 10000);
+  TE_CHECK(res_b.acked == 10000);
+}
+
 }  // namespace
 
 int main() {
@@ -524,6 +751,7 @@ int main() {
   TestCancelFdAll();
   TestBenignCancelRace();
   TestTimeoutRemove();
+  TestMsgRingCrossRingBidirectional();
   std::printf("te_io_uring_ops_control_test PASSED\n");
   return 0;
 }

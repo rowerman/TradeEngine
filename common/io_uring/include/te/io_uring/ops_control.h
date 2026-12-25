@@ -143,6 +143,96 @@ constexpr bool HasCancelFlag(CancelFlag flags, CancelFlag flag) noexcept {
   return HasCancelFlag(ToCancelFlagBits(flags), flag);
 }
 
+// Public, kernel-header-independent IORING_OP_MSG_RING command types stored in
+// `sqe->addr` matching Linux IORING_MSG_DATA / IORING_MSG_SEND_FD. Exact
+// values are verified via static_assert in src/ops_control.cc.
+enum class MsgRingCommand : std::uint64_t {
+  kData = 0,
+  kSendFd = 1,
+};
+
+constexpr std::uint64_t ToMsgRingCommand(MsgRingCommand command) noexcept {
+  return static_cast<std::uint64_t>(command);
+}
+
+// Public, kernel-header-independent IORING_OP_MSG_RING flag bits stored in
+// `sqe->msg_ring_flags` matching Linux IORING_MSG_RING_*. Exact values are
+// verified via static_assert in src/ops_control.cc.
+enum class MsgRingFlag : std::uint32_t {
+  kNone = 0,
+  kCqeSkip = 1U << 0,
+  kFlagsPass = 1U << 1,
+};
+
+constexpr std::uint32_t ToMsgRingFlagBits(MsgRingFlag flag) noexcept {
+  return static_cast<std::uint32_t>(flag);
+}
+
+constexpr MsgRingFlag operator|(MsgRingFlag lhs, MsgRingFlag rhs) noexcept {
+  return static_cast<MsgRingFlag>(ToMsgRingFlagBits(lhs) |
+                                  ToMsgRingFlagBits(rhs));
+}
+
+constexpr MsgRingFlag operator&(MsgRingFlag lhs, MsgRingFlag rhs) noexcept {
+  return static_cast<MsgRingFlag>(ToMsgRingFlagBits(lhs) &
+                                  ToMsgRingFlagBits(rhs));
+}
+
+constexpr MsgRingFlag operator^(MsgRingFlag lhs, MsgRingFlag rhs) noexcept {
+  return static_cast<MsgRingFlag>(ToMsgRingFlagBits(lhs) ^
+                                  ToMsgRingFlagBits(rhs));
+}
+
+constexpr MsgRingFlag operator~(MsgRingFlag flag) noexcept {
+  return static_cast<MsgRingFlag>(~ToMsgRingFlagBits(flag));
+}
+
+constexpr MsgRingFlag& operator|=(MsgRingFlag& lhs, MsgRingFlag rhs) noexcept {
+  lhs = lhs | rhs;
+  return lhs;
+}
+
+constexpr MsgRingFlag& operator&=(MsgRingFlag& lhs, MsgRingFlag rhs) noexcept {
+  lhs = lhs & rhs;
+  return lhs;
+}
+
+constexpr bool HasMsgRingFlag(std::uint32_t flags, MsgRingFlag flag) noexcept {
+  const std::uint32_t bits = ToMsgRingFlagBits(flag);
+  return bits != 0 && (flags & bits) == bits;
+}
+
+constexpr bool HasMsgRingFlag(MsgRingFlag flags, MsgRingFlag flag) noexcept {
+  return HasMsgRingFlag(ToMsgRingFlagBits(flags), flag);
+}
+
+// Prepares an IORING_OP_MSG_RING SQE that posts a CQE to the target ring
+// identified by `target_ring_fd` (IORING_MSG_DATA mode):
+// - target ring receives CQE.res = `res_value`, CQE.user_data =
+//   `target_user_data`.
+// - sender ring receives the MSG_RING request's own CQE with
+//   CQE.user_data = `user_data`.
+//
+// Callers MUST verify `ring.SupportsOpcode(Opcode::kMsgRing)` (via
+// CapabilityProbe / IoUring::SupportsOpcode) before relying on this helper;
+// older kernels reject IORING_OP_MSG_RING with -EINVAL.
+inline void PrepMsgRing(
+    Sqe* sqe, int target_ring_fd, std::uint32_t res_value,
+    std::uint64_t target_user_data, std::uint32_t flags = 0,
+    std::uint64_t user_data = 0) noexcept {
+  if (sqe == nullptr) {
+    return;
+  }
+  SqeBuilder(sqe)
+      .SetOpcode(Opcode::kMsgRing)
+      .SetFd(target_ring_fd)
+      .SetAddr(ToMsgRingCommand(MsgRingCommand::kData))
+      .SetLen(res_value)
+      .SetOffset(target_user_data)
+      .SetUserData(user_data);
+  sqe->msg_ring_flags = flags;
+}
+
 // Async timeout and cancel control SQE preparation helpers.
 //
 // Common contracts:

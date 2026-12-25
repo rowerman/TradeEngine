@@ -60,6 +60,30 @@ static_assert(ToCancelFlagBits(CancelFlag::kFdFixed) ==
                   IORING_ASYNC_CANCEL_FD_FIXED,
               "CancelFlag::kFdFixed must match IORING_ASYNC_CANCEL_FD_FIXED");
 
+// Verify Sqe::msg_ring_flags offset and size match struct io_uring_sqe.
+static_assert(offsetof(Sqe, msg_ring_flags) ==
+                  offsetof(struct io_uring_sqe, msg_ring_flags),
+              "Sqe::msg_ring_flags offset must match "
+              "io_uring_sqe::msg_ring_flags");
+static_assert(
+    sizeof(decltype(std::declval<Sqe>().msg_ring_flags)) ==
+        sizeof(decltype(std::declval<struct io_uring_sqe>().msg_ring_flags)),
+    "Sqe::msg_ring_flags size must match io_uring_sqe::msg_ring_flags");
+
+// Verify every public MsgRingCommand value matches <linux/io_uring.h>.
+static_assert(ToMsgRingCommand(MsgRingCommand::kData) == IORING_MSG_DATA,
+              "MsgRingCommand::kData must match IORING_MSG_DATA");
+static_assert(ToMsgRingCommand(MsgRingCommand::kSendFd) == IORING_MSG_SEND_FD,
+              "MsgRingCommand::kSendFd must match IORING_MSG_SEND_FD");
+
+// Verify every public MsgRingFlag value matches <linux/io_uring.h>.
+static_assert(ToMsgRingFlagBits(MsgRingFlag::kCqeSkip) ==
+                  IORING_MSG_RING_CQE_SKIP,
+              "MsgRingFlag::kCqeSkip must match IORING_MSG_RING_CQE_SKIP");
+static_assert(ToMsgRingFlagBits(MsgRingFlag::kFlagsPass) ==
+                  IORING_MSG_RING_FLAGS_PASS,
+              "MsgRingFlag::kFlagsPass must match IORING_MSG_RING_FLAGS_PASS");
+
 bool IsBenignCancelResult(std::int32_t cqe_res) noexcept {
   return cqe_res == -ENOENT || cqe_res == -EALREADY;
 }

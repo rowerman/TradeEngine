@@ -2,7 +2,7 @@
 
 本清单将 `common/io_uring/` 拆分为 **5 个阶段（Phase 0–4）、19 个细粒度 Feature**，基于 **C++17 核心（兼容 C++20）** 与 **纯原生 Linux syscall + `mmap`**，严格遵守 **零 `liburing`、零 Boost、零反向业务耦合** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 文档审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.2）、Phase 1（F1.1–F1.4）与 Phase 2（F2.1–F2.4）已完成实现、独立审查修复并通过 Debug C++17 / ASan+UBSan / TSan / Release C++20 全量验证**，其余阶段待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 文档审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.2）、Phase 1（F1.1–F1.4）、Phase 2（F2.1–F2.4）与 Phase 3（F3.1–F3.5）已完成实现、独立审查修复并通过 Debug C++17 / ASan+UBSan / TSan / Release C++20 全量验证**（注：F3.4 的 live `IORING_REGISTER_PBUF_RING` 用例在当前宿主机内核 `6.8.0-155-generic` 返回 `-EINVAL` 故优雅 `[SKIP]`），其余阶段待开发（`[ ]`）。
 
 ---
 
@@ -105,7 +105,7 @@
 - **文件位置**：`include/te/io_uring/buffer_ring.h`、`src/buffer_ring.cc`
 - **测试验收**：并发多包 `Recv` 精确借还缓冲；人为耗尽触发 `-ENOBUFS` 后补环重挂恢复正常收包且 ASan 零 UAF。（注：当前宿主机 `6.8.0-155-generic` 对 `io_uring_register` op 22/23 连 `arg == NULL` 都返回 `-EINVAL`，已验证四配置下 SQE 布局/参数校验通过且 live 用例优雅 `[SKIP]`。）
 
-### [ ] F3.5 `IORING_OP_MSG_RING` 跨环唤醒
+### [x] F3.5 `IORING_OP_MSG_RING` 跨环唤醒
 
 - **目标**：独立封装跨 `IoUring` 实例的零 syscall fd 通知（`PrepMsgRing`），受 `CapabilityProbe` 探测保护。
 - **文件位置**：`include/te/io_uring/ops_control.h`
