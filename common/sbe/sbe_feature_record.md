@@ -115,7 +115,7 @@
 - **文件位置**：`common/sbe/tests/fuzz_decode_test.cc`
 - **测试验收**：ASan+UBSan 下零崩溃、零越界、零未对齐访问、零泄漏。
 
-### [ ] F4.3 `te::sbe` vs `gateway::wire` 性能基准报告（含无校验对照）
+### [x] F4.3 `te::sbe` vs `gateway::wire` 性能基准报告（含无校验对照）
 
 - **目标**：Release `-O3` 分别测定“含各自校验”与“无校验纯编解码”两组场景的单帧延迟（ns/msg）与吞吐（M msg/s），验证热路径零堆分配。
 - **文件位置**：`common/sbe/tests/bench/sbe_bench.cc`

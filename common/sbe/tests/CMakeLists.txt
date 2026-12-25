@@ -431,4 +431,36 @@ if(EXISTS "${_te_sbe_gateway_include_dir}"
 
     add_test(NAME te_sbe_gateway_wire_compare_test
         COMMAND te_sbe_gateway_wire_compare_test)
+
+    add_executable(te_sbe_bench bench/sbe_bench.cc)
+    set_target_properties(
+        te_sbe_bench
+        PROPERTIES
+            CXX_EXTENSIONS OFF
+            CXX_STANDARD 20
+            CXX_STANDARD_REQUIRED ON
+    )
+    target_link_libraries(te_sbe_bench PRIVATE te::sbe)
+    target_include_directories(
+        te_sbe_bench
+        SYSTEM PRIVATE
+            "${_te_sbe_gateway_include_dir}"
+            "${_te_sbe_trading_common_include_dir}"
+    )
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(
+            te_sbe_bench
+            PRIVATE
+                -Wall
+                -Wextra
+                -Wpedantic
+                -Werror
+                ${TE_SBE_SANITIZER_COMPILE_OPTIONS}
+        )
+        target_link_options(
+            te_sbe_bench
+            PRIVATE
+                ${TE_SBE_SANITIZER_LINK_OPTIONS}
+        )
+    endif()
 endif()
