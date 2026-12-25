@@ -92,6 +92,7 @@ add_library(
   STATIC
     src/aggregator.cc
     src/clock.cc
+    src/decoder.cc
     src/flight_recorder.cc
     src/mmap_ring_file.cc
     src/rolling_file_sink.cc
@@ -128,9 +129,28 @@ else()
   target_compile_definitions(te_tracing_core PUBLIC TE_TRACING_ENABLED=0)
 endif()
 
+add_executable(te_trace_dump tools/trace_dump_main.cc)
+set_target_properties(
+  te_trace_dump
+  PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_compile_features(te_trace_dump PRIVATE cxx_std_17)
+target_link_libraries(te_trace_dump PRIVATE te::tracing_core)
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(
     te_tracing_core
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+  target_compile_options(
+    te_trace_dump
     PRIVATE
       -Wall
       -Wextra
@@ -141,6 +161,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
      AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
      AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
     target_compile_options(te_tracing_core PRIVATE -Wno-tsan)
+    target_compile_options(te_trace_dump PRIVATE -Wno-tsan)
   endif()
 endif()
 

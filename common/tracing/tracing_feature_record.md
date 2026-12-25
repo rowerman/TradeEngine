@@ -87,7 +87,7 @@
 - **文件位置**：`include/te/tracing/context.h`
 - **测试验收**：跨队列与字节流往返后子 Span 精确关联父 Span 与同一 `trace_id`。
 
-### [ ] F3.2 `TraceDecoder` 与 Perfetto JSON 导出 CLI
+### [x] F3.2 `TraceDecoder` 与 Perfetto JSON 导出 CLI
 
 - **目标**：`te_trace_dump` 读取 `.trc` 并导出合法 Chrome Trace Event JSON：**64 位整数 ID/参数输出为 JSON 字符串**防 JS IEEE-754 double 丢精度，字符串字段严格 JSON 转义；支持按 `trace_id`/`module_id`/时间窗过滤。
 - **文件位置**：`include/te/tracing/decoder.h`、`tools/trace_dump_main.cc`
