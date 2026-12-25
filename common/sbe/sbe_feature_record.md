@@ -15,7 +15,7 @@
 - **核心约束**：零外部依赖，不依赖 Boost、构建期代码生成器或任何业务模块。
 - **测试验收**：独立构建通过 `smoke_test`，C++20 `std::span`/`std::bit_cast`/`concepts` 探测正常。
 
-### [ ] F0.2 字节序、防 sNaN 未对齐访问与错误契约
+### [x] F0.2 字节序、防 sNaN 未对齐访问与错误契约
 
 - **目标**：定义 `Endianness`、`CodecStatus`（含 `kSchemaMismatch`/`kMaxDepthExceeded`/`kDivideByZero`）与 `LoadUnaligned`/`StoreUnaligned`；**浮点类型先在无符号整数上完成字节序交换**，仅在主机序两端 `std::bit_cast`（加 `is_iec559` 静态断言）。
 - **文件位置**：`include/te/sbe/status.h`、`include/te/sbe/endian.h`
