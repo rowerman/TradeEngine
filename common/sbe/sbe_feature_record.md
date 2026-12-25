@@ -31,7 +31,7 @@
 - **文件位置**：`include/te/sbe/message_header.h`
 - **测试验收**：覆盖小端/大端往返、0..7B 截断返回 `kTruncated`、错 `schema_id`/`template_id` 拦截。
 
-### [ ] F1.2 `DecoderCursor` / `EncoderCursor` 与 `FixedBlock` 视图
+### [x] F1.2 `DecoderCursor` / `EncoderCursor` 与 `FixedBlock` 视图
 
 - **目标**：在 `EnterBlock(acting_block_len, acting_version)` 处一次性减法校验 `acting_block_len <= Remaining()`；所有内部偏移校验一律采用减法形式防整数溢出；`FinishBlock()` 严格按 `acting_block_length` 推进。
 - **文件位置**：`include/te/sbe/fixed_block.h`
