@@ -43,7 +43,7 @@
 - **文件位置**：`src/aggregator.h`、`src/aggregator.cc`
 - **测试验收**：8 线程注入交错时间戳与 1 个空闲线程，验证输出全局单调有序且不卡顿。
 
-### [ ] F1.4 全局 `FlightRecorder` 生命周期（先 `join` 后排空，无 SIOF）
+### [x] F1.4 全局 `FlightRecorder` 生命周期（先 `join` 后排空，无 SIOF）
 
 - **目标**：`StopAndFlush()` 严格先 `join` 聚合器线程再执行最终单消费者排空；处理主线程先于子线程退出边界，确保 ASan/LSan/TSan 零告警零泄漏。
 - **文件位置**：`include/te/tracing/flight_recorder.h`、`src/flight_recorder.cc`

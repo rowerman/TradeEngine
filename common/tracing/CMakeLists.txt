@@ -92,6 +92,7 @@ add_library(
   STATIC
     src/aggregator.cc
     src/clock.cc
+    src/flight_recorder.cc
     src/thread_buffer.cc
     src/tracing_core.cc
 )
