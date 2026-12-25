@@ -79,18 +79,25 @@ EventLoop* EventLoop::GetEventLoopOfCurrentThread() noexcept {
   return t_loop_in_this_thread;
 }
 
-EventLoop::EventLoop()
+EventLoop::EventLoop() : EventLoop(PollerFactory{}) {}
+
+EventLoop::EventLoop(PollerFactory poller_factory)
     : looping_(false),
       quit_(false),
       event_handling_(false),
       calling_pending_functors_(false),
       iteration_(0),
       thread_id_(current_thread::Tid()),
-      poller_(Poller::NewDefaultPoller(this)),
+      poller_(poller_factory
+                  ? poller_factory(this)
+                  : std::unique_ptr<Poller>(Poller::NewDefaultPoller(this))),
       wakeup_fd_(CreateEventfd()),
       wakeup_channel_(new Channel(this, wakeup_fd_)),
       current_active_channel_(nullptr) {
   LOG_DEBUG << "EventLoop created " << this << " in thread " << thread_id_;
+  if (!poller_) {
+    LOG_FATAL << "PollerFactory returned null";
+  }
   if (t_loop_in_this_thread != nullptr) {
     LOG_FATAL << "Another EventLoop " << t_loop_in_this_thread
               << " exists in this thread " << thread_id_;

@@ -24,8 +24,12 @@ class TimerQueue;
 class EventLoop : public NonCopyable {
  public:
   using Functor = std::function<void()>;
+  using PollerFactory = std::function<std::unique_ptr<Poller>(EventLoop*)>;
 
   EventLoop();
+  // Creates the loop with an injected Poller factory. A null factory falls
+  // back to Poller::NewDefaultPoller(this).
+  explicit EventLoop(PollerFactory poller_factory);
   ~EventLoop();
 
   // Loops forever until Quit() is called.

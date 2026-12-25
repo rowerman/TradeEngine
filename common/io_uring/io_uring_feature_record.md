@@ -115,7 +115,7 @@
 
 ## Phase 4：生态适配、基准测试与全量验收
 
-### [ ] F4.1 `te::net::IoUringPoller` 可选适配器（前置 `common/net` 注入缝隙）
+### [x] F4.1 `te::net::IoUringPoller` 可选适配器（前置 `common/net` 注入缝隙）
 
 - **目标**：在单独集成阶段先为 `common/net::EventLoop` 添加最小 `Poller` 注入缝隙（默认行为不变），再以 `slot_index + generation` `user_data`（零裸 `Channel*`）和 one-shot 重挂对齐 level-triggered 与 `LoopOnce(0)` 语义实现 `IoUringPoller`。
 - **文件位置**：`common/io_uring/adapters/net_io_uring_poller.h`

@@ -5,6 +5,7 @@ option(TE_IO_URING_ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(TE_IO_URING_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 option(TE_IO_URING_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
 option(TE_IO_URING_BUILD_TESTS "Build te_io_uring tests when embedded in another project" OFF)
+option(TE_IO_URING_BUILD_NET_ADAPTER_TESTS "Build optional te::net IoUringPoller adapter tests" OFF)
 
 if(TE_IO_URING_ENABLE_ASAN AND TE_IO_URING_ENABLE_TSAN)
     message(FATAL_ERROR
@@ -91,4 +92,46 @@ endif()
 if((CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND BUILD_TESTING)
     OR TE_IO_URING_BUILD_TESTS)
     add_subdirectory(tests)
+endif()
+
+if(TE_IO_URING_BUILD_NET_ADAPTER_TESTS)
+    enable_testing()
+    if(NOT TARGET te::net)
+        add_subdirectory(
+            ${CMAKE_CURRENT_SOURCE_DIR}/../net
+            ${CMAKE_CURRENT_BINARY_DIR}/te_net_adapter_dep
+        )
+    endif()
+    add_executable(
+        te_io_uring_net_poller_test
+        tests/net_io_uring_poller_test.cc
+    )
+    set_target_properties(
+        te_io_uring_net_poller_test
+        PROPERTIES CXX_EXTENSIONS OFF
+    )
+    target_compile_features(te_io_uring_net_poller_test PRIVATE cxx_std_17)
+    target_link_libraries(
+        te_io_uring_net_poller_test
+        PRIVATE
+            te::io_uring
+            te::net
+    )
+    target_include_directories(
+        te_io_uring_net_poller_test
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/adapters
+    )
+    target_compile_options(
+        te_io_uring_net_poller_test
+        PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Werror
+    )
+    add_test(
+        NAME te_io_uring_net_poller_test
+        COMMAND te_io_uring_net_poller_test
+    )
 endif()
