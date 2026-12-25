@@ -27,6 +27,9 @@ option(RAFTPROXY_ENABLE_FULL_CLUSTER_TEST
 option(RAFTPROXY_ENABLE_TELEMETRY
   "Enable telemetry::core metrics integration" OFF
 )
+option(RAFTPROXY_USE_TE_CORO
+  "Use te::coro coroutine library in RaftProxy" OFF
+)
 
 if(ENABLE_ASAN AND ENABLE_TSAN)
   message(FATAL_ERROR "ENABLE_ASAN 与 ENABLE_TSAN 不能同时启用")
@@ -90,6 +93,72 @@ if(RAFTPROXY_ENABLE_TELEMETRY AND NOT TARGET telemetry::core)
   endif()
   unset(RAFTPROXY_BUILD_TESTING_SAVED)
   unset(RAFTPROXY_BUILD_TESTING_WAS_DEFINED)
+endif()
+
+if(RAFTPROXY_USE_TE_CORO AND NOT TARGET te::coro)
+  set(RAFTPROXY_TE_CORO_BUILD_TESTS_WAS_DEFINED FALSE)
+  if(DEFINED TE_CORO_BUILD_TESTS)
+    set(RAFTPROXY_TE_CORO_BUILD_TESTS_WAS_DEFINED TRUE)
+    set(RAFTPROXY_TE_CORO_BUILD_TESTS_SAVED "${TE_CORO_BUILD_TESTS}")
+  endif()
+  set(RAFTPROXY_TE_CORO_ASAN_WAS_DEFINED FALSE)
+  if(DEFINED TE_CORO_ENABLE_ASAN)
+    set(RAFTPROXY_TE_CORO_ASAN_WAS_DEFINED TRUE)
+    set(RAFTPROXY_TE_CORO_ASAN_SAVED "${TE_CORO_ENABLE_ASAN}")
+  endif()
+  set(RAFTPROXY_TE_CORO_UBSAN_WAS_DEFINED FALSE)
+  if(DEFINED TE_CORO_ENABLE_UBSAN)
+    set(RAFTPROXY_TE_CORO_UBSAN_WAS_DEFINED TRUE)
+    set(RAFTPROXY_TE_CORO_UBSAN_SAVED "${TE_CORO_ENABLE_UBSAN}")
+  endif()
+  set(RAFTPROXY_TE_CORO_TSAN_WAS_DEFINED FALSE)
+  if(DEFINED TE_CORO_ENABLE_TSAN)
+    set(RAFTPROXY_TE_CORO_TSAN_WAS_DEFINED TRUE)
+    set(RAFTPROXY_TE_CORO_TSAN_SAVED "${TE_CORO_ENABLE_TSAN}")
+  endif()
+
+  set(TE_CORO_BUILD_TESTS OFF)
+  if(ENABLE_ASAN)
+    set(TE_CORO_ENABLE_ASAN ON)
+    set(TE_CORO_ENABLE_UBSAN ON)
+  elseif(ENABLE_TSAN)
+    set(TE_CORO_ENABLE_TSAN ON)
+  endif()
+
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../common/coro"
+    "${CMAKE_CURRENT_BINARY_DIR}/_deps/te_coro"
+    EXCLUDE_FROM_ALL
+  )
+
+  if(RAFTPROXY_TE_CORO_BUILD_TESTS_WAS_DEFINED)
+    set(TE_CORO_BUILD_TESTS "${RAFTPROXY_TE_CORO_BUILD_TESTS_SAVED}")
+  else()
+    unset(TE_CORO_BUILD_TESTS)
+  endif()
+  if(RAFTPROXY_TE_CORO_ASAN_WAS_DEFINED)
+    set(TE_CORO_ENABLE_ASAN "${RAFTPROXY_TE_CORO_ASAN_SAVED}")
+  else()
+    unset(TE_CORO_ENABLE_ASAN)
+  endif()
+  if(RAFTPROXY_TE_CORO_UBSAN_WAS_DEFINED)
+    set(TE_CORO_ENABLE_UBSAN "${RAFTPROXY_TE_CORO_UBSAN_SAVED}")
+  else()
+    unset(TE_CORO_ENABLE_UBSAN)
+  endif()
+  if(RAFTPROXY_TE_CORO_TSAN_WAS_DEFINED)
+    set(TE_CORO_ENABLE_TSAN "${RAFTPROXY_TE_CORO_TSAN_SAVED}")
+  else()
+    unset(TE_CORO_ENABLE_TSAN)
+  endif()
+  unset(RAFTPROXY_TE_CORO_BUILD_TESTS_SAVED)
+  unset(RAFTPROXY_TE_CORO_BUILD_TESTS_WAS_DEFINED)
+  unset(RAFTPROXY_TE_CORO_ASAN_SAVED)
+  unset(RAFTPROXY_TE_CORO_ASAN_WAS_DEFINED)
+  unset(RAFTPROXY_TE_CORO_UBSAN_SAVED)
+  unset(RAFTPROXY_TE_CORO_UBSAN_WAS_DEFINED)
+  unset(RAFTPROXY_TE_CORO_TSAN_SAVED)
+  unset(RAFTPROXY_TE_CORO_TSAN_WAS_DEFINED)
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV/CMakeLists.txt")
@@ -220,6 +289,15 @@ else()
     RAFTPROXY_ENABLE_TELEMETRY=0
   )
 endif()
+if(RAFTPROXY_USE_TE_CORO)
+  target_compile_definitions(raftproxy_options INTERFACE
+    RAFTPROXY_USE_TE_CORO=1
+  )
+else()
+  target_compile_definitions(raftproxy_options INTERFACE
+    RAFTPROXY_USE_TE_CORO=0
+  )
+endif()
 
 if(ENABLE_ASAN)
   target_compile_options(raftproxy_options INTERFACE
@@ -304,6 +382,29 @@ target_link_libraries(raftproxy_coro PUBLIC
   raftproxy_options
   raftproxy_dependencies
 )
+if(RAFTPROXY_USE_TE_CORO)
+  target_sources(raftproxy_coro PRIVATE
+    src/coro/event_loop_executor.cc
+  )
+  target_link_libraries(raftproxy_coro PUBLIC
+    te::coro
+  )
+
+  add_executable(te_coro_adapter_test tests/unit/te_coro_adapter_test.cc)
+  target_link_libraries(te_coro_adapter_test PRIVATE
+    raftproxy_coro
+    GTest::gtest_main
+  )
+
+  if(RAFTPROXY_TSAN_TEST_LAUNCHER)
+    set_property(TARGET te_coro_adapter_test PROPERTY CROSSCOMPILING_EMULATOR
+      "${RAFTPROXY_TSAN_TEST_LAUNCHER}"
+    )
+  endif()
+
+  add_test(NAME te_coro_adapter_test COMMAND te_coro_adapter_test)
+  set_tests_properties(te_coro_adapter_test PROPERTIES TIMEOUT 20)
+endif()
 
 add_executable(executor_test tests/unit/executor_test.cc)
 target_link_libraries(executor_test PRIVATE

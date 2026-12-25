@@ -78,7 +78,7 @@
 
 ## Phase 3：`common/coro` ↔ `raft_storage/RaftProxy` 衔接与性能对比
 
-### \[ \] I3.1 编写 `EventLoopExecutor` 与 `FromCallback` 版 `RpcAwaiter`
+### \[x\] I3.1 编写 `EventLoopExecutor` 与 `FromCallback` 版 `RpcAwaiter`
 
 * **目标**：新增 `RAFTPROXY_USE_TE_CORO` 开关；在 `RaftProxy` 侧实现 `EventLoopExecutor : public te::coro::Executor`（将 `Post` 转发至 `raftkv::EventLoop::QueueInLoop`），并基于 `te::coro::FromCallback` 适配异步 RPC 调用。
 * **文件位置**：`raft_storage/RaftProxy/CMakeLists.txt`、`raft_storage/RaftProxy/include/raftproxy/coro/`
