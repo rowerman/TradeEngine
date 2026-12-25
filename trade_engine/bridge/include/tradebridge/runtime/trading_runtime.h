@@ -65,7 +65,7 @@ struct TradingRuntimeOptions {
   std::size_t report_queue_capacity{8192};
   FeedBridgeMode feed_transport{FeedBridgeMode::kInProcess};
   PersistenceMode persistence_mode{PersistenceMode::kStrongSync};
-  FastJournalRuntimeOptions fast_journal;
+  FastJournalRuntimeOptions fast_journal{};
   trading::SeqNum first_order_seq_num{1};
   trading::SeqNum first_feed_seq_num{1};
   trading::SessionPhase initial_session_phase{

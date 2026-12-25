@@ -87,15 +87,26 @@ template <typename RespMsg, typename InitiateFn>
   using CallbackType = typename Completion::CallbackType;
   using OutcomeType = typename Completion::OutcomeType;
 
+  struct RpcCallState {
+    RpcCallState(raftkv::EventLoop* target_loop, CallbackType callback)
+        : loop(target_loop), cb(std::move(callback)) {}
+
+    raftkv::EventLoop* loop;
+    CallbackType cb;
+    std::atomic<bool> completed{false};
+  };
+
   return te::coro::FromCallback<StatusOr<RespMsg>>(
       [loop, init = std::forward<InitiateFn>(initiate)](
           CallbackType cb) mutable {
-        auto completed = std::make_shared<std::atomic<bool>>(false);
+        // Pack loop, cb, and completed into a single shared control block so
+        // the lambda captured by std::function (16B shared_ptr) fits in SBO
+        // and avoids a separate atomic<bool> heap allocation.
+        auto state = std::make_shared<RpcCallState>(loop, std::move(cb));
         raftkv::RpcResponseCallback rpc_cb =
-            [loop, cb = std::move(cb), completed = std::move(completed)](
-                raftkv::Status status,
-                const raftkv::RpcFrame& frame) mutable {
-              if (completed->exchange(true, std::memory_order_relaxed)) {
+            [state = std::move(state)](raftkv::Status status,
+                                       const raftkv::RpcFrame& frame) mutable {
+              if (state->completed.exchange(true, std::memory_order_relaxed)) {
                 return;
               }
 
@@ -107,13 +118,13 @@ template <typename RespMsg, typename InitiateFn>
                 outcome.template emplace<2>(std::current_exception());
               }
 
-              if (loop != nullptr && !loop->IsInLoopThread()) {
+              if (state->loop != nullptr && !state->loop->IsInLoopThread()) {
                 try {
-                  // Copy `cb` (do not move) so it remains valid in the catch
-                  // block if scheduling fails.
+                  // Copy `state->cb` (do not move) so it remains valid in the
+                  // catch block if scheduling fails.
                   auto holder = std::make_shared<Completion>(
-                      cb, std::move(outcome));
-                  EventLoopExecutor executor(loop);
+                      state->cb, std::move(outcome));
+                  EventLoopExecutor executor(state->loop);
                   executor.Post([holder = std::move(holder)]() mutable {
                     holder->Deliver();
                   });
@@ -122,12 +133,12 @@ template <typename RespMsg, typename InitiateFn>
                   // hang if scheduling fails. Even if QueueInLoop pushed the
                   // task before Wakeup() threw, CallbackState::called_ keeps
                   // completion strictly single-shot.
-                  cb.SetException(std::current_exception());
+                  state->cb.SetException(std::current_exception());
                 }
                 return;
               }
 
-              Completion direct(std::move(cb), std::move(outcome));
+              Completion direct(std::move(state->cb), std::move(outcome));
               direct.Deliver();
             };
 

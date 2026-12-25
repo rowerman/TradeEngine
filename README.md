@@ -162,9 +162,12 @@ cmake --build --preset debug --parallel
 ctest --preset debug
 
 # 6. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
-#    -DBUILD_NET=ON           -> 注册 te::net (common/net)
-#    -DBUILD_CORO=ON          -> 注册 te::coro (common/coro)
-#    -DBUILD_TCMALLOC_LITE=ON -> 注册 te::tcmalloc_lite（命名空间 te::mem，common/tcmalloc_lite）
+#    -DBUILD_NET=ON                    -> 注册 te::net (common/net)
+#    -DBUILD_CORO=ON                   -> 注册 te::coro (common/coro)
+#    -DBUILD_TCMALLOC_LITE=ON          -> 注册 te::tcmalloc_lite（命名空间 te::mem，common/tcmalloc_lite）
+#    -DGATEWAY_USE_TE_NET=ON           -> 订单/行情网关切换至 te::net 后端（需配合 BUILD_GATEWAY=ON）
+#    -DMATCHCORE_ENABLE_TCMALLOC_LITE=ON -> 启用 MatchEngine 的 TcMallocOrderNodeAllocator 适配器
+#    -DRAFTPROXY_USE_TE_CORO=ON        -> RaftProxy 独立构建时切换至 te::coro 协程栈
 #    使用根 asan/tsan preset 时，请由 preset 统一传递 sanitizer 参数，保持 TE_*_ENABLE_* 为 OFF，避免选项冲突。
 cmake --preset debug -B build/with_common \
   -DBUILD_NET=ON -DBUILD_CORO=ON -DBUILD_TCMALLOC_LITE=ON

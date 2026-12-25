@@ -1,6 +1,8 @@
 #include "raftkv/net/tcp_connection.h"
 
 #include <cerrno>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdexcept>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -17,7 +19,11 @@ TcpConnection::TcpConnection(EventLoop* loop, std::string name, int fd,
       fd_(fd),
       peer_address_(std::move(peer_address)),
       channel_(&loop->poller_, fd),
-      state_(TcpConnectionState::kConnecting) {}
+      state_(TcpConnectionState::kConnecting) {
+  int nodelay = 1;
+  static_cast<void>(::setsockopt(
+      fd_, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay)));
+}
 
 TcpConnection::~TcpConnection() {
   // Channel 必须先注销，之后才能关闭它引用的 fd。

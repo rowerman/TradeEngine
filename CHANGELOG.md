@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前（`65c4e32`，2026-12-24）的核心演进划分为 **15 个演进批次**（合计 **246 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`，以及 Batch 14 与 Batch 15 之间的文档提交 `ca8471a`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）以及分层内存分配器（`common/tcmalloc_lite`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前（`bed62f5`，2026-12-25）的核心演进划分为 **16 个演进批次**（合计 **258 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`，以及 Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）以及三者向主体模块的可选接入与基准对比（`refine/20261225`）的完整历程。
 
 ## 演进路线总览
 
@@ -20,6 +20,7 @@ flowchart LR
     B12 --> B13["Batch 13: common/net\nReactor 网络库 (24)"]
     B13 --> B14["Batch 14: common/coro\nC++20 协程库 (19)"]
     B14 --> B15["Batch 15: common/tcmalloc_lite\n分层内存分配器 (17)"]
+    B15 --> B16["Batch 16: 公共基础库接入\nrefine/20261225 (12)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -39,7 +40,8 @@ flowchart LR
 | **Batch 13** | `common/net`（轻量级 Reactor 网络库，F0.1–F5.4） | 2026-12-23 ~ 2026-12-24 | 24 | `3691d2c` → `2834f24` |
 | **Batch 14** | `common/coro`（轻量级 C++20 无栈协程库，F0.1–F4.2 + 审查收尾） | 2026-12-24 | 19 | `7c27623` → `91b0e14` |
 | **Batch 15** | `common/tcmalloc_lite`（简化版 TCMalloc 分层内存分配器，F0.1–F4.2 + 审查收尾） | 2026-12-24 | 17 | `f23da48` → `65c4e32` |
-| **合计** | — | 2026-11-24 ~ 2026-12-24 | **246** | `a26864d` → `65c4e32`（批次内） |
+| **Batch 16** | 公共基础库接入主体模块（`refine/20261225`，I0.1–I4.3） | 2026-12-25 | 12 | `fd2c7b9` → `bed62f5` |
+| **合计** | — | 2026-11-24 ~ 2026-12-25 | **258** | `a26864d` → `bed62f5`（批次内） |
 
 ---
 
@@ -462,3 +464,36 @@ flowchart LR
 | `mixed_sizes` | 8 | 113.568 (2192 / 33709) | 92.365 (5380 / 9312) | 80.881 (6186 / 10977) |
 | `cross_thread_free` | 1 (1P+1C) | 29.241 (621 / 2140) | 7.422 (3978 / 5033) | 6.442 (4098 / 5018) |
 | `cross_thread_free` | 8 | 22.348 (677 / 38951) | 11.785 (4190 / 23361) | 8.208 (2659 / 21470) |
+
+---
+
+## Batch 16：公共基础库（`net` / `coro` / `tcmalloc_lite`）接入主体模块（`refine/20261225`，12 commits）
+
+按“可选开关默认 `OFF`、调用方单向适配、`common/*` 零反向修改、每特性双子 Agent（Implementer + Reviewer）独立审查”原则，完成 `common/net` ↔ `trade_engine/gateway`、`common/tcmalloc_lite` ↔ `trade_engine/MatchEngine`、`common/coro` ↔ `raft_storage/RaftProxy` 的可选接入、横向基准对比以及 `net` ↔ `coro` 真实 `EventLoop` 联调（详见 `refine/20261225/common_infra_integration_summary_report.md`）。
+
+### Phase 0 — 根构建开关统一接入（1 commit）
+- `fd2c7b9` (2026-12-25) `build: add optional root CMake switches for net, coro, and tcmalloc_lite (I0.1)`
+
+### Phase 1 — `common/net` ↔ `trade_engine/gateway`（3 commits）
+- `1f6e4a6` (2026-12-25) `feat(gateway): add optional te::net backend for OrderEntryGateway (I1.1)`
+- `7204d41` (2026-12-25) `feat(gateway): add optional te::net backend for MarketDataGateway (I1.2)`
+- `b65f7ae` (2026-12-25) `bench(gateway): add raw_epoll vs te::net comparison benchmark and report (I1.3)`
+
+### Phase 2 — `common/tcmalloc_lite` ↔ `trade_engine/MatchEngine`（3 commits）
+- `7e3e72c` (2026-12-25) `feat(matchcore): add OrderBook ReleaseAll/destructor and external pmr resource injection (I2.1)`
+- `3a17332` (2026-12-25) `feat(matchcore): add optional te::tcmalloc_lite OrderNode allocator adapter (I2.2)`
+- `4d1f01b` (2026-12-25) `bench(matchcore): add four-way allocator benchmark and report (I2.3)`
+
+### Phase 3 — `common/coro` ↔ `raft_storage/RaftProxy`（3 commits）
+- `469e6da` (2026-12-25) `feat(raftproxy): add optional te::coro EventLoopExecutor and RpcAwaiter adapter (I3.1)`
+- `fd79eb6` (2026-12-25) `feat(raftproxy): migrate Task/WhenAll/AsyncEvent/RpcAwaiter to te::coro and AsyncScope (I3.2)`
+- `c8c85e6` (2026-12-25) `bench(raftproxy): add legacy_coro vs te::coro benchmark and report (I3.3)`
+
+### Phase 4 — 真实 `EventLoop` 联调、全链路回归与总结报告（2 commits）
+- `ea0fe54` (2026-12-25) `test(bridge): add real EventLoop net+coro integration test (I4.1)`
+- `bed62f5` (2026-12-25) `docs(refine): add full-chain regression and summary report (I4.2, I4.3)`
+
+### 收尾修复（紧随 Batch 16）
+- 为 `trade_engine/bridge/include/tradebridge/runtime/trading_runtime.h` 中 `TradingRuntimeOptions::fast_journal` 补上 `{}` 默认初始化器，修复 GCC 13 `-Werror=missing-field-initializers` 下 2 个既有测试（`ashare_replay_driver_test`、`session_auction_integration_test`）无法编译的问题。
+- 在 `raft_storage/RaftKV/src/net/tcp_connection.cc` 构造函数中启用 `TCP_NODELAY`，将 `rpc_c64` P99.9 尾延迟从 `40.58 ms` 降至 `0.76 ms`（**~53×**）。
+- 优化 `raft_storage/RaftProxy/include/raftproxy/coro/te_rpc_awaiter.h`，将 `{loop, cb, completed}` 合并进单个 `RpcCallState` 控制块，使 `std::function` 捕获收敛至 16B SBO。
