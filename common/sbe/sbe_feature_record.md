@@ -8,7 +8,7 @@
 
 ## Phase 0：工程脚手架与编译期基座
 
-### [ ] F0.1 初始化 `common/sbe` 纯 header-only CMake 工程
+### [x] F0.1 初始化 `common/sbe` 纯 header-only CMake 工程
 
 - **目标**：定死 `te_sbe` 为纯 `INTERFACE` target（alias `te::sbe`），`target_compile_features(... INTERFACE cxx_std_20)`；测试目标开启 `-Wall -Wextra -Wpedantic -Werror` 及 ASan/UBSan 预设。
 - **文件位置**：`common/sbe/CMakeLists.txt`、`include/te/sbe/`、`tests/`
