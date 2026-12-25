@@ -53,9 +53,9 @@
 
 ## Phase 2：文件异步 I/O 与内核注册资源
 
-### [ ] F2.1 文件异步 I/O（`Read`/`Write`/`Readv`/`Writev`/`Fsync`/`Fdatasync`）
+### [x] F2.1 文件异步 I/O（`Read`/`Write`/`Readv`/`Writev`/`Fsync`/`Fdatasync`）
 
-- **目标**：实现文件读写、分散/聚集读写与同步刷盘准备接口，明确短写（`0 < res < expected`）不中断 `IOSQE_IO_LINK` 链路的契约。
+- **目标**：实现文件读写、分散/聚集读写与同步刷盘准备接口；实测并明确 Linux `6.8` 下短读/短写（`0 < res < expected`）会触发 `IOSQE_IO_LINK` 以 `-ECANCELED` 取消后续 SQE（`IOSQE_IO_HARDLINK` 继续执行），调用方仍须显式校验 `cqe.res()` 并处理残余字节。
 - **文件位置**：`include/te/io_uring/ops_file.h`
 - **测试验收**：偏移写 + 链式 `Fdatasync` + 随机读逐字节校验；验证短读/短写返回实际字节数。
 

@@ -149,7 +149,7 @@ class IoUring {
   - `FixedBuffers` / `FixedFiles` / `ProvidedBufferRing` 内部持有 `RingLifetimeGuard`（`std::weak_ptr<RingToken>` + `inflight_count`）。若 `IoUring` 已关闭则跳过 `UNREGISTER` 防止操作复用 fd；在途槽位未归零前严禁释放/注销缓冲内存。
   - `FixedFiles` 稀疏初始化槽位必须填入 `IORING_REGISTER_FILES_SKIP`（`-2`）；使用 `IORING_OP_CLOSE` 关闭 direct descriptor 时须设 `sqe->file_index = slot_index + 1`（**不是** `IOSQE_FIXED_FILE`）。
   - `ProvidedBufferRing`：`ring_entries` 须为 2 的幂（≤ 32768）且页对齐（或使用 `IOU_PBUF_RING_MMAP`）；归还缓冲写入 `addr`/`len`/`bid` 后必须对 `br->tail` 执行 `__ATOMIC_RELEASE` 存储；SQE 须置 `IOSQE_BUFFER_SELECT` 与 `buf_group`；从 `cqe->flags >> 16`（检查 `IORING_CQE_F_BUFFER`）提取 `bid`；遇 `-ENOBUFS` 时多发 recv 会清掉 `IORING_CQE_F_MORE`，须补环后重挂。
-- **取消与短写语义**：`IORING_OP_ASYNC_CANCEL` 支持 `IORING_ASYNC_CANCEL_ALL` / `_FD`，视 `-ENOENT`/`-EALREADY` 为正常竞态完成；被取消请求在原 CQE 返回前仍被内核持有，**严禁**提前释放缓冲区。`IOSQE_IO_LINK` 仅在 `< 0` 错误时中断链路，**短写（`0 < res < expected`）不会取消后续 `Fdatasync`**，调用方须显式校验并补写剩余字节。
+- **取消与短写语义**：`IORING_OP_ASYNC_CANCEL` 支持 `IORING_ASYNC_CANCEL_ALL` / `_FD`，视 `-ENOENT`/`-EALREADY` 为正常竞态完成；被取消请求在原 CQE 返回前仍被内核持有，**严禁**提前释放缓冲区。在 Linux `6.8` 实测中，`IOSQE_IO_LINK` 在短读/短写（`0 < res < expected`）及 `< 0` 错误时均会以 `-ECANCELED` 取消后续 linked SQE（而 `IOSQE_IO_HARDLINK` 会继续执行后续请求）；无论使用何种链接标志，调用方都须显式校验 `cqe.res()` 并循环补写剩余字节。
 
 ---
 
