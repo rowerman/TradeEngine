@@ -53,7 +53,7 @@
 
 ## Phase 2：重复组、变长数据与 Schema 演化
 
-### [ ] F2.1 `RepeatingGroupReader` / `Writer`（扁平 vs 嵌套游标）
+### [x] F2.1 `RepeatingGroupReader` / `Writer`（扁平 vs 嵌套游标）
 
 - **目标**：实现 4B 组头（`block_length`, `num_in_group`）；**扁平定长组**拦截 `num_in_group > 0 && acting_block_length == 0`（`kInvalidLength`）并施加 `max_group_count` 上限（`kGroupCountOverflow`），支持 64 位防溢出预检与 `O(1)` 跳过；**嵌套/变长组**严格顺序推进游标并强制 `kMaxGroupDepth = 8` 上限；`GroupWriter::Finish()` 回填 `num_in_group` 并锁止跨级回写。
 - **文件位置**：`include/te/sbe/repeating_group.h`
