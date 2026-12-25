@@ -93,7 +93,7 @@
 - **文件位置**：`include/te/sbe/envelope.h`
 - **测试验收**：逐字节喂入、粘包多帧、超限长度拒断、单比特翻转校验拦截。
 
-### [ ] F3.3 零拷贝批量帧打包/拆包（`BatchFrameCodec`）
+### [x] F3.3 零拷贝批量帧打包/拆包（`BatchFrameCodec`）
 
 - **目标**：在单个预分配缓冲区连续打包多条异构 SBE 消息，支持只读单遍迭代；空间不足返回 `kOverflow` 且不写半帧。
 - **文件位置**：`include/te/sbe/batch_frame.h`
