@@ -15,7 +15,7 @@
 - **核心约束**：不反向依赖 `trade_engine/*`、`raft_storage/*`、`common/net/*`、`common/coro/*`；不假设 `telemetry::NowNs()` 为 `CLOCK_MONOTONIC`。
 - **测试验收**：独立构建通过 C++17 与 C++20 `smoke_test`。
 
-### [ ] F0.2 `TraceId`/`SpanId` 位分配生成器与 `TraceRecord`/`RingSlot` 契约
+### [x] F0.2 `TraceId`/`SpanId` 位分配生成器与 `TraceRecord`/`RingSlot` 契约
 
 - **目标**：冻结 64B `TraceRecord` 与 128B `RingSlot`（`slot_gen` + `checksum`）；实现 `TraceIdGenerator`（`[node/pid 16b | thread_epoch 16b | seq 32b]` + `InitNodeId`）与独立 `NextSpanId()`。
 - **文件位置**：`include/te/tracing/types.h`、`include/te/tracing/id_generator.h`
