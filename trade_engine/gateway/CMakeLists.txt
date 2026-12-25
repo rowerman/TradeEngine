@@ -42,8 +42,10 @@ if(GATEWAY_USE_TE_NET)
     )
   endif()
   set(GATEWAY_ORDER_IMPL_SRC src/order/order_gateway_te_net.cc)
+  set(GATEWAY_MARKET_IMPL_SRC src/market/md_gateway_te_net.cc)
 else()
   set(GATEWAY_ORDER_IMPL_SRC src/order/order_gateway.cc)
+  set(GATEWAY_MARKET_IMPL_SRC src/market/md_gateway.cc)
 endif()
 
 add_library(
@@ -80,7 +82,7 @@ target_compile_options(
 add_library(
   gateway_market
   STATIC
-    src/market/md_gateway.cc
+    ${GATEWAY_MARKET_IMPL_SRC}
 )
 add_library(gateway::market ALIAS gateway_market)
 
@@ -93,6 +95,10 @@ target_include_directories(
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../trading_common/include>
 )
 target_link_libraries(gateway_market PUBLIC gateway::protocol)
+if(GATEWAY_USE_TE_NET)
+  target_link_libraries(gateway_market PRIVATE te::net)
+  target_compile_definitions(gateway_market PRIVATE GATEWAY_USE_TE_NET=1)
+endif()
 target_compile_options(
   gateway_market
   PRIVATE

@@ -27,7 +27,7 @@
 * **注意事项**：满足 `909bb61` 在 `TcpServer::~TcpServer` 新增的所属 loop 线程断言，确保 `Stop()` 与对象销毁路径安全。
 * **测试验收**：`trade_engine/gateway` 全部既有订单网关单测与集成测试 100% 通过，ASan/TSan 零告警。
 
-### \[ \] I1.2 用 `te::net` 替换 `md_gateway.cc` 裸 `epoll` + UDP 组播
+### \[x\] I1.2 用 `te::net` 替换 `md_gateway.cc` 裸 `epoll` + UDP 组播
 
 * **目标**：使用 `te::net::EventLoop::LoopOnce(poll_interval_ms)` 承接原有“无锁环缓冲轮询 + 事件等待”混合模式，用 `te::net::UdpSocket`（`IP_MULTICAST_LOOP`/`TTL`/`IF` + `MSG_DONTWAIT | MSG_NOSIGNAL`）替换手写组播 socket，TCP 控制面复用 `te::net::TcpServer`。
 * **文件位置**：`trade_engine/gateway/src/market/md_gateway.cc`

@@ -687,4 +687,80 @@ TEST(MarketDataGatewayTest,
   EXPECT_EQ(stats.udp_send_failures, 0U);
 }
 
+TEST(MarketDataGatewayTest,
+     ReclaimsHalfOpenConnectionSlotUnderMaxConnections) {
+  feedhub::BroadcastRingBuffer<
+      trading::MarketFeedFrame, 16>
+      feed_bus;
+  feedhub::BroadcastRingBuffer<
+      trading::MarketFeedFrame, 16>::ConsumerCursor cursor(
+      feed_bus);
+
+  market::MarketDataGatewayConfig config{
+      .multicast_address = "239.255.42.1",
+      .multicast_port = 0,
+      .multicast_interface = "127.0.0.1",
+      .multicast_ttl = 1,
+      .tcp_bind_address = "127.0.0.1",
+      .tcp_port = 0,
+      .history_capacity = 16,
+      .max_connections = 1,
+      .max_output_buffer_bytes = 64 * 1024,
+      .poll_interval_ms = 1,
+      .source_batch_size = 16,
+  };
+  market::MarketDataGateway gateway(config, cursor);
+  std::string error;
+  ASSERT_TRUE(gateway.Start(&error)) << error;
+  RunningMarketGateway runner(gateway);
+
+  const market::MarketDataRequest snapshot_request{
+      .type = market::MarketDataRequestType::kSnapshot,
+      .symbol_id = 1,
+  };
+  const int first_fd = ConnectTcp(gateway.tcp_port());
+  ASSERT_GE(first_fd, 0);
+  ASSERT_TRUE(
+      SendAll(first_fd,
+              market::EncodeMarketDataRequest(snapshot_request)));
+
+  std::vector<std::byte> first_bytes;
+  std::array<std::byte, 4096> chunk{};
+  while (true) {
+    const ssize_t received =
+        ::recv(first_fd, chunk.data(), chunk.size(), 0);
+    ASSERT_GE(received, 0);
+    if (received == 0) {
+      break;
+    }
+    first_bytes.insert(
+        first_bytes.end(), chunk.begin(),
+        chunk.begin() +
+            static_cast<std::ptrdiff_t>(received));
+  }
+  ASSERT_GT(first_bytes.size(), 0U);
+  // 故意保持第一个客户端 fd 打开，验证服务端会在超时内回收连接槽位。
+
+  std::vector<wire::DecodedMarketDataFrame> second_snapshot;
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    second_snapshot =
+        RequestFrames(gateway.tcp_port(), snapshot_request);
+    if (second_snapshot.size() >= 2U) {
+      break;
+    }
+    std::this_thread::sleep_for(50ms);
+  }
+  ::close(first_fd);
+
+  ASSERT_GE(second_snapshot.size(), 2U);
+  EXPECT_NE(std::get_if<wire::SnapshotBeginMessage>(
+                &second_snapshot.front().message),
+            nullptr);
+  EXPECT_NE(std::get_if<wire::SnapshotEndMessage>(
+                &second_snapshot.back().message),
+            nullptr);
+  EXPECT_EQ(gateway.stats().snapshot_requests, 2U);
+}
+
 }  // namespace
