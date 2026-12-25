@@ -190,3 +190,29 @@ gtest_discover_tests(
   DISCOVERY_TIMEOUT 20
   PROPERTIES TIMEOUT 30
 )
+
+# Standalone comparison benchmark (intentionally excluded from ctest).
+add_executable(
+  gateway_bench
+  gateway_bench.cc
+)
+
+target_link_libraries(
+  gateway_bench
+  PRIVATE
+    gateway::order
+    gateway::market
+)
+
+if(GATEWAY_USE_TE_NET)
+  target_compile_definitions(gateway_bench PRIVATE GATEWAY_USE_TE_NET=1)
+endif()
+
+target_compile_options(
+  gateway_bench
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)

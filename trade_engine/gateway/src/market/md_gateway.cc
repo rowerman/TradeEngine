@@ -439,8 +439,9 @@ class MarketDataGateway::Impl final {
     stopping_.store(true, std::memory_order_release);
     if (wake_fd_ >= 0) {
       const std::uint64_t value = 1;
-      static_cast<void>(
-          ::write(wake_fd_, &value, sizeof(value)));
+      const ssize_t ignored =
+          ::write(wake_fd_, &value, sizeof(value));
+      static_cast<void>(ignored);
     }
   }
 
