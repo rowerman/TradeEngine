@@ -91,6 +91,7 @@ add_library(
   te_tracing_core
   STATIC
     src/aggregator.cc
+    src/attribution.cc
     src/clock.cc
     src/decoder.cc
     src/flight_recorder.cc

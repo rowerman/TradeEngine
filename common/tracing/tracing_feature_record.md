@@ -93,7 +93,7 @@
 - **文件位置**：`include/te/tracing/decoder.h`、`tools/trace_dump_main.cc`
 - **测试验收**：包含 `UINT64_MAX` 级 `trace_id` 与特殊字符字段导出后 JSON 严格合法且数值零失真。
 
-### [ ] F3.3 端到端阶段耗时归因统计器（`SegmentAttribution`）
+### [x] F3.3 端到端阶段耗时归因统计器（`SegmentAttribution`）
 
 - **目标**：按 `trace_id` 重建调用树，显式剔除因丢包/回绕导致不成对的孤儿 `Begin`/`End` 事件并单独计数 `incomplete_traces`，避免误报假尖刺；计算相邻阶段 P50/P99/P99.9 与 Top-N 最慢请求。
 - **文件位置**：`include/te/tracing/attribution.h`、`src/attribution.cc`
