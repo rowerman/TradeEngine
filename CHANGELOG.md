@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **17 个演进批次**（合计 **277 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`，以及 Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）以及零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **18 个演进批次**（合计 **294 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`，以及 Batch 17 与 Batch 18 之间的文档提交 `50d88a2`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）以及零拷贝 SBE 二进制编解码库（`common/sbe`）的完整历程。
 
 ## 演进路线总览
 
@@ -22,6 +22,7 @@ flowchart LR
     B14 --> B15["Batch 15: common/tcmalloc_lite\n分层内存分配器 (17)"]
     B15 --> B16["Batch 16: 公共基础库接入\nrefine/20261225 (12)"]
     B16 --> B17["Batch 17: common/io_uring\n异步 I/O 引擎 (19)"]
+    B17 --> B18["Batch 18: common/sbe\n零拷贝编解码库 (17)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -43,7 +44,8 @@ flowchart LR
 | **Batch 15** | `common/tcmalloc_lite`（简化版 TCMalloc 分层内存分配器，F0.1–F4.2 + 审查收尾） | 2026-12-24 | 17 | `f23da48` → `65c4e32` |
 | **Batch 16** | 公共基础库接入主体模块（`refine/20261225`，I0.1–I4.3） | 2026-12-25 | 12 | `fd2c7b9` → `bed62f5` |
 | **Batch 17** | `common/io_uring`（零依赖原生 Linux 异步 I/O 引擎，F0.1–F4.4） | 2026-12-25 | 19 | `6807f0b` → `7dee31f` |
-| **合计** | — | 2026-11-24 ~ 2026-12-25 | **277** | `a26864d` → `7dee31f`（批次内） |
+| **Batch 18** | `common/sbe`（零拷贝 SBE 二进制编解码库，F0.1–F4.3 + P2 收口） | 2026-12-25 | 17 | `b77dc27` → `9c0b14d` |
+| **合计** | — | 2026-11-24 ~ 2026-12-25 | **294** | `a26864d` → `9c0b14d`（批次内） |
 
 ---
 
@@ -552,3 +554,52 @@ flowchart LR
 
 - **五配置回归**：Debug C++17 / ASan+UBSan / TSan（`setarch x86_64 -R`）/ Release C++17 / Release C++20 均 **13/13 通过，零编译警告**；`common/net` 22/22 与 `IoUringPoller` 可选适配器 Debug / ASan+UBSan / TSan 全通过。
 - **环境说明**：宿主机 `6.8.0-155-generic` 支持 live `SQPOLL`（活跃态 `enter_calls=0`）与 `MSG_RING`（双环双向 10,000 条零丢失）；对 `io_uring_register` op 22–26（含 `IORING_REGISTER_PBUF_RING`）连 `arg == NULL` 均返回 `-EINVAL`，F3.4 live 用例优雅 `[SKIP]`。
+
+---
+
+## Batch 18：`common/sbe` — 零拷贝 SBE 二进制编解码库（17 commits）
+
+基于 **C++20、纯 header-only（`INTERFACE` target `te::sbe`）、零外部依赖、零堆分配、零异常热路径、零反向业务耦合** 实现 `te::sbe` 二进制协议编解码库，完成 Phase 0–4（`F0.1`–`F4.3`）全部 16 个 Feature 以及独立代码审查 P2 收口（Phase 3–4 与 P2 修复采用 `qoderclicn` `DeepSeek-Flash` 独立新会话执行 + 新开 `Gemini Helium (High)` 审查子 Agent 独立审查）（详见 `common/sbe/sbe_technical_design.md` 与 `common/sbe/sbe_feature_record.md`）。
+
+### Phase 0 — 工程脚手架与编译期基座（2 commits）
+- `b77dc27` (2026-12-25) `feat(sbe): implement F0.1 header-only CMake scaffold and smoke test`
+- `b7409cd` (2026-12-25) `feat(sbe): implement F0.2 endianness, sNaN-safe unaligned access, and status contract`
+
+### Phase 1 — 定长消息头、Flyweight 视图与基本字段类型（4 commits）
+- `843c37c` (2026-12-25) `feat(sbe): implement F1.1 MessageHeader codec and validation`
+- `955fc1c` (2026-12-25) `feat(sbe): implement F1.2 DecoderCursor, EncoderCursor, and FixedBlock views`
+- `2b41646` (2026-12-25) `feat(sbe): implement F1.3 FieldDesc, FixedAscii, and ScaledDecimal`
+- `0a21fab` (2026-12-25) `feat(sbe): implement F1.4 BitSetView zero-copy bitfield flags`
+
+### Phase 2 — 重复组、变长数据与 Schema 演化（4 commits）
+- `b0d7757` (2026-12-25) `feat(sbe): implement F2.1 RepeatingGroupReader and RepeatingGroupWriter`
+- `5ad8d31` (2026-12-25) `feat(sbe): implement F2.2 VarDataReader and VarDataWriter`
+- `dfcd229` (2026-12-25) `feat(sbe): implement F2.3 schema evolution verification and ReadBitSetRaw`
+- `a21f7b5` (2026-12-25) `feat(sbe): implement F2.4 SchemaBounds and TemplateDispatcher`
+
+### Phase 3 — 完整性校验与批量帧编解码（3 commits）
+- `3a6a1f0` (2026-12-25) `feat(sbe): implement F3.1 standalone Castagnoli CRC32C`
+- `0d8d6e0` (2026-12-25) `feat(sbe): implement F3.2 frozen 24B EnvelopeCodec with CRC32C`
+- `6b51f06` (2026-12-25) `feat(sbe): implement F3.3 zero-copy BatchFrameCodec`
+
+### Phase 4 — 协议对照、Fuzz 边界、性能基准与 P2 收口（4 commits）
+- `7cb49e0` (2026-12-25) `test(sbe): implement F4.1 gateway wire semantic equivalence test`
+- `304c780` (2026-12-25) `test(sbe): implement F4.2 deterministic 1M-iteration fuzz decode test`
+- `8f41fb3` (2026-12-25) `bench(sbe): implement F4.3 te::sbe vs gateway::wire benchmark`
+- `9c0b14d` (2026-12-25) `fix(sbe): address Phase 3 and Phase 4 P2 review suggestions`
+
+**关键测试与基准结果（`F4.1`–`F4.3`，Release 优化构建，`common/sbe/tests/bench/sbe_bench.cc`）**：
+
+| Scenario | Codec | Checksum | Frame Bytes | Encode ns/msg | Encode M/s | Decode ns/msg | Decode M/s | Heap Allocs |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NewOrderMessage | `gateway::wire` | IEEE CRC32 (`0xEDB88320`) | 88 | 326.74 | 3.06 | 323.48 | 3.09 | 0/0 |
+| NewOrderMessage | `te::sbe` | CRC32C (`0x82F63B78`) | 96 | 35.51 | 28.16 | 25.31 | 39.51 | 0/0 |
+| NewOrderMessage | `gateway::wire` (raw) | none | 64 | 29.80 | 33.56 | 11.82 | 84.64 | 0/0 |
+| NewOrderMessage | `te::sbe` (raw) | none | 72 | 4.76 | 209.94 | 5.27 | 189.89 | 0/0 |
+| L2 Snapshot (10 levels) | `gateway::wire` | IEEE CRC32 (`0xEDB88320`) | 832 | 2419.95 | 0.41 | 2647.01 | 0.38 | 0/0 |
+| L2 Snapshot (10 levels) | `te::sbe` | CRC32C (`0x82F63B78`) | 580 | 335.09 | 2.98 | 110.85 | 9.02 | 0/0 |
+| L2 Snapshot (10 levels) | `gateway::wire` (raw) | none | 544 | 255.94 | 3.91 | 49.28 | 20.29 | 0/0 |
+| L2 Snapshot (10 levels) | `te::sbe` (raw) | none | 556 | 217.65 | 4.59 | 21.14 | 47.31 | 0/0 |
+
+- **校验与边界说明**：`gateway::wire` 使用大端序 + `WriteWire`（`std::bit_cast`）+ IEEE CRC32（`0xEDB88320`，`"123456789"` → `0xCBF43926`）；`te::sbe` 使用小端序直接未对齐写入 + Castagnoli CRC32C（`0x82F63B78`，`"123456789"` → `0xE3069283`）。两者校验和不可混用；`Heap Allocs` 为全部测量迭代的累计堆分配次数，启动时通过全局 `operator new`（含标准与过对齐）自检确认计数器有效。
+- **回归验收**：Debug 与 ASan+UBSan 均 **15/15 测试通过**（含 10,000 订单 + 10,000 多档 L2 快照语义等价对照与 1,000,000 次固定种子 Fuzz 畸形输入注入）；Release `te_sbe_bench` 热路径零堆分配（0/0）。

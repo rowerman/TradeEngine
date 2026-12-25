@@ -123,7 +123,18 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 七、后续添加新功能 / 新模块应放在哪里
+## 七、`common/sbe/` 零拷贝 SBE 二进制编解码库（`te::sbe`）
+
+`common/sbe/` 为 **C++20、纯 header-only（`INTERFACE` target `te::sbe`）、零外部依赖、零堆分配、零异常热路径、零反向业务耦合** 的二进制编解码库，已完成 Phase 0–4（`F0.1`–`F4.3`）全部 16 个特性与独立代码审查 P2 收口（详见 [sbe_technical_design.md](common/sbe/sbe_technical_design.md) 与 [sbe_feature_record.md](common/sbe/sbe_feature_record.md)）：
+
+- **基座与基本类型（Phase 0–1）**：字节序与防 sNaN 未对齐标量访问（`std::memcpy` + 整数侧 `ByteSwap` + 主机序 `std::bit_cast`）、8B `MessageHeader`、`DecoderCursor`/`EncoderCursor`/`FixedBlock`（减法防溢出边界校验）、`FieldDesc`/`FixedAscii`/`ScaledDecimal<Scale>`（`__int128` 乘除与除零/溢出检查）、`BitSetView<Bits>` 零拷贝位域标志。
+- **复合结构与 Schema 演化（Phase 2）**：`RepeatingGroupReader`/`Writer`（区分扁平 `O(1)` 跳过与嵌套顺序游标 + `kMaxGroupDepth = 8` 上限）、`VarDataReader`/`Writer`（2B/4B 长度前缀 + 减法防溢出）、`acting_version`/`acting_block_length` 前后向版本演化（先判版本防误读旧版 padding）、编译期 `SchemaBounds` 与 `(schema_id, template_id)` 唯一性 `TemplateDispatcher`。
+- **完整性校验与批量帧（Phase 3）**：内置独立 Castagnoli CRC32C（`#if defined(__x86_64__)` + `__attribute__((target("sse4.2")))` 隔离）、冻结 24B 小端 `EnvelopeCodec`（CRC32C 置零覆盖 `header || payload`、粘包/半包 `kNeedMoreData`、防 `flags` bit0 剥离校验）、零拷贝 `BatchFrameCodec`（支持 `Append`/`AppendEncoded` 与只读单遍迭代）。
+- **验收与基准（Phase 4）**：**15/15 测试** 在 Debug 与 ASan+UBSan 下零警告通过（含 `gateway::wire` 10,000 订单 + 10,000 多档 L2 快照字段级语义对照与 1,000,000 次固定种子 Fuzz）；Release 优化构建 `te_sbe_bench` 验证 `te::sbe` 热路径 **0/0 堆分配**（带启动自检），`NewOrderMessage`（含校验）`35.51 / 25.31 ns` vs `gateway::wire` `326.74 / 323.48 ns`（注：`te::sbe` 用小端 + CRC32C，`gateway::wire` 用大端 + IEEE CRC32，两者不可混用）。
+
+---
+
+## 八、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
 | :--- | :--- | :--- |
@@ -136,7 +147,7 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 八、常用构建与测试命令
+## 九、常用构建与测试命令
 
 ```bash
 # 1. 构建并测试公共数据结构库（同时验证 C++17 与 C++20）
@@ -180,12 +191,22 @@ ctest --test-dir build/io_uring --output-on-failure
 # 可选 net IoUringPoller 适配器测试：
 # cmake -S common/io_uring -B build/io_uring_net -DTE_IO_URING_BUILD_TESTS=ON -DTE_IO_URING_BUILD_NET_ADAPTER_TESTS=ON
 
-# 6. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 6. 构建并测试零拷贝 SBE 二进制编解码库（te::sbe，纯 header-only C++20）
+cmake -S common/sbe -B build/sbe-debug -DCMAKE_BUILD_TYPE=Debug -DTE_SBE_BUILD_TESTS=ON
+cmake --build build/sbe-debug --parallel
+ctest --test-dir build/sbe-debug --output-on-failure
+# ASan+UBSan 预设与 Release 基准测试：
+# cmake -S common/sbe -B build/sbe-asan-ubsan -DCMAKE_BUILD_TYPE=Debug -DTE_SBE_BUILD_TESTS=ON -DTE_SBE_ENABLE_ASAN=ON -DTE_SBE_ENABLE_UBSAN=ON
+# cmake -S common/sbe -B build/sbe-release -DCMAKE_BUILD_TYPE=Release -DTE_SBE_BUILD_TESTS=ON
+# cmake --build build/sbe-release --target te_sbe_bench --parallel
+# ./build/sbe-release/tests/te_sbe_bench
+
+# 7. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug
 
-# 7. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
+# 8. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
 #    -DBUILD_NET=ON                    -> 注册 te::net (common/net)
 #    -DBUILD_CORO=ON                   -> 注册 te::coro (common/coro)
 #    -DBUILD_TCMALLOC_LITE=ON          -> 注册 te::tcmalloc_lite（命名空间 te::mem，common/tcmalloc_lite）
