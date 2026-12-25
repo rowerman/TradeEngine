@@ -31,7 +31,7 @@
 - **文件位置**：`src/ring_memory.h`、`src/ring_memory.cc`
 - **测试验收**：单/双映射析构无泄漏（ASan/UBSan）；非 2 的幂 `entries` 正确使用内核返回的 `sq_entries`/`cq_entries`/`ring_mask`；校验 `IORING_FEAT_NODROP` 探测逻辑。
 
-### [ ] F1.2 `Sqe` 填充构建器（`SqeBuilder`）与 `user_data` 编码
+### [x] F1.2 `Sqe` 填充构建器（`SqeBuilder`）与 `user_data` 编码
 
 - **目标**：封装 SQE 清零初始化与安全字段填充，支持 `IOSQE_IO_LINK`、`IOSQE_IO_HARDLINK`、`IOSQE_CQE_SKIP_SUCCESS`、`IOSQE_BUFFER_SELECT`、`IOSQE_FIXED_FILE` 与 `(slot, generation)` 64 位 `user_data` 打包/解包。
 - **文件位置**：`include/te/io_uring/sqe.h`

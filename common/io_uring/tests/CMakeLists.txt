@@ -41,3 +41,25 @@ if(TE_IO_URING_ENABLE_TSAN AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$"
 else()
     add_test(NAME te_io_uring_ring_memory_test COMMAND te_io_uring_ring_memory_test)
 endif()
+
+add_executable(te_io_uring_sqe_test sqe_test.cc)
+set_target_properties(te_io_uring_sqe_test PROPERTIES CXX_EXTENSIONS OFF)
+target_link_libraries(te_io_uring_sqe_test PRIVATE te::io_uring)
+target_include_directories(te_io_uring_sqe_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(
+    te_io_uring_sqe_test
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+)
+
+if(TE_IO_URING_ENABLE_TSAN AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    add_test(
+        NAME te_io_uring_sqe_test
+        COMMAND setarch x86_64 -R $<TARGET_FILE:te_io_uring_sqe_test>
+    )
+else()
+    add_test(NAME te_io_uring_sqe_test COMMAND te_io_uring_sqe_test)
+endif()
