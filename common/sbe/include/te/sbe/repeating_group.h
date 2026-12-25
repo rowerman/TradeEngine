@@ -67,6 +67,7 @@ template <Endianness Order = Endianness::kLittle>
 template <Endianness Order = Endianness::kLittle>
 class FlatRepeatingGroupReader {
 public:
+    // Pass MessageHeader::version explicitly as acting_version when decoding versioned groups.
     explicit FlatRepeatingGroupReader(
         DecoderCursor<Order>& cursor,
         std::uint16_t max_group_count = kDefaultMaxGroupCount,
@@ -217,6 +218,7 @@ public:
     NestedRepeatingGroupReader(NestedRepeatingGroupReader&&) = delete;
     NestedRepeatingGroupReader& operator=(NestedRepeatingGroupReader&&) = delete;
 
+    // Pass MessageHeader::version explicitly as acting_version when decoding versioned groups.
     NestedRepeatingGroupReader(
         DecoderCursor<Order>& cursor,
         std::size_t enclosing_depth = 0,

@@ -221,3 +221,31 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_test(NAME te_sbe_var_data_test COMMAND te_sbe_var_data_test)
+
+add_executable(te_sbe_schema_evolution_test schema_evolution_test.cc)
+set_target_properties(
+    te_sbe_schema_evolution_test
+    PROPERTIES
+        CXX_EXTENSIONS OFF
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+)
+target_link_libraries(te_sbe_schema_evolution_test PRIVATE te::sbe)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(
+        te_sbe_schema_evolution_test
+        PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Werror
+            ${TE_SBE_SANITIZER_COMPILE_OPTIONS}
+    )
+    target_link_options(
+        te_sbe_schema_evolution_test
+        PRIVATE
+            ${TE_SBE_SANITIZER_LINK_OPTIONS}
+    )
+endif()
+
+add_test(NAME te_sbe_schema_evolution_test COMMAND te_sbe_schema_evolution_test)

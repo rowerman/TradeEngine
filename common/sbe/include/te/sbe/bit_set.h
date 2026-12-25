@@ -177,6 +177,8 @@ private:
     std::byte* data_{nullptr};
 };
 
+// Zero-copy view for non-versioned bitset fields; for fields with since_version > 0,
+// use ReadBitSetRaw so older messages return the default value instead of padding bytes.
 template <std::size_t Bits, Endianness Order = Endianness::kLittle>
 [[nodiscard]] CodecStatus ReadBitSet(const FixedBlockReader<Order>& block,
                                      std::size_t offset,
@@ -202,6 +204,33 @@ template <std::size_t Bits, Endianness Order = Endianness::kLittle>
         return CodecStatus::kInvalidLength;
     }
     return ReadBitSet<Bits, Order>(cursor.CurrentBlock(), offset, out);
+}
+
+template <std::size_t Bits, Endianness Order = Endianness::kLittle>
+[[nodiscard]] CodecStatus ReadBitSetRaw(
+    const FixedBlockReader<Order>& block, std::size_t offset,
+    std::uint16_t since_version,
+    typename ConstBitSetView<Bits, Order>::StorageType default_value,
+    typename ConstBitSetView<Bits, Order>::StorageType* out) noexcept {
+    if (out == nullptr) {
+        return CodecStatus::kInvalidLength;
+    }
+    return block.template ReadScalar<
+        typename ConstBitSetView<Bits, Order>::StorageType>(
+        offset, since_version, default_value, out);
+}
+
+template <std::size_t Bits, Endianness Order = Endianness::kLittle>
+[[nodiscard]] CodecStatus ReadBitSetRaw(
+    const DecoderCursor<Order>& cursor, std::size_t offset,
+    std::uint16_t since_version,
+    typename ConstBitSetView<Bits, Order>::StorageType default_value,
+    typename ConstBitSetView<Bits, Order>::StorageType* out) noexcept {
+    if (!cursor.IsInBlock()) {
+        return CodecStatus::kInvalidLength;
+    }
+    return ReadBitSetRaw<Bits, Order>(cursor.CurrentBlock(), offset,
+                                      since_version, default_value, out);
 }
 
 template <std::size_t Bits, Endianness Order = Endianness::kLittle>

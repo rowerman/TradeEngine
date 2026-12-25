@@ -65,7 +65,7 @@
 - **文件位置**：`include/te/sbe/var_data.h`
 - **测试验收**：空载荷、最大长度边界、`len = UINT32_MAX` 恶包拦截且零堆分配。
 
-### [ ] F2.3 Schema 前向/后向版本演化（`acting_version` + `acting_block_length`）
+### [x] F2.3 Schema 前向/后向版本演化（`acting_version` + `acting_block_length`）
 
 - **目标**：严格先判 `acting_version < field.since_version`（返回 `kOk` + `DefaultValue`，防止误读旧版 padding 复用字节）；若 `acting_version >= field.since_version` 且越出 `acting_block_length` 则**一律返回 `kTruncated`**（不豁免 `since_version > 0`）；旧解码器按 `acting_block_length` 跳过未知尾部字段。
 - **文件位置**：`include/te/sbe/fields.h`、`include/te/sbe/repeating_group.h`
