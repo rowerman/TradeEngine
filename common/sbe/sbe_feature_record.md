@@ -71,7 +71,7 @@
 - **文件位置**：`include/te/sbe/fields.h`、`include/te/sbe/repeating_group.h`
 - **测试验收**：构造旧版尾部含非零垃圾 padding 字节的 v1 消息由 v2 解码，断言新增字段严格返回 `DefaultValue` 而非垃圾值。
 
-### [ ] F2.4 编译期 `SchemaBounds` 与 `TemplateDispatcher`
+### [x] F2.4 编译期 `SchemaBounds` 与 `TemplateDispatcher`
 
 - **目标**：静态校验字段不重叠、不超 `kBlockLength`；`TemplateDispatcher` 同时校验 `schema_id` 与 `template_id` 并附编译期 `(schema_id, template_id)` 唯一性 `static_assert`。
 - **文件位置**：`include/te/sbe/schema_dsl.h`、`include/te/sbe/dispatcher.h`
