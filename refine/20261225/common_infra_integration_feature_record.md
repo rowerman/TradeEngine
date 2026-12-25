@@ -55,7 +55,7 @@
 * **文件位置**：[order_book.h](file:///home/hanwen/C++/TradeEngine/trade_engine/MatchEngine/include/matchcore/book/order_book.h)
 * **测试验收**：`MatchEngine` 既有单测 100% 通过，ASan 下无析构泄漏。
 
-### \[ \] I2.2 接入 `nothrow` 版 `TcMallocOrderNodeAllocator` 与 `TcMallocResource`
+### \[x\] I2.2 接入 `nothrow` 版 `TcMallocOrderNodeAllocator` 与 `TcMallocResource`
 
 * **目标**：新增 `MATCHCORE_ENABLE_TCMALLOC_LITE` 开关；在 `MatchEngine` 侧包装 `te::mem::AllocateAligned` / `DeallocateAligned` 实现符合 `OrderNodeAllocatorPolicy` 且 OOM 返回 `nullptr` 的适配器（对齐 `OrderBook::StageCallAuctionOrder` 空指针契约），并将 `te::mem::TcMallocResource` 注入价位映射。
 * **文件位置**：`trade_engine/MatchEngine/CMakeLists.txt`、`trade_engine/MatchEngine/include/matchcore/book/`、`trade_engine/MatchEngine/tests/bench/`

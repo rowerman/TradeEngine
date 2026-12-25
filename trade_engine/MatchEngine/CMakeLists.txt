@@ -82,6 +82,11 @@ option(
   "Build the RaftKV snapshot KV adapter"
   OFF
 )
+option(
+  MATCHCORE_ENABLE_TCMALLOC_LITE
+  "Enable optional te::tcmalloc_lite allocator adapter for MatchEngine"
+  OFF
+)
 set(
   RAFTPD_SOURCE_DIR
   "${CMAKE_CURRENT_SOURCE_DIR}/../../raft_storage/RaftPD"
@@ -330,6 +335,38 @@ if(MATCHCORE_BUILD_RAFTKV_SNAPSHOT)
       -Wextra
       -Wpedantic
       -Werror
+  )
+endif()
+
+if(MATCHCORE_ENABLE_TCMALLOC_LITE)
+  if(NOT TARGET te::tcmalloc_lite)
+    set(
+      TE_TCMALLOC_LITE_SOURCE_DIR
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../common/tcmalloc_lite"
+      CACHE PATH
+      "common/tcmalloc_lite source directory"
+    )
+    if(NOT EXISTS "${TE_TCMALLOC_LITE_SOURCE_DIR}/CMakeLists.txt")
+      message(
+        FATAL_ERROR
+        "te::tcmalloc_lite not found at ${TE_TCMALLOC_LITE_SOURCE_DIR}; "
+        "set TE_TCMALLOC_LITE_SOURCE_DIR to its source directory"
+      )
+    endif()
+    add_subdirectory(
+      "${TE_TCMALLOC_LITE_SOURCE_DIR}"
+      "${CMAKE_BINARY_DIR}/_deps/te_tcmalloc_lite"
+    )
+  endif()
+
+  add_library(matchcore_tcmalloc_lite INTERFACE)
+  add_library(matchcore::tcmalloc_lite ALIAS matchcore_tcmalloc_lite)
+  target_compile_features(matchcore_tcmalloc_lite INTERFACE cxx_std_20)
+  target_link_libraries(
+    matchcore_tcmalloc_lite
+    INTERFACE
+      matchcore::matchcore
+      te::tcmalloc_lite
   )
 endif()
 

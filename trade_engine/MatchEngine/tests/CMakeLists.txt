@@ -396,3 +396,28 @@ if(MATCHCORE_BUILD_RAFTKV_SNAPSHOT)
 
   gtest_discover_tests(raftkv_snapshot_kv_client_test)
 endif()
+
+if(MATCHCORE_ENABLE_TCMALLOC_LITE)
+  add_executable(
+    tcmalloc_order_book_test
+    book/tcmalloc_order_book_test.cc
+  )
+
+  target_link_libraries(
+    tcmalloc_order_book_test
+    PRIVATE
+      matchcore::tcmalloc_lite
+      GTest::gtest_main
+  )
+
+  target_compile_options(
+    tcmalloc_order_book_test
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+
+  gtest_discover_tests(tcmalloc_order_book_test)
+endif()
