@@ -31,7 +31,7 @@
 - **文件位置**：`include/te/tracing/clock.h`、`src/clock.cc`
 - **测试验收**：校验连续采样单调不回退、与 `CLOCK_MONOTONIC_RAW` 对齐误差在预期阈值内。
 
-### [ ] F1.2 `ThreadTraceBuffer` 堆分配槽位与 `shared_ptr`/`epoch` 安全注销
+### [x] F1.2 `ThreadTraceBuffer` 堆分配槽位与 `shared_ptr`/`epoch` 安全注销
 
 - **目标**：堆分配 `common_ds::SpscRingBuffer<TraceRecord, 4096>`（默认 256 KiB/线程，禁放栈上），仅采用 **drop-newest**（满时累加原子 `dropped_count`）；TLS 经 `weak_ptr` 置 `retired = true`，携带全局 `epoch` 防止重启串槽。
 - **文件位置**：`src/thread_buffer.h`、`src/thread_buffer.cc`

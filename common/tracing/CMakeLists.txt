@@ -87,7 +87,13 @@ if(_te_tracing_sanitizer_compile_options
   )
 endif()
 
-add_library(te_tracing_core STATIC src/clock.cc src/tracing_core.cc)
+add_library(
+  te_tracing_core
+  STATIC
+    src/clock.cc
+    src/thread_buffer.cc
+    src/tracing_core.cc
+)
 add_library(te::tracing_core ALIAS te_tracing_core)
 
 set_target_properties(
