@@ -65,9 +65,9 @@
 - **文件位置**：`include/te/io_uring/fixed_buffers.h`、`src/fixed_buffers.cc`
 - **测试验收**：预注册页对齐缓冲完成读写往返；故意反转 `IoUring` 与 `FixedBuffers` 析构顺序验证零 fd 误关/零 UAF。
 
-### [ ] F2.3 `FixedFiles` 预注册 fd 表（稀疏槽 + Direct Close）
+### [x] F2.3 `FixedFiles` 预注册 fd 表（稀疏槽 + Direct Close）
 
-- **目标**：稀疏槽初始化填入 `IORING_REGISTER_FILES_SKIP`（`-2`），支持 `IORING_REGISTER_FILES_UPDATE` 与槽位回收；direct descriptor 关闭接口强制设置 `sqe->file_index = slot_index + 1`（而非 `IOSQE_FIXED_FILE`）。
+- **目标**：稀疏槽初始化填入 `-1`（实测 Linux `6.8` 下 `IORING_REGISTER_FILES` 传 `-2` 返回 `-EBADF`；`IORING_REGISTER_FILES_SKIP = -2` 仅用于 `IORING_REGISTER_FILES_UPDATE` 跳过更新），支持 `IORING_REGISTER_FILES_UPDATE` 与槽位回收；direct descriptor 关闭接口强制设置 `sqe->file_index = slot_index + 1`（而非 `IOSQE_FIXED_FILE`）。
 - **文件位置**：`include/te/io_uring/fixed_files.h`、`src/fixed_files.cc`
 - **测试验收**：动态注册/更新/direct close 多个 fd，校验路由精确且无 fd 泄漏。
 

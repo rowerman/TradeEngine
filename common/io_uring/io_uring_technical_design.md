@@ -34,7 +34,7 @@
 +-------------------------------------------------------------------+
 | [Layer 3] 内核注册资源（受 RingLifetime 守卫约束）                   |
 | - FixedBuffers（IORING_REGISTER_BUFFERS + 槽位在途引用计数）        |
-| - FixedFiles（SPARSE 槽位 IORING_REGISTER_FILES_SKIP = -2）         |
+| - FixedFiles（稀疏槽位初值 -1；UPDATE 跳过用 IORING_REGISTER_FILES_SKIP = -2） |
 | - ProvidedBufferRing（2 的幂页对齐环 + __ATOMIC_RELEASE tail 更新） |
 | - MsgRingNotifier（跨环 IORING_OP_MSG_RING 唤醒）                   |
 +-------------------------------------------------------------------+
@@ -147,7 +147,7 @@ class IoUring {
 - **`SubmitAndWait` 超时与 `EINTR`**：优先探测 `IORING_FEAT_EXT_ARG` 使用 `struct io_uring_getevents_arg` 携带超时；若内核不支持该特性，则回退前预留专用 SQ 槽与 sentinel `user_data` 下发 `PrepTimeout`（用户请求先完成时负责取消残留 timeout 并吞掉 sentinel CQE）。相对超时在循环前统一转为 `CLOCK_MONOTONIC` 绝对 deadline，避免 `EINTR` 重试重置预算。
 - **内核注册资源生命期**：
   - `FixedBuffers` / `FixedFiles` / `ProvidedBufferRing` 内部持有 `RingLifetimeGuard`（`std::weak_ptr<RingToken>` + `inflight_count`）。若 `IoUring` 已关闭则跳过 `UNREGISTER` 防止操作复用 fd；在途槽位未归零前严禁释放/注销缓冲内存。
-  - `FixedFiles` 稀疏初始化槽位必须填入 `IORING_REGISTER_FILES_SKIP`（`-2`）；使用 `IORING_OP_CLOSE` 关闭 direct descriptor 时须设 `sqe->file_index = slot_index + 1`（**不是** `IOSQE_FIXED_FILE`）。
+  - `FixedFiles` 稀疏初始化槽位必须填入 `-1`（`IORING_REGISTER_FILES` 传 `-2` 会返回 `-EBADF`）；`IORING_REGISTER_FILES_SKIP`（`-2`）仅用于 `IORING_REGISTER_FILES_UPDATE` 表示保持现有槽位不变；使用 `IORING_OP_CLOSE` 关闭 direct descriptor 时须设 `sqe->file_index = slot_index + 1`（**不是** `IOSQE_FIXED_FILE`）。
   - `ProvidedBufferRing`：`ring_entries` 须为 2 的幂（≤ 32768）且页对齐（或使用 `IOU_PBUF_RING_MMAP`）；归还缓冲写入 `addr`/`len`/`bid` 后必须对 `br->tail` 执行 `__ATOMIC_RELEASE` 存储；SQE 须置 `IOSQE_BUFFER_SELECT` 与 `buf_group`；从 `cqe->flags >> 16`（检查 `IORING_CQE_F_BUFFER`）提取 `bid`；遇 `-ENOBUFS` 时多发 recv 会清掉 `IORING_CQE_F_MORE`，须补环后重挂。
 - **取消与短写语义**：`IORING_OP_ASYNC_CANCEL` 支持 `IORING_ASYNC_CANCEL_ALL` / `_FD`，视 `-ENOENT`/`-EALREADY` 为正常竞态完成；被取消请求在原 CQE 返回前仍被内核持有，**严禁**提前释放缓冲区。在 Linux `6.8` 实测中，`IOSQE_IO_LINK` 在短读/短写（`0 < res < expected`）及 `< 0` 错误时均会以 `-ECANCELED` 取消后续 linked SQE（而 `IOSQE_IO_HARDLINK` 会继续执行后续请求）；无论使用何种链接标志，调用方都须显式校验 `cqe.res()` 并循环补写剩余字节。
 
