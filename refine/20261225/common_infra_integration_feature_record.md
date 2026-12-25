@@ -20,7 +20,7 @@
 
 ## Phase 1：`common/net` ↔ `trade_engine/gateway` 衔接与性能对比
 
-### \[ \] I1.1 用 `te::net` 替换 `order_gateway.cc` 裸 `epoll` 服务端
+### \[x\] I1.1 用 `te::net` 替换 `order_gateway.cc` 裸 `epoll` 服务端
 
 * **目标**：保留 [order_gateway.h](file:///home/hanwen/C++/TradeEngine/trade_engine/gateway/include/gateway/order/order_gateway.h) 外部接口与会话 FSM / 限流 / 二进制协议逻辑不变，新增 `GATEWAY_USE_TE_NET` 开关，在 `Impl` 内部用 `te::net::EventLoop` + `TcpServer`（`SetTcpNoDelay(true)`、`LocalAddress()` 支持 `port == 0`、`QueueInLoop` 替代手写 `eventfd`）替换裸 `epoll`。
 * **文件位置**：`trade_engine/gateway/CMakeLists.txt`、`trade_engine/gateway/src/order/order_gateway.cc`

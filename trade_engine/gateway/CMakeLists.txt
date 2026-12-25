@@ -32,11 +32,25 @@ target_include_directories(
 )
 target_link_libraries(gateway_protocol INTERFACE common_ds::common_ds)
 
+option(GATEWAY_USE_TE_NET "Use te::net Reactor library for gateway I/O" OFF)
+
+if(GATEWAY_USE_TE_NET)
+  if(NOT TARGET te::net)
+    add_subdirectory(
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../common/net"
+      "${CMAKE_BINARY_DIR}/_deps/te_net"
+    )
+  endif()
+  set(GATEWAY_ORDER_IMPL_SRC src/order/order_gateway_te_net.cc)
+else()
+  set(GATEWAY_ORDER_IMPL_SRC src/order/order_gateway.cc)
+endif()
+
 add_library(
   gateway_order
   STATIC
     src/order/drop_copy_tap.cc
-    src/order/order_gateway.cc
+    ${GATEWAY_ORDER_IMPL_SRC}
     src/order/session_fsm.cc
 )
 add_library(gateway::order ALIAS gateway_order)
@@ -50,6 +64,10 @@ target_include_directories(
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../trading_common/include>
 )
 target_link_libraries(gateway_order PUBLIC gateway::protocol)
+if(GATEWAY_USE_TE_NET)
+  target_link_libraries(gateway_order PRIVATE te::net)
+  target_compile_definitions(gateway_order PRIVATE GATEWAY_USE_TE_NET=1)
+endif()
 target_compile_options(
   gateway_order
   PRIVATE

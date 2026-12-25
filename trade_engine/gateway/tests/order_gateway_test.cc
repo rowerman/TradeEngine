@@ -669,4 +669,90 @@ TEST(OrderEntryGatewayTest, LimitsOneSessionWithoutBlockingAnother) {
   static_cast<void>(event_bus::ShmJournal::Unlink(journal_name));
 }
 
+TEST(OrderEntryGatewayTest, AcceptsValidBurstLargerThanInputBufferLimit) {
+  constexpr std::size_t kOrderCount = 840;  // 840 * 88 B = 73,920 B (> 64 KiB)
+  std::atomic<std::size_t> submitted_count{0};
+  std::atomic<std::uint64_t> last_req_id{0};
+
+  gateway::order::OrderEntryGatewayConfig config;
+  config.port = 0;
+  ASSERT_EQ(config.max_input_buffer_bytes, 64U * 1024U);
+  config.session.heartbeat_timeout_ns = 5'000'000'000ULL;
+  config.session.rate_limit = gateway::order::TokenBucketConfig{
+      .burst_tokens = 2000,
+      .refill_tokens_per_second = 2000,
+  };
+  gateway::order::OrderEntryGateway gateway(
+      config, Authenticate,
+      [&](const trading::OrderCommand& command) {
+        last_req_id.store(command.req_id, std::memory_order_release);
+        submitted_count.fetch_add(1, std::memory_order_acq_rel);
+        return true;
+      });
+  ASSERT_TRUE(gateway.Start());
+  RunningGateway running(gateway);
+
+  const int fd = ConnectTo(gateway.local_port());
+  ASSERT_GE(fd, 0);
+  ASSERT_TRUE(SendFrame(fd, MakeLogon(), 1));
+  ASSERT_EQ(ReadFrames(fd, 1).size(), 1U);
+
+  std::vector<std::byte> burst;
+  burst.reserve(kOrderCount * 88);
+  for (std::size_t i = 0; i < kOrderCount; ++i) {
+    wire::NewOrderMessage order = MakeNewOrder();
+    order.request_id = 10'000 + i;
+    const wire::EncodeResult encoded =
+        wire::EncodeOrderMessage(order, 2 + i);
+    ASSERT_TRUE(encoded.ok());
+    burst.insert(burst.end(), encoded.frame.bytes.begin(),
+                 encoded.frame.bytes.begin() +
+                     static_cast<std::ptrdiff_t>(encoded.frame.size));
+  }
+  ASSERT_GT(burst.size(), config.max_input_buffer_bytes);
+  ASSERT_TRUE(SendAll(fd, burst));
+
+  ASSERT_TRUE(SendFrame(
+      fd,
+      wire::TestRequestMessage{.nonce = 99, .timestamp_ns = 20'000},
+      2 + kOrderCount));
+  const std::vector<wire::DecodedOrderFrame> response =
+      ReadFrames(fd, 1);
+  ASSERT_EQ(response.size(), 1U);
+  EXPECT_EQ(response.front().header.sequence, 2U);
+  EXPECT_TRUE(std::holds_alternative<wire::HeartbeatMessage>(
+      response.front().message));
+  EXPECT_EQ(submitted_count.load(std::memory_order_acquire), kOrderCount);
+  EXPECT_EQ(last_req_id.load(std::memory_order_acquire),
+            10'000U + kOrderCount - 1U);
+
+  ::close(fd);
+}
+
+TEST(OrderEntryGatewayTest, ClosesOnIncompleteFrameExceedingInputBufferLimit) {
+  gateway::order::OrderEntryGatewayConfig config;
+  config.port = 0;
+  config.max_input_buffer_bytes = 16;  // 小于 24 B 帧头，17 B 合法前缀即触发超限。
+  config.session.heartbeat_timeout_ns = 5'000'000'000ULL;
+  gateway::order::OrderEntryGateway gateway(
+      config, Authenticate,
+      [](const trading::OrderCommand&) { return true; });
+  ASSERT_TRUE(gateway.Start());
+  RunningGateway running(gateway);
+
+  const int fd = ConnectTo(gateway.local_port());
+  ASSERT_GE(fd, 0);
+  const wire::EncodeResult encoded =
+      wire::EncodeOrderMessage(MakeLogon(), 1);
+  ASSERT_TRUE(encoded.ok());
+  ASSERT_GT(encoded.frame.size, config.max_input_buffer_bytes);
+  const std::size_t prefix_len = config.max_input_buffer_bytes + 1;
+  ASSERT_TRUE(SendAll(
+      fd, std::span<const std::byte>(encoded.frame.bytes.data(), prefix_len)));
+
+  std::byte byte{};
+  EXPECT_EQ(::recv(fd, &byte, 1, 0), 0);
+  ::close(fd);
+}
+
 }  // namespace
