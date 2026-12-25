@@ -51,6 +51,7 @@ if(TE_IO_URING_SANITIZER_COMPILE_OPTIONS)
 endif()
 
 add_library(te_io_uring STATIC
+    src/cqe.cc
     src/probe.cc
     src/ring_memory.cc
     src/sqe.cc

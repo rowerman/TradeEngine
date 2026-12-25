@@ -37,7 +37,7 @@
 - **文件位置**：`include/te/io_uring/sqe.h`
 - **测试验收**：校验清零无残留字段、各标志位与 `user_data` 编解码逐位精确。
 
-### [ ] F1.3 `CqeView` 批量收割与 `CQ_OVERFLOW` 冲刷
+### [x] F1.3 `CqeView` 批量收割与 `CQ_OVERFLOW` 冲刷
 
 - **目标**：实现纯 C++17 签名 `PeekBatchCqe(CqeView*, size_t)`、`CqAdvance(size_t)`、`HasMore()`、`HasBuffer()`、`BufferId()`；遇 `IORING_SQ_CQ_OVERFLOW` 时调用 `IORING_ENTER_GETEVENTS` 冲刷溢出队列。
 - **文件位置**：`include/te/io_uring/cqe.h`
