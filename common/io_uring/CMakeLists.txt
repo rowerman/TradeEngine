@@ -52,6 +52,7 @@ endif()
 
 add_library(te_io_uring STATIC
     src/cqe.cc
+    src/io_ring.cc
     src/probe.cc
     src/ring_memory.cc
     src/sqe.cc

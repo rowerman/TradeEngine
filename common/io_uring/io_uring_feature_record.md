@@ -2,7 +2,7 @@
 
 本清单将 `common/io_uring/` 拆分为 **5 个阶段（Phase 0–4）、19 个细粒度 Feature**，基于 **C++17 核心（兼容 C++20）** 与 **纯原生 Linux syscall + `mmap`**，严格遵守 **零 `liburing`、零 Boost、零反向业务耦合** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 文档审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1、F0.2）已完成实现、独立审查修复并通过 Debug C++17 / ASan+UBSan / TSan / Release C++20 验证**，其余阶段待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 文档审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.2）与 Phase 1（F1.1–F1.4）已完成实现、独立审查修复并通过 Debug C++17 / ASan+UBSan / TSan / Release C++20 全量验证**，其余阶段待开发（`[ ]`）。
 
 ---
 
@@ -43,7 +43,7 @@
 - **文件位置**：`include/te/io_uring/cqe.h`
 - **测试验收**：提交大于 CQ 初始容量的 `NOP` 批次确认无丢失、`CqAdvance` 游标严格一致。
 
-### [ ] F1.4 `IoUring` 核心实例（互斥参数校验 / 绝对 Deadline 超时 / RAII）
+### [x] F1.4 `IoUring` 核心实例（互斥参数校验 / 绝对 Deadline 超时 / RAII）
 
 - **目标**：`Create()` 校验拒绝 `enable_sqpoll && enable_coop_taskrun` 与 **`sq_thread_cpu >= 0 && !enable_sqpoll`**（返回 `kInvalidArgument`），`sq_thread_cpu >= 0 && enable_sqpoll` 自动置 `IORING_SETUP_SQ_AFF`；`SubmitAndWait` 优先走 `IORING_FEAT_EXT_ARG`，不支持时用预留 SQ 槽 + sentinel `user_data` `PrepTimeout` 回退（取消残留并吞 sentinel）；相对超时转为 `CLOCK_MONOTONIC` 绝对 deadline，防 `EINTR` 重置预算。
 - **文件位置**：`include/te/io_uring/io_ring.h`、`src/io_ring.cc`
