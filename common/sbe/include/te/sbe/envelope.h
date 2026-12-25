@@ -94,11 +94,8 @@ class EnvelopeCodec {
         }
 
         if ((flags & kEnvelopeFlagHasCrc32c) != 0U) {
-            std::uint32_t state = Crc32cInit();
-            state = Crc32cUpdate(state, dst, kEncodedBytes);
-            if (!payload.empty()) {
-                state = Crc32cUpdate(state, payload.data(), payload.size());
-            }
+            const std::uint32_t state =
+                Crc32cUpdate(Crc32cInit(), dst, kEncodedBytes + payload.size());
             StoreUnaligned<std::uint32_t, Endianness::kLittle>(
                 dst + EnvelopeHeader::kCrc32cOffset, Crc32cFinalize(state));
         }
@@ -154,9 +151,6 @@ class EnvelopeCodec {
         std::size_t max_payload_bytes = kDefaultMaxEnvelopePayloadBytes) noexcept {
         if (out == nullptr) {
             return CodecStatus::kInvalidLength;
-        }
-        if (buffer.size() < kEncodedBytes) {
-            return CodecStatus::kNeedMoreData;
         }
         EnvelopeHeader header{};
         const CodecStatus header_status =

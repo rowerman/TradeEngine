@@ -394,8 +394,8 @@ set(_te_sbe_gateway_include_dir
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../trade_engine/gateway/include")
 set(_te_sbe_trading_common_include_dir
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../trade_engine/trading_common/include")
-if(EXISTS "${_te_sbe_gateway_include_dir}"
-   AND EXISTS "${_te_sbe_trading_common_include_dir}")
+if(IS_DIRECTORY "${_te_sbe_gateway_include_dir}"
+   AND IS_DIRECTORY "${_te_sbe_trading_common_include_dir}")
     add_executable(te_sbe_gateway_wire_compare_test
         gateway_wire_compare_test.cc)
     set_target_properties(

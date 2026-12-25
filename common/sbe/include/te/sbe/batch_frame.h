@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <span>
+#include <type_traits>
 
 #include <te/sbe/endian.h>
 #include <te/sbe/status.h>
@@ -54,6 +55,10 @@ public:
     [[nodiscard]] CodecStatus AppendEncoded(
         EncoderFn&& fn,
         std::size_t max_entry_bytes = kDefaultMaxEntryBytes) noexcept {
+        static_assert(
+            std::is_nothrow_invocable_r_v<CodecStatus, EncoderFn&,
+                                          std::span<std::byte>, std::size_t*>,
+            "EncoderFn must be noexcept-invocable as (span<byte>, size_t*) -> CodecStatus");
         if (Remaining() < kEntryLengthPrefixBytes) {
             return CodecStatus::kOverflow;
         }
@@ -65,13 +70,13 @@ public:
         if (status != CodecStatus::kOk) {
             return status;
         }
-        if (written_bytes > slot.size()) {
-            return CodecStatus::kOverflow;
-        }
         if (written_bytes > max_entry_bytes ||
             written_bytes > static_cast<std::size_t>(
                                 std::numeric_limits<std::uint32_t>::max())) {
             return CodecStatus::kInvalidLength;
+        }
+        if (written_bytes > slot.size()) {
+            return CodecStatus::kOverflow;
         }
 
         StoreUnaligned<std::uint32_t, Order>(

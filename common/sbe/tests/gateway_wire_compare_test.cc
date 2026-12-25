@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -1076,7 +1077,8 @@ SbeDecodedSnapshot DecodeSbeSnapshot(std::span<const std::byte> frame) {
         return result;
     }
 
-    te::sbe::FlatRepeatingGroupReader<Little> reader{cursor};
+    te::sbe::FlatRepeatingGroupReader<Little> reader{
+        cursor, te::sbe::kDefaultMaxGroupCount, header.version};
     if (reader.Begin() != CodecStatus::kOk ||
         reader.BlockLength() != kLevelBlockLength) {
         return result;

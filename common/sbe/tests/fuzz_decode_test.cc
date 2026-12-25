@@ -113,8 +113,6 @@ inline void SinkString(std::string_view text) noexcept {
         reinterpret_cast<const std::byte*>(text.data()), text.size()});
 }
 
-void FlipRandomBit(struct Rng& rng, std::byte* data, std::size_t size) noexcept;
-
 struct Rng {
     std::uint64_t state;
 
@@ -422,7 +420,7 @@ void FuzzGroups(Rng& rng, std::array<std::byte, kBufferSize>& buf,
         } else if (sub == 2U) {
             header = GroupHeader{4U, 65535U};
         } else {
-            header = GroupHeader{0U, 1U};
+            header = GroupHeader{4U, 65535U};
         }
         const std::size_t len = 4U + rng.BelowSize(61U);
         FillRandom(rng, base + 4U, len - 4U);
@@ -431,7 +429,7 @@ void FuzzGroups(Rng& rng, std::array<std::byte, kBufferSize>& buf,
         const std::span<const std::byte> data{base, len};
         if (sub == 3U) {
             DecoderCursor<Order> cursor{data};
-            FlatRepeatingGroupReader<Order> group{cursor, 65535U, 0U};
+            FlatRepeatingGroupReader<Order> group{cursor, 64U, 0U};
             Record(group.Begin());
         } else {
             DecoderCursor<Order> cursor{data};
@@ -766,7 +764,7 @@ void FuzzVarData(Rng& rng, std::array<std::byte, kBufferSize>& buf,
         } break;
         default: {
             const std::size_t tiny = static_cast<std::size_t>(sample % 4U);
-            FillRandom(rng, p, 2U);
+            FillRandom(rng, p, 4U);
             DecoderCursor<Order> c16{std::span<const std::byte>{p, tiny}};
             std::span<const std::byte> out{};
             Record(VarDataReader16<Order>::Read(c16, &out));

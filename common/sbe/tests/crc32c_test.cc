@@ -4,7 +4,6 @@
 #include <cstdio>
 #include <cstring>
 #include <span>
-#include <type_traits>
 
 #include <te/sbe/crc32c.h>
 
@@ -114,6 +113,9 @@ void TestEmptyBuffer() {
     state = te::sbe::Crc32cUpdate(state, empty);
     state = te::sbe::Crc32cUpdate(state, static_cast<const std::byte*>(nullptr), 0U);
     CHECK(te::sbe::Crc32cFinalize(state) == 0U);
+    CHECK(te::sbe::Crc32cFinalize(
+              te::sbe::detail::Crc32cUpdateSoft(te::sbe::Crc32cInit(), nullptr, 0U)) == 0U);
+    CHECK(te::sbe::ComputeCrc32c(nullptr, 0U) == 0U);
 
 #if TE_SBE_CRC32C_HAS_SSE42
     if (te::sbe::detail::Crc32cHardwareAvailable()) {
@@ -164,7 +166,7 @@ void TestIncrementalEquivalence() {
 
 void TestUnalignedOffsetsAndLengths() {
     constexpr std::array<std::size_t, 4> kOffsets{1, 3, 5, 7};
-    const auto backing = MakePattern<128 + 64 + 8>(0xA5A55A5AU);
+    alignas(16) const auto backing = MakePattern<128 + 64 + 8>(0xA5A55A5AU);
 
     for (const std::size_t offset : kOffsets) {
         for (std::size_t length = 0; length <= 64; ++length) {
@@ -175,7 +177,7 @@ void TestUnalignedOffsetsAndLengths() {
             CHECK(soft == te::sbe::ComputeCrc32c(slice.data(), slice.size()));
 
             // Copying to an aligned buffer must yield the same checksum.
-            std::array<std::byte, 64> aligned{};
+            alignas(16) std::array<std::byte, 64> aligned{};
             if (length != 0) {
                 std::memcpy(aligned.data(), backing.data() + offset, length);
             }

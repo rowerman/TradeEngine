@@ -117,6 +117,8 @@ class DecoderCursor {
 | 16 | 4 | `crc32c` | **将本字段置 0 后对 `header(24B) || payload` 计算 Castagnoli CRC32C** |
 | 20 | 4 | `reserved` | 置 0 |
 
+> 当 `flags` 的 bit0（`kHasCrc32c`）为 0 时，`Encode` 写出 `crc32c = 0`；`DecodeFrame` 对此时仍为非零的 `crc32c` 一律返回 `kChecksumMismatch`（防 CRC 剥离攻击：攻击者不能仅清除 flags 位来绕过校验）。
+
 ---
 
 ## 4. 关键机制与安全/演化不变量

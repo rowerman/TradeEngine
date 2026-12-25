@@ -622,6 +622,13 @@ void TestAppendOverflow() {
           CodecStatus::kOk);
     CHECK(max_writer.WrittenBytes() == 14);
     CHECK(max_writer.Count() == 1);
+
+    // Non-empty span with null data is rejected as kInvalidLength.
+    CHECK(max_writer.Append(std::span<const std::byte>{
+              static_cast<const std::byte*>(nullptr), 4}) ==
+          CodecStatus::kInvalidLength);
+    CHECK(max_writer.WrittenBytes() == 14);
+    CHECK(max_writer.Count() == 1);
 }
 
 void TestAppendEncoded() {
@@ -746,6 +753,26 @@ void TestAppendEncoded() {
         CHECK(boundary_status == CodecStatus::kOk);
         CHECK(max_writer.WrittenBytes() == 4 + 8);
         CHECK(max_writer.Count() == 1);
+    }
+
+    // written_bytes exceeds both slot.size() and max_entry_bytes: the length
+    // cap is checked first, so kInvalidLength wins over kOverflow.
+    {
+        std::array<std::byte, 10> tiny_max{};
+        tiny_max.fill(kSentinel);
+        BatchFrameWriter<> tiny_max_writer{std::span<std::byte>{tiny_max}};
+        const CodecStatus status = tiny_max_writer.AppendEncoded(
+            [](std::span<std::byte> slot, std::size_t* out_written) noexcept {
+                *out_written = slot.size() + 2U;
+                return CodecStatus::kOk;
+            },
+            4);
+        CHECK(status == CodecStatus::kInvalidLength);
+        CHECK(tiny_max_writer.WrittenBytes() == 0);
+        CHECK(tiny_max_writer.Count() == 0);
+        for (std::size_t i = 0; i < 4; ++i) {
+            CHECK(tiny_max[i] == kSentinel);
+        }
     }
 
     // No room for the 4-byte prefix: callback is never invoked.

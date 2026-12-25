@@ -223,7 +223,11 @@ void TestRoundTripPayloads() {
             CHECK(frame.payload.data() == frame_bytes.data() + EnvelopeHeader::kEncodedBytes);
             CHECK(std::memcmp(frame.payload.data(), payload.data(), payload_size) == 0);
             if ((flags & kHasCrc) != 0U) {
-                CHECK(frame.header.crc32c != 0U);
+                const std::uint32_t expected_crc = ReferenceCrc32c(
+                    std::span<const std::byte>{frame_bytes.data(),
+                                               EnvelopeHeader::kEncodedBytes},
+                    payload);
+                CHECK(frame.header.crc32c == expected_crc);
             } else {
                 CHECK(frame.header.crc32c == 0U);
             }
@@ -479,6 +483,41 @@ void TestNullOutGuards() {
     CHECK(EnvelopeCodec::DecodeFrame(frame_bytes, nullptr) == CodecStatus::kInvalidLength);
 }
 
+void TestNullDataEmptySpan() {
+    const std::span<const std::byte> null_empty{static_cast<const std::byte*>(nullptr), 0};
+    std::array<std::byte, EnvelopeHeader::kEncodedBytes> out{};
+    std::size_t written = 0;
+    CHECK(EnvelopeCodec::Encode(out, null_empty, 21U, kHasCrc,
+                                te::sbe::kDefaultMaxEnvelopePayloadBytes, &written) ==
+          CodecStatus::kOk);
+    CHECK(written == EnvelopeHeader::kEncodedBytes);
+    EnvelopeFrame frame{};
+    CHECK(EnvelopeCodec::DecodeFrame(out, &frame) == CodecStatus::kOk);
+    CHECK(frame.payload.empty());
+    CHECK(frame.header.payload_size == 0U);
+    CHECK(frame.header.crc32c ==
+          ReferenceCrc32c(std::span<const std::byte>{out.data(),
+                                                     EnvelopeHeader::kEncodedBytes},
+                          null_empty));
+    EnvelopeHeader header{};
+    CHECK(EnvelopeCodec::DecodeHeader(null_empty, &header) == CodecStatus::kNeedMoreData);
+    CHECK(EnvelopeCodec::DecodeFrame(null_empty, &frame) == CodecStatus::kNeedMoreData);
+}
+
+void TestNoCrcFlagWithNonzeroCrcRejected() {
+    const std::vector<std::byte> payload = MakePattern(8, 0xF00DU);
+    std::vector<std::byte> frame_bytes = EncodeFrameOrDie(payload, 13U, kNoCrc);
+    CHECK(frame_bytes[EnvelopeHeader::kFlagsOffset] == std::byte{0});
+    CHECK(te::sbe::LoadUnaligned<std::uint32_t, Endianness::kLittle>(
+              frame_bytes.data() + EnvelopeHeader::kCrc32cOffset) == 0U);
+
+    te::sbe::StoreUnaligned<std::uint32_t, Endianness::kLittle>(
+        frame_bytes.data() + EnvelopeHeader::kCrc32cOffset, 0x12345678U);
+    EnvelopeFrame frame{};
+    CHECK(EnvelopeCodec::DecodeFrame(frame_bytes, &frame) ==
+          CodecStatus::kChecksumMismatch);
+}
+
 }  // namespace
 
 int main() {
@@ -494,6 +533,8 @@ int main() {
     TestSingleBitFlipDetected();
     TestDecodeDoesNotMutateInput();
     TestNullOutGuards();
+    TestNullDataEmptySpan();
+    TestNoCrcFlagWithNonzeroCrcRejected();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "te_sbe_envelope_test: %d check(s) failed\n", g_failures);
