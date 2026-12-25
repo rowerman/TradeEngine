@@ -47,7 +47,7 @@
 
 ## Phase 2：`common/tcmalloc_lite` ↔ `trade_engine/MatchEngine` 衔接与性能对比
 
-### \[ \] I2.1 补齐 `OrderBook` 析构回收与外部 `pmr::memory_resource*` 注入点
+### \[x\] I2.1 补齐 `OrderBook` 析构回收与外部 `pmr::memory_resource*` 注入点
 
 * **目标**：解决源码核查确认的两个前提问题：
   1. 为 `OrderBook` 补齐 `ReleaseAll()` 并在 `~OrderBook()` 中释放全部活跃挂单节点，防止全局/TLS 分配器销毁时泄漏。

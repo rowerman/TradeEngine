@@ -97,6 +97,16 @@ class PriceLevelTable {
     return true;
   }
 
+  // 清空全部档位并归还稳定槽位，幂等且不释放底层容量。
+  void Clear() noexcept {
+    for (std::size_t index = 0; index < size_; ++index) {
+      const std::uint32_t slot_index = ordered_[index];
+      slots_[slot_index].level = PriceLevel{};
+      free_slots_[free_size_++] = slot_index;
+    }
+    size_ = 0;
+  }
+
   // 返回最优先档位；调用方需先确认表非空。
   [[nodiscard]] PriceLevel& Best() noexcept {
     assert(size_ > 0);

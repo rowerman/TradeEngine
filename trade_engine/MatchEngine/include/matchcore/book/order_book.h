@@ -87,6 +87,9 @@ class SparsePriceLevelTable {
     return levels_.erase(price) != 0;
   }
 
+  // 清空全部档位并向底层 memory_resource 归还节点内存。
+  void Clear() noexcept { levels_.clear(); }
+
   [[nodiscard]] PriceLevel& Best() noexcept {
     return levels_.begin()->second;
   }
@@ -181,16 +184,29 @@ class OrderBook {
   using value_type = trading::OrderCommand;
   using size_type = std::size_t;
 
+  // 构造订单簿；resource 为空时使用内部内存池。
   explicit OrderBook(trading::SymbolId symbol_id,
-                     trading::TradeId first_trade_id = 1)
+                     trading::TradeId first_trade_id = 1,
+                     std::pmr::memory_resource* resource = nullptr)
       : symbol_id_(symbol_id),
         next_trade_id_(first_trade_id),
-        levels_(&book_resource_) {}
+        levels_(resource != nullptr ? resource : &book_resource_) {}
+
+  ~OrderBook() noexcept { ReleaseAll(); }
 
   OrderBook(const OrderBook&) = delete;
   OrderBook& operator=(const OrderBook&) = delete;
   OrderBook(OrderBook&&) = delete;
   OrderBook& operator=(OrderBook&&) = delete;
+
+  // 释放全部活跃挂单节点并清空盘口与索引；幂等且不抛出异常。
+  void ReleaseAll() noexcept {
+    ReleaseNodesIn(levels_.bids());
+    ReleaseNodesIn(levels_.asks());
+    levels_.bids().Clear();
+    levels_.asks().Clear();
+    orders_.Clear();
+  }
 
   // 处理一条新单或撤单命令，并通过 sink 按发生顺序发布事件。
   template <MatchOutputSink Sink>
@@ -716,6 +732,21 @@ class OrderBook {
         .new_total_qty = level.total_qty,
         .new_order_count = level.order_count,
     };
+  }
+
+  template <typename Levels>
+  void ReleaseNodesIn(Levels& levels) noexcept {
+    levels.ForEachUntil([this](trading::Price,
+                               const PriceLevel& level) noexcept {
+      OrderNode* node = level.head;
+      while (node != nullptr) {
+        // 先保存 next 指针，避免 Release 回收节点后悬空读取。
+        OrderNode* next = node->next;
+        node_allocator_.Release(node);
+        node = next;
+      }
+      return true;
+    });
   }
 
   template <MatchOutputSink Sink>

@@ -167,6 +167,28 @@ class FlatOrderIndex {
     return snapshot_active_;
   }
 
+  // 清空全部活跃订单与快照状态，使索引回到初始空状态。
+  void Clear() noexcept {
+    if (size_ == 0 && !snapshot_active_) {
+      return;
+    }
+    std::fill_n(buckets_.get(), kBucketCapacity, -1);
+    for (std::size_t index = 0; index < kEntryCapacity; ++index) {
+      Entry& entry = entries_[index];
+      entry = Entry{};
+      entry.next_free = index + 1 < kEntryCapacity
+                            ? static_cast<std::int32_t>(index + 1)
+                            : -1;
+    }
+    std::fill(active_bits_.begin(), active_bits_.end(), 0);
+    std::fill(snapshot_bits_.begin(), snapshot_bits_.end(), 0);
+    free_head_ = 0;
+    size_ = 0;
+    snapshot_cursor_ = 0;
+    snapshot_remaining_ = 0;
+    snapshot_active_ = false;
+  }
+
  private:
   static constexpr std::size_t NextPowerOfTwo(std::size_t value) noexcept {
     std::size_t result = 1;

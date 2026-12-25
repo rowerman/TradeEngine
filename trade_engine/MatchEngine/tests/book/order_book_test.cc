@@ -1,8 +1,10 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <memory_resource>
 #include <random>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -854,6 +856,244 @@ TEST(OrderBookTest, ReplaysDeltasForOneHundredThousandCommands) {
     EXPECT_EQ(level_it->second.first, level.new_total_qty);
     EXPECT_EQ(level_it->second.second, level.new_order_count);
   }
+}
+
+// 计数型订单节点分配器，用于校验析构回收与幂等释放无泄漏且无重复释放。
+struct CountingNodeAllocatorState {
+  std::size_t acquire_count{0};
+  std::size_t release_count{0};
+  std::size_t double_release_count{0};
+  std::size_t unknown_release_count{0};
+  std::unordered_set<matchcore::OrderNode*> active_nodes;
+  std::unordered_set<matchcore::OrderNode*> all_acquired_nodes;
+
+  void Reset() {
+    acquire_count = 0;
+    release_count = 0;
+    double_release_count = 0;
+    unknown_release_count = 0;
+    active_nodes.clear();
+    all_acquired_nodes.clear();
+  }
+};
+
+class CountingNodeAllocator {
+ public:
+  static inline CountingNodeAllocatorState state{};
+
+  matchcore::OrderNode* Acquire() {
+    auto* node = new matchcore::OrderNode{};
+    ++state.acquire_count;
+    state.active_nodes.insert(node);
+    state.all_acquired_nodes.insert(node);
+    return node;
+  }
+
+  void Release(matchcore::OrderNode* node) noexcept {
+    if (node == nullptr) {
+      return;
+    }
+    ++state.release_count;
+    if (!state.active_nodes.erase(node)) {
+      if (state.all_acquired_nodes.contains(node)) {
+        ++state.double_release_count;
+      } else {
+        ++state.unknown_release_count;
+      }
+      return;
+    }
+    delete node;
+  }
+};
+
+static_assert(matchcore::OrderNodeAllocatorPolicy<CountingNodeAllocator>);
+
+// 计数型 PMR 资源，用于校验 SparseOrdered 价位表走外部资源且无净泄漏。
+class CountingMemoryResource final : public std::pmr::memory_resource {
+ public:
+  explicit CountingMemoryResource(
+      std::pmr::memory_resource* upstream = std::pmr::new_delete_resource())
+      : upstream_(upstream) {}
+
+  std::size_t alloc_count() const noexcept { return alloc_count_; }
+  std::size_t dealloc_count() const noexcept { return dealloc_count_; }
+  std::size_t bytes_allocated() const noexcept { return bytes_allocated_; }
+  std::size_t bytes_deallocated() const noexcept { return bytes_deallocated_; }
+  std::size_t live_bytes() const noexcept {
+    return bytes_allocated_ - bytes_deallocated_;
+  }
+
+ private:
+  void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+    void* ptr = upstream_->allocate(bytes, alignment);
+    ++alloc_count_;
+    bytes_allocated_ += bytes;
+    return ptr;
+  }
+
+  void do_deallocate(void* ptr, std::size_t bytes,
+                     std::size_t alignment) override {
+    ++dealloc_count_;
+    bytes_deallocated_ += bytes;
+    upstream_->deallocate(ptr, bytes, alignment);
+  }
+
+  bool do_is_equal(const std::pmr::memory_resource& other) const
+      noexcept override {
+    return this == &other;
+  }
+
+  std::pmr::memory_resource* upstream_;
+  std::size_t alloc_count_{0};
+  std::size_t dealloc_count_{0};
+  std::size_t bytes_allocated_{0};
+  std::size_t bytes_deallocated_{0};
+};
+
+TEST(OrderBookTest, DestructorReleasesAllRestingOrders) {
+  CountingNodeAllocator::state.Reset();
+  {
+    matchcore::OrderBook<64, CountingNodeAllocator> book{1};
+    EventCollector events;
+    // 挂入多档买单与卖单，并制造一次撤单与一次部分成交，保留活跃挂单直接析构。
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(1, trading::Side::kBuy, trading::OrderType::kLimit, 99, 10),
+        events));
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(2, trading::Side::kBuy, trading::OrderType::kLimit, 100, 20),
+        events));
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(3, trading::Side::kBuy, trading::OrderType::kLimit, 100, 15),
+        events));
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(4, trading::Side::kSell, trading::OrderType::kLimit, 101, 30),
+        events));
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(5, trading::Side::kSell, trading::OrderType::kLimit, 102, 25),
+        events));
+    ASSERT_TRUE(book.Process(MakeCancel(1), events));
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(6, trading::Side::kBuy, trading::OrderType::kLimit, 101, 10),
+        events));
+    EXPECT_EQ(book.ActiveOrderCount(), 4U);
+    EXPECT_FALSE(CountingNodeAllocator::state.active_nodes.empty());
+  }
+
+  EXPECT_EQ(CountingNodeAllocator::state.acquire_count, 6U);
+  EXPECT_EQ(CountingNodeAllocator::state.release_count, 6U);
+  EXPECT_EQ(CountingNodeAllocator::state.double_release_count, 0U);
+  EXPECT_EQ(CountingNodeAllocator::state.unknown_release_count, 0U);
+  EXPECT_TRUE(CountingNodeAllocator::state.active_nodes.empty());
+}
+
+TEST(OrderBookTest, ReleaseAllIsIdempotentAndBookIsReusable) {
+  CountingNodeAllocator::state.Reset();
+  {
+    matchcore::OrderBook<
+        64, CountingNodeAllocator,
+        matchcore::PriceLevelLayout::kSparseOrdered>
+        book{1};
+    EventCollector events;
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(1, trading::Side::kBuy, trading::OrderType::kLimit, 100, 10),
+        events));
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(2, trading::Side::kSell, trading::OrderType::kLimit, 105, 20),
+        events));
+    book.BeginOrderSnapshot();
+    ASSERT_TRUE(book.HasActiveOrderSnapshot());
+
+    book.ReleaseAll();
+    EXPECT_EQ(book.ActiveOrderCount(), 0U);
+    EXPECT_EQ(book.BestBid(), std::nullopt);
+    EXPECT_EQ(book.BestAsk(), std::nullopt);
+    EXPECT_FALSE(book.HasActiveOrderSnapshot());
+    EXPECT_EQ(CountingNodeAllocator::state.acquire_count, 2U);
+    EXPECT_EQ(CountingNodeAllocator::state.release_count, 2U);
+    EXPECT_EQ(CountingNodeAllocator::state.double_release_count, 0U);
+    EXPECT_TRUE(CountingNodeAllocator::state.active_nodes.empty());
+
+    // 连续第二次调用 ReleaseAll 必须幂等且不触发重复释放。
+    book.ReleaseAll();
+    EXPECT_EQ(CountingNodeAllocator::state.release_count, 2U);
+    EXPECT_EQ(CountingNodeAllocator::state.double_release_count, 0U);
+    EXPECT_EQ(CountingNodeAllocator::state.unknown_release_count, 0U);
+
+    // 清空后订单簿应可继续复用原有订单号。
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(1, trading::Side::kBuy, trading::OrderType::kLimit, 101, 5),
+        events));
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(2, trading::Side::kSell, trading::OrderType::kLimit, 102, 8),
+        events));
+    EXPECT_EQ(book.ActiveOrderCount(), 2U);
+    EXPECT_EQ(book.BestBid(), 101);
+    EXPECT_EQ(book.BestAsk(), 102);
+  }
+
+  EXPECT_EQ(CountingNodeAllocator::state.acquire_count, 4U);
+  EXPECT_EQ(CountingNodeAllocator::state.release_count, 4U);
+  EXPECT_EQ(CountingNodeAllocator::state.double_release_count, 0U);
+  EXPECT_EQ(CountingNodeAllocator::state.unknown_release_count, 0U);
+  EXPECT_TRUE(CountingNodeAllocator::state.active_nodes.empty());
+}
+
+TEST(OrderBookTest, SparseOrderBookUsesExternalMemoryResourceAndFreesAll) {
+  CountingMemoryResource resource;
+  using SparseBook = matchcore::OrderBook<
+      64, matchcore::OrderPool<matchcore::OrderNode, 64>,
+      matchcore::PriceLevelLayout::kSparseOrdered>;
+  {
+    SparseBook book{1, 1, &resource};
+    EventCollector events;
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(1, trading::Side::kBuy, trading::OrderType::kLimit, 98, 10),
+        events));
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(2, trading::Side::kBuy, trading::OrderType::kLimit, 99, 10),
+        events));
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(3, trading::Side::kSell, trading::OrderType::kLimit, 101, 10),
+        events));
+    ASSERT_TRUE(book.Process(
+        MakeNewOrder(4, trading::Side::kSell, trading::OrderType::kLimit, 102, 10),
+        events));
+
+    EXPECT_GT(resource.alloc_count(), 0U);
+    EXPECT_GT(resource.live_bytes(), 0U);
+
+    ASSERT_TRUE(book.Process(MakeCancel(1), events));
+    EXPECT_GT(resource.dealloc_count(), 0U);
+    EXPECT_GT(resource.live_bytes(), 0U);
+
+    // 其余挂单留待析构时释放，确认外部资源净分配归零。
+    EXPECT_EQ(book.ActiveOrderCount(), 3U);
+  }
+
+  EXPECT_EQ(resource.alloc_count(), resource.dealloc_count());
+  EXPECT_EQ(resource.bytes_allocated(), resource.bytes_deallocated());
+  EXPECT_EQ(resource.live_bytes(), 0U);
+}
+
+TEST(OrderBookTest, ReleaseAllReturnsSparseLevelsToExternalMemoryResource) {
+  CountingMemoryResource resource;
+  using SparseBook = matchcore::OrderBook<
+      64, matchcore::OrderPool<matchcore::OrderNode, 64>,
+      matchcore::PriceLevelLayout::kSparseOrdered>;
+  SparseBook book{1, 1, &resource};
+  EventCollector events;
+  ASSERT_TRUE(book.Process(
+      MakeNewOrder(1, trading::Side::kBuy, trading::OrderType::kLimit, 100, 10),
+      events));
+  ASSERT_TRUE(book.Process(
+      MakeNewOrder(2, trading::Side::kSell, trading::OrderType::kLimit, 105, 10),
+      events));
+  ASSERT_GT(resource.alloc_count(), 0U);
+  ASSERT_GT(resource.live_bytes(), 0U);
+
+  book.ReleaseAll();
+  EXPECT_EQ(resource.alloc_count(), resource.dealloc_count());
+  EXPECT_EQ(resource.live_bytes(), 0U);
 }
 
 }  // namespace
