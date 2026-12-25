@@ -94,6 +94,7 @@ add_library(
     src/clock.cc
     src/flight_recorder.cc
     src/mmap_ring_file.cc
+    src/rolling_file_sink.cc
     src/thread_buffer.cc
     src/tracing_core.cc
 )
