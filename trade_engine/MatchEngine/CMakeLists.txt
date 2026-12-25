@@ -368,6 +368,26 @@ if(MATCHCORE_ENABLE_TCMALLOC_LITE)
       matchcore::matchcore
       te::tcmalloc_lite
   )
+
+  find_package(Threads REQUIRED)
+  add_executable(
+    allocator_four_way_bench
+    tests/bench/allocator_four_way_bench.cc
+  )
+  target_link_libraries(
+    allocator_four_way_bench
+    PRIVATE
+      matchcore::tcmalloc_lite
+      Threads::Threads
+  )
+  target_compile_options(
+    allocator_four_way_bench
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
 endif()
 
 include(CTest)

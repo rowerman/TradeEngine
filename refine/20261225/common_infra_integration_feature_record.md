@@ -61,7 +61,7 @@
 * **文件位置**：`trade_engine/MatchEngine/CMakeLists.txt`、`trade_engine/MatchEngine/include/matchcore/book/`、`trade_engine/MatchEngine/tests/bench/`
 * **测试验收**：百万笔订单撮合不变量校验 100% 一致，ASan/UBSan 零告警。
 
-### \[ \] I2.3 撮合引擎四路分配器横向基准对比
+### \[x\] I2.3 撮合引擎四路分配器横向基准对比
 
 * **目标**：在同一回放/随机订单流下，横向对比单线程与多分片多线程吞吐（orders/s）及 P50/P99/P99.9 延迟：
   1. `common_ds::FixedObjectPool`（现网默认基线）
