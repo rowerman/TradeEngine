@@ -25,6 +25,7 @@ TradeEngine/
 ├── trade_engine/                  # 低延迟交易引擎大模块（C++20）
 │   ├── trading_common/            # 交易领域公共契约（类型、定点数、事件协议等）
 │   ├── AlgoEngine/                # 算法交易与智能拆单引擎 algo::engine（C++20）
+│   ├── BacktestEngine/            # 事件驱动量化回测引擎 backtest::engine（C++20）
 │   ├── MatchEngine/               # 核心撮合引擎（订单簿、集合竞价、分片、快照与 HA 租约）
 │   ├── PretradeRisk/              # 盘前风控网关（余额、涨跌停、价格笼子、频率、自成交等规则）
 │   ├── FeedHub/                   # 行情接入与聚合（L2 订单簿、K 线聚合、缺口检测与恢复）
@@ -172,6 +173,18 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
+## 十一、`trade_engine/BacktestEngine/` 事件驱动量化回测引擎（`backtest::engine`）
+
+`trade_engine/BacktestEngine/` 基于 **C++20**、仅单向链接 `trading_common::trading_common` 构建（`Threads::Threads` 为 `PRIVATE`，可选开关 `BACKTEST_ENABLE_MATCHCORE_CROSS_CHECK` 仅在测试层链接 `matchcore::matchcore`），已完成 Phase 0–4（`F0.1`–`F4.3`）全部 17 个特性与集中 P2 清理（详见 [backtest_engine_technical_design.md](trade_engine/BacktestEngine/backtest_engine_technical_design.md)、[backtest_engine_feature_record.md](trade_engine/BacktestEngine/backtest_engine_feature_record.md) 与 [deferred_p2_backlog.md](trade_engine/BacktestEngine/deferred_p2_backlog.md)）：
+
+- **因果时钟与策略契约（Phase 0）**：`IStrategy`/`IStrategyContext`（`OnPreOpen`/`OnBook`/`OnTrade`/`OnBar`/`OnOrderUpdate`/`OnFill`/`OnEndOfDay`）与全序最小堆 `(ts_ns, priority, seq)`（`kPreOpenRoll < kReportDeliver < kCancelArrive < kOrderArrive < kMarketTick < kPostCloseEod`），`kMaxBookDepth = 10` 对齐仓库 L2 Top-10 规范，契约强制覆盖 `submit_ts_ns` 与 `client_order_id` 严防前视偏差。
+- **多源数据、延迟竞态与定点风控费用（Phase 1）**：`CsvBarFeed`（固定 10 列零逐行分配 + 完整 OHLC/涨跌停校验）、`BinaryTickFeed`（`static_assert` 小端序与批量连续写入）、`DailyBarSourceAdapter`（适配 `trading::IDailyBarSource` 与 `SymbolCodeMap`）、`MultiSymbolMerger`（k 路最小堆 `O(标的数)` 流式归并）与只读 `ImmutableMarketDataset`、`LatencyModel`（饱和时间戳算术 + `pending_cancels_` 同刻撤单竞态防护）、`__extension__ __int128` `FeeModel`（按单累计最低 5 元佣金、卖方单边印花税、向上取整到分、`std::optional` 溢出防护）与涨跌停排队/拒单区分。
+- **撮合内核、双重冻结账本与并行扫描（Phase 2）**：`BarMatcher`（严格 `bar.ts_ns > submit_ts_ns`、`open` 改善、成交量参与率上限、封板禁成）、`L2QueueMatcher`（Taker 扫盘、IOC/FOK、Maker 累计 `queue_ahead`、价格穿透全成、撤单按 `denom = max(old_qty, queue_ahead)` 折减、己方撤单扣减后排幽灵排队）、`SlippageModel`（零滑点/固定 bps/平方根冲击，`ADV == 0` 回退保守上限，买 `CeilPriceToTick`/卖 `FloorPriceToTick`）、`SimPortfolio`（现金与可卖持仓双重冻结、T+1/T+0 日切、可选融券做空与跨零成本重置）及 `ParameterSweep`（多线程零拷贝共享 `ImmutableMarketDataset`，结果按 `param_index` 归集）。
+- **绩效归因、报告导出、样本外切分与示例策略（Phase 3）**：`PerformanceAnalyzer`（`rf`、年化 `252`、总样本 `N` 分母 Sortino、Calmar、双边换手率 `2 * mean_equity`）、零外部依赖 RFC 8259 JSON/CSV `ReportExporter`、`WalkForwardSplit`（严格半开 `[start, end)` `O(log N + K)` 切片 + OOS 衰减比），以及 `DualMaStrategy` 与 `L2ImbalanceStrategy`。
+- **交叉校验、基准与验收（Phase 4）**：可选链接真实 `matchcore::matchcore` `OrderBook<256>` 的 `CrossCheckTest`（**3/3** 成交价量与净值守恒 100% 吻合）；Release `-O3` `backtest_bench` 单核回放达 **12.24 M ticks/sec**，4 核 `ParameterSweep` 加速比 **3.87×**（checksum 比特级一致），Peak RSS **362.12 MiB**。Debug / ASan+UBSan 均 **173/173** 通过，TSan（`setarch -R`）`ParameterSweepTest` **8/8** 通过。
+
+---
+
 ## 十一、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
@@ -268,12 +281,25 @@ ctest --test-dir trade_engine/AlgoEngine/build/debug --output-on-failure
 # ctest --test-dir trade_engine/AlgoEngine/build/asan-ubsan --output-on-failure
 # ./trade_engine/AlgoEngine/build/debug/tests/algo_quality_bench
 
-# 10. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 10. 构建并测试事件驱动量化回测引擎（backtest::engine，支持 debug / asan-ubsan 预设）
+cmake -S trade_engine/BacktestEngine -B trade_engine/BacktestEngine/build/debug --preset debug
+cmake --build trade_engine/BacktestEngine/build/debug --parallel
+ctest --test-dir trade_engine/BacktestEngine/build/debug --output-on-failure
+# ASan+UBSan、可选 matchcore 交叉校验与 Release -O3 基准测试：
+# cmake -S trade_engine/BacktestEngine -B trade_engine/BacktestEngine/build/asan-ubsan --preset asan-ubsan
+# cmake --build trade_engine/BacktestEngine/build/asan-ubsan --parallel
+# ctest --test-dir trade_engine/BacktestEngine/build/asan-ubsan --output-on-failure
+# cmake -S trade_engine/BacktestEngine -B trade_engine/BacktestEngine/build/cross-check -G Ninja -DBUILD_TESTING=ON -DBACKTEST_ENABLE_MATCHCORE_CROSS_CHECK=ON -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+# cmake --build trade_engine/BacktestEngine/build/cross-check --target backtest_cross_check_test
+# ctest --test-dir trade_engine/BacktestEngine/build/cross-check -R CrossCheck --output-on-failure
+# ./trade_engine/BacktestEngine/build/release/tests/backtest_bench
+
+# 11. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug
 
-# 11. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
+# 12. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
 #    -DBUILD_NET=ON                    -> 注册 te::net (common/net)
 #    -DBUILD_CORO=ON                   -> 注册 te::coro (common/coro)
 #    -DBUILD_TCMALLOC_LITE=ON          -> 注册 te::tcmalloc_lite（命名空间 te::mem，common/tcmalloc_lite）

@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **21 个演进批次**（合计 **347 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2` 以及 Batch 20 之后的文档提交 `c9d1a34`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）以及算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **22 个演进批次**（合计 **365 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34` 以及 Batch 21 之后的文档提交 `87a587d`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）以及事件驱动量化回测引擎（`trade_engine/BacktestEngine`）的完整历程。
 
 ## 演进路线总览
 
@@ -26,6 +26,7 @@ flowchart LR
     B18 --> B19["Batch 19: common/tracing\nFlight Recorder 与追踪 (18)"]
     B19 --> B20["Batch 20: common/rpc\n协程化异步 RPC 框架 (17)"]
     B20 --> B21["Batch 21: trade_engine/AlgoEngine\n算法交易与拆单引擎 (18)"]
+    B21 --> B22["Batch 22: trade_engine/BacktestEngine\n事件驱动量化回测引擎 (18)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -51,7 +52,8 @@ flowchart LR
 | **Batch 19** | `common/tracing`（纳秒级无锁 Flight Recorder 与链路追踪，F0.1–F4.3 + 热路径优化） | 2026-12-25 ~ 2026-12-26 | 18 | `b76e1a3` → `d6e4688` |
 | **Batch 20** | `common/rpc`（C++20 协程化异步 RPC 框架，F0.1–F4.4） | 2026-12-26 | 17 | `856caa0` → `c7ac284` |
 | **Batch 21** | `trade_engine/AlgoEngine`（算法交易与智能拆单引擎，F0.1–F4.4） | 2026-12-26 | 18 | `8ba4dd4` → `baf1f5c` |
-| **合计** | — | 2026-11-24 ~ 2026-12-26 | **347** | `a26864d` → `baf1f5c` |
+| **Batch 22** | `trade_engine/BacktestEngine`（事件驱动量化回测引擎，F0.1–F4.3 + P2 清理） | 2026-12-26 | 18 | `01079ad` → `a2b966a` |
+| **合计** | — | 2026-11-24 ~ 2026-12-26 | **365** | `a26864d` → `a2b966a` |
 
 ---
 
@@ -748,3 +750,44 @@ flowchart LR
 - **POV 自成交剔除对比（Choppy，`r = 20%`，`total_qty = 60,000`）**：`cum_other_volume`（剔除自成交）成交 **29,700 股（+0.00% vs 目标 29,700）**；朴素 `cum_market_volume` 正反馈口径成交 **39,300 股（+32.32%）**。
 - **事件延迟（Debug，单次预热后按实际处理事件归一化）**：Sniper **270–281 ns/event**、TWAP **317–334 ns/event**、Iceberg **495–543 ns/event**、POV **662–688 ns/event**、VWAP **926–934 ns/event**。
 - **验收状态**：Debug 与 ASan+UBSan 双预设均 **258/258 测试通过**（零警告、零内存/UB 告警）；100,000 事件随机竞态 Fuzz（5 种算法 + 子单快照与父单五桶逐事件对账）通过；`gateway::protocol` 回环联调与断线快照原子恢复均通过（`trade_engine/gateway/` 零修改）。
+
+---
+
+## Batch 22：`trade_engine/BacktestEngine` — 事件驱动量化回测引擎（18 commits）
+
+基于 **C++20**、仅单向链接 `trading_common::trading_common`（`Threads::Threads` 为 `PRIVATE`，可选测试开关 `BACKTEST_ENABLE_MATCHCORE_CROSS_CHECK` 链接 `matchcore::matchcore`），围绕 **6 级因果优先队列**、**严格防前视偏差**、**`__int128` 账本与按单累计最低佣金**、**L2 排队穿透撮合模型** 与 **确定性并行参数扫描**，由 `qodercn`（`DeepSeek-Flash`）实现并经多轮 `Gemini Helium (High)` 独立审查与修复，完成 Phase 0–4 全部 17 个特性及集中 P2 清理（详见 [backtest_engine_technical_design.md](trade_engine/BacktestEngine/backtest_engine_technical_design.md)、[backtest_engine_feature_record.md](trade_engine/BacktestEngine/backtest_engine_feature_record.md) 与 [deferred_p2_backlog.md](trade_engine/BacktestEngine/deferred_p2_backlog.md)）。
+
+### Phase 0 — 工程脚手架与策略同构契约（2 commits）
+- `01079ad` (2026-12-26) `feat(backtest): implement F0.1 CMake scaffold, presets, and smoke test`
+- `fc5fc4d` (2026-12-26) `feat(backtest): implement F0.2 IStrategy contract and 6-level causal EventQueue`
+
+### Phase 1 — 多源数据加载与撮合约束（4 commits）
+- `c51ba94` (2026-12-26) `feat(backtest): implement F1.1 CSV, binary tick, and IDailyBarSource feeds`
+- `6cb2e80` (2026-12-26) `feat(backtest): implement F1.2 MultiSymbolMerger and ImmutableMarketDataset`
+- `cef2089` (2026-12-26) `feat(backtest): implement F1.3 latency model and cancel-vs-fill race handling`
+- `a7cd217` (2026-12-26) `feat(backtest): implement F1.4 int128 fee model and price-limit constraints`
+
+### Phase 2 — 成交模型、组合账本与并行扫描（4 commits）
+- `1f1a648` (2026-12-26) `feat(backtest): implement F2.1 Bar t+1 and L2 queue-penetration matchers`
+- `5508879` (2026-12-26) `feat(backtest): implement F2.2 slippage and sqrt-impact model`
+- `a014884` (2026-12-26) `feat(backtest): implement F2.3 SimPortfolio dual-freeze ledger and T+1/T+0 roll`
+- `d417f73` (2026-12-26) `feat(backtest): implement F2.4 deterministic parallel ParameterSweep`
+
+### Phase 3 — 绩效归因、报告导出与示例策略（4 commits）
+- `c59faf6` (2026-12-26) `feat(backtest): implement F3.1 PerformanceAnalyzer with strict math conventions`
+- `328d189` (2026-12-26) `feat(backtest): implement F3.2 CSV and RFC 8259 JSON ReportExporter`
+- `da88862` (2026-12-26) `feat(backtest): implement F3.3 WalkForwardSplit with strict IS/OOS isolation`
+- `020eb80` (2026-12-26) `feat(backtest): implement F3.4 DualMA and L2 imbalance example strategies`
+
+### Phase 4 — 交叉校验、吞吐基准、验收与 P2 收尾（4 commits）
+- `ee6db2b` (2026-12-26) `test(backtest): implement F4.1 optional matchcore cross-check test`
+- `13c730c` (2026-12-26) `test(backtest): implement F4.2 1M-tick throughput and sweep speedup benchmark`
+- `7f74a4f` (2026-12-26) `chore(backtest): complete F4.3 full unit test and sanitizer acceptance`
+- `a2b966a` (2026-12-26) `refactor(backtest): apply deferred P2 cleanups and guards across Phase 0-4`
+
+### 验证与基准摘要（`backtest_bench`，Release `-O3`）
+
+- **单核回放吞吐（`ImmutableDatasetFeed` + `L2QueueMatcher::OnTrade`）**：**12.24 M ticks/sec**（100 万 tick / 81.73 ms；原始扫描 **32.58 M ticks/sec**，目标 `>= 1M/s`）。
+- **4 核 `ParameterSweep` 加速比（16 参数 × 20 万 tick）**：串行 `261.63 ms` → 4 线程 `67.62 ms`，加速比 **3.87×**，checksum 比特级一致。
+- **内存占用**：`sizeof(Event) = 376 B`，100 万事件数据集 **358.58 MiB**，Peak RSS **362.12 MiB**。
+- **验收状态**：Debug 与 ASan+UBSan 双预设均 **173/173 测试通过**（零警告、零内存/UB 告警）；TSan（`setarch -R`）`ParameterSweepTest` **8/8 通过**；可选 `matchcore::matchcore` 交叉一致性校验 `CrossCheckTest` **3/3 通过**（`trade_engine/MatchEngine/`、`FeedHub/`、`trading_common/` 零修改）。
