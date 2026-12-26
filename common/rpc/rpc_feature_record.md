@@ -53,7 +53,7 @@
 
 ## Phase 2：服务端运行时与可靠性治理
 
-### [ ] F2.1 `RpcServer` 不可变 `MethodRegistry` 与协程分发
+### [x] F2.1 `RpcServer` 不可变 `MethodRegistry` 与协程分发
 
 - **目标**：`Start()` 前完成注册、启动后只读不可变（多 IO 线程零锁访问）；非致命 `Start()`；未知方法返回 `kMethodNotFound`；handler 最外层 `catch (...)` 记录日志并返回 `kInternalError`（绝不逃逸进 `AsyncScope`）。
 - **文件位置**：`include/te/rpc/rpc_server.h`、`src/rpc_server.cc`
