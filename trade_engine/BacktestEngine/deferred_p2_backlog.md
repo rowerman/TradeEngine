@@ -23,3 +23,6 @@
 - [ ] **F1.1 / `DailyBarSourceAdapter` 校验 `bar.stock_code`**：跳过 `bar.stock_code != stock_code_` 的记录，对齐 `FeedHub` importer。
 - [ ] **F1.1 / `WriteBinaryTickFile` 批量写入**：检查字节数溢出后一次性 `out.write(records.data(), ...)` 提升大数据集写入速度。
 - [ ] **F1.1 / `data_feed_test.cc` 额外边界测试与显式 include**：补充 `nan`/`inf`/`-inf`、`kFixedPoint` 溢出、11 列尾随逗号测试及显式 `#include <type_traits>`/`<variant>`。
+- [ ] **F1.2 / `MultiSymbolMerger` eager refill 错误可见时机**：在 `Next()` 返回 `true` 前执行的 `Refill()` 若遇到错误会提前设置 `LastError()`；可明确文档约定（在 `Next()` 返回 `false` 后检查 `LastError()`）或改为下一次 `Next()` 开始时延迟 refill。
+- [ ] **F1.2 / `ImmutableMarketDataset` 消除双次 O(N) 校验**：`Materialize()` 与 `FromEvents()` 校验并归一化 `seq` 后调用私有带 tag 的构造函数，避免重复遍历。
+- [ ] **F1.2 / `multi_symbol_merger_test.cc` 补充测试**：预填充 `*out` 验证失败时不破坏原内容、多 feed 下非零下标 `Prime()` 失败时清空堆与 `ActiveFeeds() == 0`、`Reset()` 后 `SkippedLines()` 同步重置。

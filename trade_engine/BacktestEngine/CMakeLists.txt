@@ -29,6 +29,7 @@ add_library(
     src/csv_feed.cc
     src/binary_tick_feed.cc
     src/daily_bar_adapter.cc
+    src/multi_symbol_merger.cc
 )
 add_library(backtest::engine ALIAS backtest_engine)
 

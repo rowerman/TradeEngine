@@ -31,7 +31,7 @@
 - **文件位置**：`include/backtest/data_feed.h`、`src/csv_feed.cc`、`src/binary_tick_feed.cc`、`src/daily_bar_adapter.cc`
 - **测试验收**：加载含表头、异常空行及非法价格数据集精准处理；`IDailyBarSource` Mock 往返转换精确。
 
-### [ ] F1.2 `MultiSymbolMerger` 与只读 `ImmutableMarketDataset`
+### [x] F1.2 `MultiSymbolMerger` 与只读 `ImmutableMarketDataset`
 
 - **目标**：k 路最小堆流式归并多标的异步行情；同时提供物化只读 `ImmutableMarketDataset` 供多线程 `ParameterSweep` 零拷贝共享。
 - **文件位置**：`include/backtest/multi_symbol_merger.h`、`include/backtest/dataset.h`、`src/multi_symbol_merger.cc`
