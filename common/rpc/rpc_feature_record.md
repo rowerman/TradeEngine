@@ -127,7 +127,7 @@
 - **文件位置**：`common/rpc/tests/bench/rpc_bench.cc`
 - **测试验收**：输出完整基准表且无 40ms delayed-ACK 尾延迟。
 
-### [ ] F4.4 独立外部工程零业务依赖验收
+### [x] F4.4 独立外部工程零业务依赖验收
 
 - **目标**：验证仅依赖 `te::net` 与 `te::coro`，Debug/ASan+UBSan/TSan/Release 全配置通过。
 - **文件位置**：`common/rpc/tests/`
