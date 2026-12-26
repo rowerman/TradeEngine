@@ -31,6 +31,7 @@ add_library(
     src/daily_bar_adapter.cc
     src/multi_symbol_merger.cc
     src/matching_simulator.cc
+    src/fee_and_constraint.cc
 )
 add_library(backtest::engine ALIAS backtest_engine)
 

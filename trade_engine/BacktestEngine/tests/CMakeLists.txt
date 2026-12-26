@@ -30,6 +30,7 @@ target_include_directories(
 )
 add_backtest_test(backtest_multi_symbol_merger_test multi_symbol_merger_test.cc)
 add_backtest_test(backtest_latency_model_test latency_model_test.cc)
+add_backtest_test(backtest_fee_and_constraint_test fee_and_constraint_test.cc)
 target_include_directories(
   backtest_latency_model_test
   PRIVATE

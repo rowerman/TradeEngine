@@ -43,7 +43,7 @@
 - **文件位置**：`src/latency_model.h`、`src/matching_simulator.cc`
 - **测试验收**：注入 5ms 延迟后 `t=0` 报单在 `t=5ms` 前不撮合；先成后撤状态准确。
 
-### [ ] F1.4 `__int128` 费用模型与涨跌停排队/拒单区分
+### [x] F1.4 `__int128` 费用模型与涨跌停排队/拒单区分
 
 - **目标**：全部金额/费用经 `__extension__ __int128` 中间态计算并向上取整到分；**最低 5 元佣金按单笔订单累计成交结算**；印花税仅卖方单边征收；**超涨跌停申报拒单，等于涨跌停允许挂单排队（封板不成交、开板才成）**。
 - **文件位置**：`include/backtest/fee_and_constraint.h`、`src/fee_and_constraint.cc`

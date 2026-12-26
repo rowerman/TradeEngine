@@ -31,3 +31,8 @@
 - [ ] **F1.3 / `RejectReason` 区分 `kTooLateToCancel`**：当前撤已成交/已终态订单复用 `RejectReason::kOrderNotFound`，后续统一 `RejectReason` 时可扩展 `kTooLateToCancel`。
 - [ ] **F1.3 / 零延迟同刻 `kMarketTick` 因果保护**：Phase 2 `BacktestEngine` 调度器需严格落实 `strategy.h` 契约，避免零延迟新单在同刻 `t` 消费已观察过的旧成交 tick。
 - [ ] **F1.3 / 到达前重复撤单静默合并**：`pending_cancels_` 使用 `std::set::insert`，重复提交的未到达撤单被静默合并而不发出拒单回报，如需严格对齐到达后行为可补拒单。
+- [ ] **F1.4 / `FeeBreakdown::TotalFee()` 求和溢出保护**：在 `ComputeIncrementalFee` 返回 `true` 前，用 `UInt128` 检查 `incremental_commission + incremental_stamp_tax + incremental_transfer_fee` 是否 `FitsPrice`。
+- [ ] **F1.4 / `min_commission` 与 `rounding_unit` 对齐**：若自定义配置中 `min_commission % rounding_unit != 0`，向上对齐或拒绝/明确文档。
+- [ ] **F1.4 / `OrderFeeState` 校验 `side` 一致性**：记录首次成交 `side`，若同一订单状态后续传入不同 `side` 返回 `false`。
+- [ ] **F1.4 / 涨跌停与费用补充边界测试**：补充倒置涨跌停、`bar_high < bar_low`、`exec_price <= 0`（无界限）、`kIOC`/`kFOK` 涨跌停注释、多笔累计分位向上取整一致测试及移除未使用的 `Int128` alias。
+- [ ] **F1.4 / 测试命名微调**：`TwentyBillionYuanSellBeatsUInt64IntermediateOverflow` 实为 4 万亿元（`100 yuan × 40e9 shares`），后续可重命名为 `FourTrillionYuanSellBeatsUInt64IntermediateOverflow`。
