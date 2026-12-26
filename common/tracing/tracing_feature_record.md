@@ -103,7 +103,7 @@
 
 ## Phase 4：示例集成与定量开销基准
 
-### [ ] F4.1 `trade_engine` 流水线可选埋点示例
+### [x] F4.1 `trade_engine` 流水线可选埋点示例
 
 - **目标**：模拟 `OMS → Risk → Match → Egress` 四阶段传播并演示映射 `trading::TraceAndOrderMeta::seq_no`（零侵入现有代码）。
 - **文件位置**：`common/tracing/tests/integration/trading_pipeline_trace_test.cc`
