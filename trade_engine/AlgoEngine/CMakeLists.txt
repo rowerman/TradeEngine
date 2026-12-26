@@ -34,6 +34,7 @@ add_library(
     src/executors/twap_executor.cc
     src/executors/vwap_executor.cc
     src/parent_order_manager.cc
+    src/risk_guard.cc
     src/timer_wheel.cc
     src/version.cc
 )

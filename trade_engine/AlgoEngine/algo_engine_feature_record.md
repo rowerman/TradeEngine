@@ -93,7 +93,7 @@
 - **文件位置**：`include/algo/chase_policy.h`、`src/chase_policy.cc`
 - **测试验收**：单边行情上涨下买单逐级追价并在触及 `limit_price`/涨停时精确止步。
 
-### [ ] F3.3 独立 `RiskGuard`（拒单退避 / 撤单比 / 断线冻结 / 偏离熔断）
+### [x] F3.3 独立 `RiskGuard`（拒单退避 / 撤单比 / 断线冻结 / 偏离熔断）
 
 - **目标**：独立拆出 `RiskGuard` 模块（避免臃肿 `algo_engine.cc`），监测连续拒单、撤单比、价格偏离与连接状态，触发时立即转 `kPaused` 并告警。
 - **文件位置**：`include/algo/risk_guard.h`、`src/risk_guard.cc`
