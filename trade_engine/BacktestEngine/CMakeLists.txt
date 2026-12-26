@@ -40,6 +40,7 @@ add_library(
     src/portfolio.cc
     src/parameter_sweep.cc
     src/performance_analyzer.cc
+    src/report_exporter.cc
 )
 add_library(backtest::engine ALIAS backtest_engine)
 

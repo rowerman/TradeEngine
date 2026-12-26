@@ -89,7 +89,7 @@
 - **文件位置**：`include/backtest/performance_analyzer.h`、`src/performance_analyzer.cc`
 - **测试验收**：手工 10 日序列核对全部指标误差 `< 1e-6`；零波动/零回撤无 `NaN`/`inf`。
 
-### [ ] F3.2 报告导出器（CSV / JSON）
+### [x] F3.2 报告导出器（CSV / JSON）
 
 - **目标**：输出权益曲线、回撤序列、逐笔成交明细与汇总指标 JSON。
 - **文件位置**：`include/backtest/report_exporter.h`、`src/report_exporter.cc`
