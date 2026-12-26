@@ -450,6 +450,52 @@ bool TestSameThreadSwitchAcrossDestroyedRegistry() {
   return Check(ok, "same-thread registry switch test failed");
 }
 
+bool TestRawBufferFastPath() {
+  ThreadBufferRegistry registry;
+  std::shared_ptr<ThreadTraceBuffer> owner =
+      registry.GetOrCreateForCurrentThread();
+  const long references = owner.use_count();
+  ThreadTraceBuffer* raw = registry.GetOrCreateRawForCurrentThread();
+  bool ok =
+      Check(raw != nullptr && raw == owner.get(),
+            "raw fast path did not return the owned buffer") &&
+      Check(owner.use_count() == references,
+            "raw fast path changed the shared_ptr reference count") &&
+      Check(raw != nullptr && raw->TryPush(MakeRecord(601, 1)),
+            "raw fast path could not push to its buffer");
+
+  const auto registered = registry.SnapshotBuffers();
+  ok = Check(registered.size() == 1 && registered.front().get() == raw,
+             "raw fast path returned a buffer outside the registry") &&
+       ok;
+
+  const std::uint64_t next_epoch = registry.AdvanceEpoch();
+  ThreadTraceBuffer* next_raw = registry.GetOrCreateRawForCurrentThread();
+  ok = Check(next_epoch == 2 && next_raw != nullptr && next_raw != raw &&
+                 next_raw->Epoch() == 2 && !next_raw->IsRetired() &&
+                 raw->IsRetired() && raw->IsProducerDetached(),
+             "raw fast path did not switch cleanly across an epoch") &&
+       Check(next_raw != nullptr && next_raw->TryPush(MakeRecord(602, 2)),
+             "raw fast path could not push to the new epoch buffer") &&
+       ok;
+
+  std::vector<TraceRecord> old_records;
+  std::vector<TraceRecord> new_records;
+  if (raw != nullptr) {
+    raw->Drain(old_records, 2);
+  }
+  if (next_raw != nullptr) {
+    next_raw->Drain(new_records, 2);
+  }
+  ok = Check(old_records.size() == 1 &&
+                 old_records.front().timestamp_ns == 601 &&
+                 new_records.size() == 1 &&
+                 new_records.front().timestamp_ns == 602,
+             "raw fast path mixed or lost epoch records") &&
+       ok;
+  return Check(ok, "raw buffer fast-path test failed");
+}
+
 }  // namespace
 
 int main() {
@@ -459,6 +505,7 @@ int main() {
                   TestConcurrentProducerAndConsumer() &&
                   TestReapRequiresDetachedAndEmpty() &&
                   TestProducerExitAfterRegistryDestruction() &&
-                  TestSameThreadSwitchAcrossDestroyedRegistry();
+                  TestSameThreadSwitchAcrossDestroyedRegistry() &&
+                  TestRawBufferFastPath();
   return ok ? 0 : 1;
 }

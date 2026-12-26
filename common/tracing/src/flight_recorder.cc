@@ -138,6 +138,7 @@ bool FlightRecorder::Start(RecordSink sink, RecorderConfig config) {
   const std::uint64_t generation =
       (impl_->active_generation.load(std::memory_order_relaxed) >> 1) + 1;
   impl_->PublishAggregator(std::move(aggregator), epoch);
+  detail::GlobalActiveRecorders().fetch_add(1, std::memory_order_relaxed);
   impl_->active_generation.store(
       (generation << 1) | kActiveBit, std::memory_order_release);
   return true;
@@ -153,6 +154,7 @@ bool FlightRecorder::StopAndFlush() {
 
   impl_->active_generation.store(
       active_generation & ~kActiveBit, std::memory_order_seq_cst);
+  detail::GlobalActiveRecorders().fetch_sub(1, std::memory_order_relaxed);
   const std::shared_ptr<internal::RecorderAggregator> aggregator =
       impl_->GetAggregator();
   const std::uint64_t run_epoch =
@@ -222,8 +224,8 @@ bool FlightRecorder::Emit(const TraceRecord& record) noexcept {
   }
 
   try {
-    const std::shared_ptr<internal::ThreadTraceBuffer> buffer =
-        impl_->registry.GetOrCreateForCurrentThread();
+    internal::ThreadTraceBuffer* buffer =
+        impl_->registry.GetOrCreateRawForCurrentThread();
     return buffer && buffer->TryPush(queued);
   } catch (...) {
     return false;

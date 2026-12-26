@@ -113,12 +113,18 @@ ThreadBufferTlsProxy::~ThreadBufferTlsProxy() {
 
 std::shared_ptr<ThreadTraceBuffer> ThreadBufferTlsProxy::GetOrCreate(
     ThreadBufferRegistry& registry) {
+  static_cast<void>(GetOrCreateRaw(registry));
+  return buffer_;
+}
+
+ThreadTraceBuffer* ThreadBufferTlsProxy::GetOrCreateRaw(
+    ThreadBufferRegistry& registry) {
   const std::uint64_t epoch =
       registry.current_epoch_.load(std::memory_order_acquire);
   if (buffer_ && cached_registry_id_ == registry.RegistryId() &&
       cached_epoch_ == epoch &&
       buffer_->Epoch() == epoch && !buffer_->IsRetired()) {
-    return buffer_;
+    return buffer_.get();
   }
 
   std::shared_ptr<ThreadTraceBuffer> next =
@@ -127,7 +133,7 @@ std::shared_ptr<ThreadTraceBuffer> ThreadBufferTlsProxy::GetOrCreate(
   buffer_ = std::move(next);
   cached_registry_id_ = registry.RegistryId();
   cached_epoch_ = buffer_->Epoch();
-  return buffer_;
+  return buffer_.get();
 }
 
 void ThreadBufferTlsProxy::MarkCurrentProducerDetached() noexcept {
@@ -153,6 +159,10 @@ ThreadBufferRegistry::~ThreadBufferRegistry() {
 std::shared_ptr<ThreadTraceBuffer>
 ThreadBufferRegistry::GetOrCreateForCurrentThread() {
   return CurrentThreadProxy().GetOrCreate(*this);
+}
+
+ThreadTraceBuffer* ThreadBufferRegistry::GetOrCreateRawForCurrentThread() {
+  return CurrentThreadProxy().GetOrCreateRaw(*this);
 }
 
 std::vector<std::shared_ptr<ThreadTraceBuffer>>

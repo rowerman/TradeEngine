@@ -55,39 +55,40 @@ inline void SetSampleRate(std::uint32_t rate) noexcept {
 
 class ScopedSpan final {
  public:
-  explicit ScopedSpan(
-      TraceId trace_id = 0,
-      FlightRecorder& recorder = FlightRecorder::Instance()) noexcept
-      : ScopedSpan(trace_id, 0, 0, 0, 0, 0, recorder) {}
+  explicit ScopedSpan(TraceId trace_id = 0) noexcept
+      : ScopedSpan(trace_id, 0, 0, 0, 0, 0, nullptr) {}
+
+  explicit ScopedSpan(TraceId trace_id, FlightRecorder& recorder) noexcept
+      : ScopedSpan(trace_id, 0, 0, 0, 0, 0, &recorder) {}
 
   ScopedSpan(TraceId trace_id,
              SpanId parent_span_id,
              std::uint16_t event_id,
              std::uint8_t module_id = 0,
              std::uint64_t arg0 = 0,
-             std::uint64_t arg1 = 0,
-             FlightRecorder& recorder = FlightRecorder::Instance()) noexcept
-      : trace_id_(trace_id),
-        parent_span_id_(parent_span_id),
-        event_id_(event_id),
-        module_id_(module_id),
-        arg0_(arg0),
-        arg1_(arg1),
-        recorder_(&recorder) {
-    if (!recorder_->IsRunning() || SampleRate() == 0) {
-      return;
-    }
-    if (trace_id_ == 0) {
-      trace_id_ = TraceIdGenerator::NextTraceId();
-    }
-    if (!ShouldSample(trace_id_)) {
-      return;
-    }
+             std::uint64_t arg1 = 0) noexcept
+      : ScopedSpan(trace_id,
+                   parent_span_id,
+                   event_id,
+                   module_id,
+                   arg0,
+                   arg1,
+                   nullptr) {}
 
-    span_id_ = TraceIdGenerator::NextSpanId();
-    active_ = true;
-    EmitPhase(kBegin);
-  }
+  ScopedSpan(TraceId trace_id,
+             SpanId parent_span_id,
+             std::uint16_t event_id,
+             std::uint8_t module_id,
+             std::uint64_t arg0,
+             std::uint64_t arg1,
+             FlightRecorder& recorder) noexcept
+      : ScopedSpan(trace_id,
+                   parent_span_id,
+                   event_id,
+                   module_id,
+                   arg0,
+                   arg1,
+                   &recorder) {}
 
   ~ScopedSpan() { Finish(); }
 
@@ -151,6 +152,41 @@ class ScopedSpan final {
   }
 
  private:
+  ScopedSpan(TraceId trace_id,
+             SpanId parent_span_id,
+             std::uint16_t event_id,
+             std::uint8_t module_id,
+             std::uint64_t arg0,
+             std::uint64_t arg1,
+             FlightRecorder* recorder) noexcept
+      : trace_id_(trace_id),
+        parent_span_id_(parent_span_id),
+        event_id_(event_id),
+        module_id_(module_id),
+        arg0_(arg0),
+        arg1_(arg1),
+        recorder_(recorder) {
+    if (!detail::IsAnyRecorderRunning()) {
+      return;
+    }
+    if (recorder_ == nullptr) {
+      recorder_ = &FlightRecorder::Instance();
+    }
+    if (!recorder_->IsRunning() || SampleRate() == 0) {
+      return;
+    }
+    if (trace_id_ == 0) {
+      trace_id_ = TraceIdGenerator::NextTraceId();
+    }
+    if (!ShouldSample(trace_id_)) {
+      return;
+    }
+
+    span_id_ = TraceIdGenerator::NextSpanId();
+    active_ = true;
+    EmitPhase(kBegin);
+  }
+
   void EmitPhase(std::uint8_t phase) noexcept {
     TraceRecord record{};
     record.trace_id = trace_id_;
@@ -216,14 +252,15 @@ class ScopedSpan final {
 #endif
 
 #if TE_TRACING_ENABLED
-inline void EmitInstant(TraceId trace_id,
-                        SpanId parent_span_id,
-                        std::uint16_t event_id,
-                        std::uint8_t module_id = 0,
-                        std::uint64_t arg0 = 0,
-                        std::uint64_t arg1 = 0,
-                        FlightRecorder& recorder =
-                            FlightRecorder::Instance()) noexcept {
+namespace detail {
+
+inline void EmitInstantToRecorder(TraceId trace_id,
+                                  SpanId parent_span_id,
+                                  std::uint16_t event_id,
+                                  std::uint8_t module_id,
+                                  std::uint64_t arg0,
+                                  std::uint64_t arg1,
+                                  FlightRecorder& recorder) noexcept {
   if (!recorder.IsRunning() || !ShouldSample(trace_id)) {
     return;
   }
@@ -237,6 +274,45 @@ inline void EmitInstant(TraceId trace_id,
   record.phase = kInstant;
   record.module_id = module_id;
   static_cast<void>(recorder.Emit(record));
+}
+
+}  // namespace detail
+
+inline void EmitInstant(TraceId trace_id,
+                        SpanId parent_span_id,
+                        std::uint16_t event_id,
+                        std::uint8_t module_id = 0,
+                        std::uint64_t arg0 = 0,
+                        std::uint64_t arg1 = 0) noexcept {
+  if (!detail::IsAnyRecorderRunning()) {
+    return;
+  }
+  detail::EmitInstantToRecorder(trace_id,
+                                parent_span_id,
+                                event_id,
+                                module_id,
+                                arg0,
+                                arg1,
+                                FlightRecorder::Instance());
+}
+
+inline void EmitInstant(TraceId trace_id,
+                        SpanId parent_span_id,
+                        std::uint16_t event_id,
+                        std::uint8_t module_id,
+                        std::uint64_t arg0,
+                        std::uint64_t arg1,
+                        FlightRecorder& recorder) noexcept {
+  if (!detail::IsAnyRecorderRunning()) {
+    return;
+  }
+  detail::EmitInstantToRecorder(trace_id,
+                                parent_span_id,
+                                event_id,
+                                module_id,
+                                arg0,
+                                arg1,
+                                recorder);
 }
 #else
 inline void EmitInstant(TraceId = 0,

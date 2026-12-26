@@ -481,6 +481,72 @@ bool TestSamplingRate() {
   return Check(ok, "sampling rate test failed");
 }
 
+bool TestActiveRecorderFastPath() {
+  SampleRateGuard sample_guard;
+  SetSampleRate(1);
+
+  using te::tracing::detail::GlobalActiveRecorders;
+  const std::uint32_t initial_active =
+      GlobalActiveRecorders().load(std::memory_order_relaxed);
+  FlightRecorder first;
+  FlightRecorder second;
+  std::size_t first_records = 0;
+  std::size_t second_records = 0;
+
+  bool ok =
+      Check(first.Start(
+                [&first_records](const TraceRecord&) { ++first_records; },
+                TestConfig()),
+            "could not start the first active-count recorder") &&
+      Check(GlobalActiveRecorders().load(std::memory_order_relaxed) ==
+                initial_active + 1,
+            "the first running recorder was not counted") &&
+      Check(second.Start(
+                [&second_records](const TraceRecord&) { ++second_records; },
+                TestConfig()),
+            "could not start the second active-count recorder") &&
+      Check(GlobalActiveRecorders().load(std::memory_order_relaxed) ==
+                initial_active + 2,
+            "the second running recorder was not counted");
+
+  {
+    ScopedSpan first_span(0x7101, 0, 701, 1, 2, 3, first);
+    ScopedSpan second_span(0x7102, 0, 702, 1, 2, 3, second);
+    ok = Check(first_span.active() && second_span.active(),
+               "an explicit custom recorder was skipped by the fast path") &&
+         ok;
+    te::tracing::EmitInstant(0x7103, 0, 703, 1, 2, 3, first);
+    te::tracing::EmitInstant(0x7104, 0, 704, 1, 2, 3, second);
+  }
+
+  ok = Check(first.StopAndFlush(),
+             "could not stop the first active-count recorder") &&
+       Check(GlobalActiveRecorders().load(std::memory_order_relaxed) ==
+                 initial_active + 1,
+             "stopping the first recorder corrupted the active count") &&
+       Check(second.StopAndFlush(),
+             "could not stop the second active-count recorder") &&
+       Check(GlobalActiveRecorders().load(std::memory_order_relaxed) ==
+                 initial_active,
+             "stopping the second recorder corrupted the active count") &&
+       ok;
+
+  {
+    ScopedSpan stopped_span(0x7105, 0, 705, 0, 0, 0, first);
+    ScopedSpan unrecorded_span(0x7106, 0, 706);
+    te::tracing::EmitInstant(0x7107, 0, 707, 0, 0, 0, first);
+    te::tracing::EmitInstant(0x7108, 0, 708, 0, 0, 0);
+    ok = Check(!stopped_span.active() && !unrecorded_span.active(),
+               "the stopped fast path activated a span") &&
+         ok;
+  }
+
+  ok = Check(first_records == 3 && second_records == 3,
+             "the active-count recorder emitted the wrong record counts") &&
+       ok;
+  return Check(ok, "active-recorder fast-path test failed");
+}
+
 }  // namespace
 
 int main() {
@@ -490,5 +556,6 @@ int main() {
   ok = TestStoppedRecorder() && ok;
   ok = TestMacros() && ok;
   ok = TestSamplingRate() && ok;
+  ok = TestActiveRecorderFastPath() && ok;
   return ok ? 0 : 1;
 }

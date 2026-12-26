@@ -79,6 +79,11 @@ class ThreadBufferTlsProxy {
   [[nodiscard]] std::shared_ptr<ThreadTraceBuffer> GetOrCreate(
       ThreadBufferRegistry& registry);
 
+  // Borrowed pointer valid only while this TLS proxy remains attached to the
+  // returned buffer.
+  [[nodiscard]] ThreadTraceBuffer* GetOrCreateRaw(
+      ThreadBufferRegistry& registry);
+
  private:
   void MarkCurrentProducerDetached() noexcept;
 
@@ -99,6 +104,8 @@ class ThreadBufferRegistry {
 
   [[nodiscard]] std::shared_ptr<ThreadTraceBuffer>
   GetOrCreateForCurrentThread();
+
+  [[nodiscard]] ThreadTraceBuffer* GetOrCreateRawForCurrentThread();
 
   [[nodiscard]] std::vector<std::shared_ptr<ThreadTraceBuffer>>
   SnapshotBuffers() const;

@@ -21,6 +21,7 @@ namespace {
 using te::tracing::FlightRecorder;
 using te::tracing::RecorderConfig;
 using te::tracing::TraceRecord;
+namespace detail = te::tracing::detail;
 
 bool Check(bool condition, const char* message) {
   if (!condition) {
@@ -270,6 +271,8 @@ bool TestStopAndFlushFlushFailureIsRecoverable() {
   config.reorder_window_ns = std::numeric_limits<std::uint64_t>::max() / 4;
   std::vector<TraceRecord> output;
   std::atomic<bool> throw_from_sink{true};
+  const std::uint32_t initial_active =
+      detail::GlobalActiveRecorders().load(std::memory_order_relaxed);
 
   bool ok = Check(
       recorder.Start(
@@ -281,6 +284,10 @@ bool TestStopAndFlushFlushFailureIsRecoverable() {
           },
           config),
       "FlightRecorder could not start the sink-failure test");
+  ok = Check(detail::GlobalActiveRecorders().load(std::memory_order_relaxed) ==
+                 initial_active + 1,
+             "Start did not count the active recorder") &&
+       ok;
 
   TraceRecord record{};
   record.timestamp_ns = 1;
@@ -297,6 +304,10 @@ bool TestStopAndFlushFlushFailureIsRecoverable() {
   }
 
   const te::tracing::RecorderStats failed_stats = recorder.Stats();
+  ok = Check(detail::GlobalActiveRecorders().load(std::memory_order_relaxed) ==
+                 initial_active,
+             "failed StopAndFlush leaked an active recorder count") &&
+       ok;
   std::this_thread::sleep_for(std::chrono::milliseconds(10));
   const te::tracing::RecorderStats stable_stats = recorder.Stats();
   ok = Check(stop_threw,
@@ -328,10 +339,16 @@ bool TestStopAndFlushFlushFailureIsRecoverable() {
                  },
                  config),
              "FlightRecorder could not restart after FlushAll failed") &&
+       Check(detail::GlobalActiveRecorders().load(std::memory_order_relaxed) ==
+                 initial_active + 1,
+             "restart did not count the active recorder") &&
        Check(recorder.Emit(recovery_record),
              "the restarted recorder rejected a recovery record") &&
        Check(recorder.StopAndFlush(),
              "the restarted recorder could not stop cleanly") &&
+       Check(detail::GlobalActiveRecorders().load(std::memory_order_relaxed) ==
+                 initial_active,
+             "clean stop leaked an active recorder count") &&
        ok;
 
   const te::tracing::RecorderStats recovery_stats = recorder.Stats();

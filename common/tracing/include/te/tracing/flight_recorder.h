@@ -3,6 +3,7 @@
 
 #include "te/tracing/types.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -28,6 +29,22 @@ struct RecorderStats {
   std::uint64_t epoch;
   bool running;
 };
+
+namespace detail {
+
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free,
+              "active recorder storage must remain lock-free");
+
+inline std::atomic<std::uint32_t>& GlobalActiveRecorders() noexcept {
+  static std::atomic<std::uint32_t> active_recorders{0};
+  return active_recorders;
+}
+
+inline bool IsAnyRecorderRunning() noexcept {
+  return GlobalActiveRecorders().load(std::memory_order_relaxed) != 0;
+}
+
+}  // namespace detail
 
 class FlightRecorder final {
  public:

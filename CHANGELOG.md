@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **18 个演进批次**（合计 **294 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`，以及 Batch 17 与 Batch 18 之间的文档提交 `50d88a2`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）以及零拷贝 SBE 二进制编解码库（`common/sbe`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **19 个演进批次**（合计 **312 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`，以及 Batch 17 与 Batch 18 之间的文档提交 `50d88a2`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）以及纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）的完整历程。
 
 ## 演进路线总览
 
@@ -23,6 +23,7 @@ flowchart LR
     B15 --> B16["Batch 16: 公共基础库接入\nrefine/20261225 (12)"]
     B16 --> B17["Batch 17: common/io_uring\n异步 I/O 引擎 (19)"]
     B17 --> B18["Batch 18: common/sbe\n零拷贝编解码库 (17)"]
+    B18 --> B19["Batch 19: common/tracing\nFlight Recorder 与追踪 (18)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -45,7 +46,8 @@ flowchart LR
 | **Batch 16** | 公共基础库接入主体模块（`refine/20261225`，I0.1–I4.3） | 2026-12-25 | 12 | `fd2c7b9` → `bed62f5` |
 | **Batch 17** | `common/io_uring`（零依赖原生 Linux 异步 I/O 引擎，F0.1–F4.4） | 2026-12-25 | 19 | `6807f0b` → `7dee31f` |
 | **Batch 18** | `common/sbe`（零拷贝 SBE 二进制编解码库，F0.1–F4.3 + P2 收口） | 2026-12-25 | 17 | `b77dc27` → `9c0b14d` |
-| **合计** | — | 2026-11-24 ~ 2026-12-25 | **294** | `a26864d` → `9c0b14d`（批次内） |
+| **Batch 19** | `common/tracing`（纳秒级无锁 Flight Recorder 与链路追踪，F0.1–F4.3 + 热路径优化） | 2026-12-25 ~ 2026-12-26 | 18 | `b76e1a3` → 本次提交 |
+| **合计** | — | 2026-11-24 ~ 2026-12-26 | **312** | `a26864d` → 本次提交 |
 
 ---
 
@@ -603,3 +605,53 @@ flowchart LR
 
 - **校验与边界说明**：`gateway::wire` 使用大端序 + `WriteWire`（`std::bit_cast`）+ IEEE CRC32（`0xEDB88320`，`"123456789"` → `0xCBF43926`）；`te::sbe` 使用小端序直接未对齐写入 + Castagnoli CRC32C（`0x82F63B78`，`"123456789"` → `0xE3069283`）。两者校验和不可混用；`Heap Allocs` 为全部测量迭代的累计堆分配次数，启动时通过全局 `operator new`（含标准与过对齐）自检确认计数器有效。
 - **回归验收**：Debug 与 ASan+UBSan 均 **15/15 测试通过**（含 10,000 订单 + 10,000 多档 L2 快照语义等价对照与 1,000,000 次固定种子 Fuzz 畸形输入注入）；Release `te_sbe_bench` 热路径零堆分配（0/0）。
+
+---
+
+## Batch 19：`common/tracing` — 纳秒级无锁 Flight Recorder 与链路追踪（18 commits）
+
+基于 **C++17 核心（`te::tracing_core`）+ C++20 扩展（`te::tracing`）、零锁零堆分配热路径、drop-newest、零反向业务耦合** 实现 `common/tracing/`，完成 Phase 0–4（`F0.1`–`F4.3`）全部 16 个 Feature、模块设计说明文档以及基于 F4.3 基准的热路径性能优化（Phase 3–4 与热路径优化采用 `Codex CLI` `deepseek-flash` 独立新会话实现 + 新开 `Gemini Helium (High)` 审查子 Agent 独立审查）（详见 `common/tracing/tracing_technical_design.md` 与 `common/tracing/tracing_feature_record.md`）。
+
+### Phase 0 — 工程脚手架与核心契约（2 commits）
+- `b76e1a3` (2026-12-25) `feat(tracing): implement F0.1 CMake scaffold and smoke tests`
+- `468ef1c` (2026-12-25) `feat(tracing): implement F0.2 ID generator and TraceRecord/RingSlot contracts`
+
+### Phase 1 — 低开销时钟与无锁多生产者采集（4 commits）
+- `18bfc5c` (2026-12-25) `feat(tracing): implement F1.1 TraceClock with invariant TSC detection and calibration`
+- `fe0c667` (2026-12-25) `feat(tracing): implement F1.2 ThreadTraceBuffer with epoch and detach-safe reaping`
+- `948498a` (2026-12-25) `feat(tracing): implement F1.3 RecorderAggregator with watermark and idle grace`
+- `4d3d6d1` (2026-12-25) `feat(tracing): implement F1.4 FlightRecorder lifecycle and safe teardown`
+
+### Phase 2 — `mmap` 环形存储、采样与 RAII 埋点（4 commits）
+- `1c41d3f` (2026-12-25) `feat(tracing): implement F2.1 MmapRingFile with tear-free atomic RingSlot`
+- `5fa673b` (2026-12-25) `feat(tracing): implement F2.2 crash retention, corrupt slot stats, and msync`
+- `51d1c94` (2026-12-25) `feat(tracing): implement F2.3 RollingFileSink with size/time rotation and quotas`
+- `a521033` (2026-12-25) `feat(tracing): implement F2.4 coroutine-safe ScopedSpan and zero-side-effect macros`
+
+### Phase 3 — 上下文传播、离线解码与归因工具（3 commits）
+- `b470c13` (2026-12-25) `feat(tracing): implement F3.1 24B TraceContext with little-endian serialization`
+- `5f8d192` (2026-12-25) `feat(tracing): implement F3.2 TraceDecoder and te_trace_dump Perfetto JSON CLI`
+- `c9b0e91` (2026-12-25) `feat(tracing): implement F3.3 SegmentAttribution call-tree and percentile stats`
+
+### Phase 4 — 示例集成、定量基准与文档（4 commits）
+- `9051caf` (2026-12-26) `feat(tracing): implement F4.1 trading pipeline 4-stage trace example`
+- `a088c2d` (2026-12-26) `feat(tracing): implement F4.2 cross-process RPC TraceContext propagation test`
+- `0e5b028` (2026-12-26) `feat(tracing): implement F4.3 Release hot-path latency benchmark`
+- `657c95d` (2026-12-26) `docs(tracing): add design notes for mmap ring file, rolling sink, and span`
+
+### 热路径性能优化（1 commit）
+
+内联 `IsAnyRecorderRunning()` 全局快路径消除运行期关闭时的 out-of-line 调用，并消除 `FlightRecorder::Emit()` 热路径上的 `std::shared_ptr<ThreadTraceBuffer>` 引用计数拷贝开销。
+
+**Release `-O3` 实测对比（Intel Xeon Gold 6330 @ 2.00 GHz KVM，`invariant_tsc=no`，`kvm-clock`，`TraceClock=monotonic_raw`）**：
+
+| Mode | Mean Before (ns/ev) | Mean After (ns/ev) | Median Before (ns/ev) | Median After (ns/ev) | Speedup (Median) | Emitted | Dropped |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline` | 0.751 | 0.748 | 0.750 | 0.744 | 1.008× | 0 | 0 |
+| `compile-time disabled` (`TE_TRACING_ENABLED=0`) | 0.883 | 0.887 | 0.794 | 0.807 | 0.984× | 0 | 0 |
+| `runtime disabled` | 3.251 | **1.317** | 3.119 | **1.190** | **2.621×** | 0 | 0 |
+| `1/1000 sampling` | 4.916 | 4.902 | 4.783 | 4.764 | 1.004× | 166 | 0 |
+| `full enabled` | 84.856 | **79.144** | 85.769 | **80.167** | **1.070×** | 131,072 | 0 |
+
+- **验收状态**：Release `-O3`、Debug、ASan+UBSan、TSan（`setarch x86_64 -R`）均 **20/20 测试通过**；`-DTE_TRACING_ENABLED=OFF` **18/18 测试通过**。
+- **`runtime disabled`** 优化后稳定低于 `< 2 ns/ev`；`full enabled` 受当前 KVM 环境无 `invariant_tsc` 回退 `CLOCK_MONOTONIC_RAW` 及 `seq_cst` 握手协议主导（零丢包）。

@@ -14,7 +14,8 @@ TradeEngine/
 │   ├── io_uring/                  # 零依赖原生 Linux 异步 I/O 引擎 te::io_uring（C++17 核心，兼容 C++20）
 │   ├── net/                       # 轻量级 Reactor 网络库 te::net（C++17 核心，兼容 C++20，零 Boost）
 │   ├── tcmalloc_lite/             # 简化版 TCMalloc 分层内存分配器 te::mem（C++17 核心，兼容 C++20）
-│   └── telemetry/                 # 低开销延迟采集、HDR 直方图与 Prometheus HTTP Metrics
+│   ├── telemetry/                 # 低开销延迟采集、HDR 直方图与 Prometheus HTTP Metrics
+│   └── tracing/                   # 纳秒级无锁 Flight Recorder 与链路追踪 te::tracing_core / te::tracing
 ├── raft_storage/                  # 分布式 Raft 存储大模块
 │   ├── RaftKV/                    # 基于 Raft + LSM-Tree 的分布式 KV 存储节点（C++17）
 │   ├── RaftPD/                    # Placement Driver：元数据、分片调度、TSO 与租约服务（C++17）
@@ -134,6 +135,17 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
+## 八、`common/tracing/` 纳秒级无锁 Flight Recorder 与链路追踪（`te::tracing`）
+
+`common/tracing/` 采用 **C++17 核心（`te::tracing_core`）+ C++20 扩展（`te::tracing`）** 分层，严格遵守 **热路径零锁零堆分配、drop-newest、零反向业务耦合** 约束，已完成 Phase 0–4（`F0.1`–`F4.3`）全部 16 个特性与热路径性能优化（详见 [tracing_technical_design.md](common/tracing/tracing_technical_design.md) 与 [tracing_feature_record.md](common/tracing/tracing_feature_record.md)）：
+
+- **基础契约与无锁采集（Phase 0–1）**：64B `TraceRecord` 与 128B 防撕裂 `RingSlot`、`TraceIdGenerator`（`[node/pid 16b | thread_epoch 16b | seq 32b]` + `InitNodeId`）、`TraceClock`（`invariant_tsc` + Linux `clocksource == "tsc"` 探测与 `CLOCK_MONOTONIC_RAW` 回退）、堆分配 `ThreadTraceBuffer`（`shared_ptr` + `epoch` 安全注销）、`RecorderAggregator`（watermark 重排窗口 + `idle_grace`）、`FlightRecorder`（`StopAndFlush()` 先 `join` 后排空，无 SIOF）。
+- **环形存储与埋点（Phase 2）**：`MmapRingFile` 单一原子 `write_index` 与 64 位原子载荷防撕裂、`SIGKILL` 崩溃保留/损坏槽位校验与可选 `msync`、`RollingFileSink` 配额滚动归档、协程安全 `ScopedSpan`（显式 `parent_span_id`）与 `TE_TRACING_ENABLED=0` 零副作用裁剪宏。
+- **传播、解码与归因（Phase 3）**：24B `trivially_copyable` `TraceContext` 与显式小端序列化、`TraceDecoder` + `te_trace_dump` CLI（64 位整数字符串化防 JS 精度丢失、严格 RFC 8259 转义、微秒 `ts` + `args.timestamp_ns`）、`SegmentAttribution` 调用树重建（剔除孤儿/重复/倒序/元数据不匹配/未知 `phase` 并计入 `incomplete_traces`，计算 P50/P99/P99.9 与 Top-N）。
+- **示例、基准与热路径优化（Phase 4）**：`OMS → Risk → Match → Egress` 10,000 笔订单四阶段流水线示例、`RaftProxy → RaftKV` 双进程 `fork()` 跨节点 RPC 透传示例、`te_tracing_bench_{enabled,disabled}` 五模式基准。Release `-O3` / Debug / ASan+UBSan / TSan 均 **20/20 测试通过**（`-DTE_TRACING_ENABLED=OFF` **18/18 通过**）；热路径优化（内联 `IsAnyRecorderRunning()` 快路径 + 消除 `shared_ptr` 引用计数拷贝）将 `runtime disabled` 降至 **1.190 ns/ev**（median，**2.62× 提速**），`full enabled` 在无 `invariant_tsc` 的 KVM 虚机上为 **80.167 ns/ev**（median，零丢包）。
+
+---
+
 ## 八、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
@@ -201,7 +213,17 @@ ctest --test-dir build/sbe-debug --output-on-failure
 # cmake --build build/sbe-release --target te_sbe_bench --parallel
 # ./build/sbe-release/tests/te_sbe_bench
 
-# 7. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 7. 构建并测试无锁 Flight Recorder 与链路追踪（te::tracing_core / te::tracing）
+cmake -S common/tracing -B build/tracing -DCMAKE_BUILD_TYPE=Debug -DTE_TRACING_BUILD_TESTS=ON
+cmake --build build/tracing --parallel
+ctest --test-dir build/tracing --output-on-failure
+# Release 基准测试（五模式对比）：
+# cmake -S common/tracing -B build/tracing_rel -DCMAKE_BUILD_TYPE=Release -DTE_TRACING_BUILD_TESTS=ON
+# cmake --build build/tracing_rel --parallel
+# ./build/tracing_rel/tests/te_tracing_bench_enabled
+# ./build/tracing_rel/tests/te_tracing_bench_disabled
+
+# 8. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug
