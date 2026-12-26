@@ -86,6 +86,7 @@ add_library(
     STATIC
         src/version.cc
         src/codec.cc
+        src/connection_pool.cc
         src/event_loop_executor.cc
         src/pending_call_table.cc
         src/rpc_channel.cc

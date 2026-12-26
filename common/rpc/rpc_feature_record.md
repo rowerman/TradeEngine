@@ -87,7 +87,7 @@
 - **文件位置**：`include/te/rpc/rpc_client.h`、`src/rpc_client.cc`
 - **测试验收**：服务端重启后客户端自动重连并恢复正常 RPC 调用。
 
-### [ ] F3.2 `ConnectionPool` 线程模型与健康检查
+### [x] F3.2 `ConnectionPool` 线程模型与健康检查
 
 - **目标**：显式规定每个后端 Endpoint 池归属单个 `EventLoop`（或每 IO 线程分片独立池），避免跨线程竞争；周期健康探活与自动摘除/恢复。
 - **文件位置**：`include/te/rpc/connection_pool.h`、`src/connection_pool.cc`
