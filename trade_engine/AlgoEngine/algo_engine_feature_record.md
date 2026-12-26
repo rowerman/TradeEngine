@@ -8,7 +8,7 @@
 
 ## Phase 0：工程脚手架与领域契约
 
-### [ ] F0.1 初始化 `trade_engine/AlgoEngine` CMake 工程
+### [x] F0.1 初始化 `trade_engine/AlgoEngine` CMake 工程
 
 - **目标**：搭建 `algo_engine`（`STATIC`，alias `algo::engine`），`target_compile_features(... PUBLIC cxx_std_20)`，仅单向链接 **`trading_common::trading_common`**；配置 `-Wall -Wextra -Wpedantic -Werror` 及 ASan/UBSan 预设。
 - **文件位置**：`trade_engine/AlgoEngine/CMakeLists.txt`、`include/algo/`、`src/`、`tests/`
