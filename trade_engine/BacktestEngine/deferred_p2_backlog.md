@@ -26,3 +26,8 @@
 - [ ] **F1.2 / `MultiSymbolMerger` eager refill 错误可见时机**：在 `Next()` 返回 `true` 前执行的 `Refill()` 若遇到错误会提前设置 `LastError()`；可明确文档约定（在 `Next()` 返回 `false` 后检查 `LastError()`）或改为下一次 `Next()` 开始时延迟 refill。
 - [ ] **F1.2 / `ImmutableMarketDataset` 消除双次 O(N) 校验**：`Materialize()` 与 `FromEvents()` 校验并归一化 `seq` 后调用私有带 tag 的构造函数，避免重复遍历。
 - [ ] **F1.2 / `multi_symbol_merger_test.cc` 补充测试**：预填充 `*out` 验证失败时不破坏原内容、多 feed 下非零下标 `Prime()` 失败时清空堆与 `ActiveFeeds() == 0`、`Reset()` 后 `SkippedLines()` 同步重置。
+- [ ] **F1.3 / `latency_model_test.cc` 边界测试与显式 include**：补充 `#include <utility>` 及 `Side::kSell`、`OrderType::kMarket`、负 `qty`/`price`、多单 FIFO 消耗与跨标的隔离、重复撤已撤/已拒单、`UINT64_MAX` 饱和及 `TryFillOrderForTesting` 测试。
+- [ ] **F1.3 / `submitted_symbols_` 生命周期与接口注释**：订单到达进入 `orders_` 后从 `submitted_symbols_` 移除；`ProcessOrderArrival` 用 `try_emplace` 防重复 ID 覆盖；在 `matching_simulator.h` 注明 `OnTradeTick` 为 FIFO OrderId 序与 `SubmitCancel` 恒返回 `true` 的线速语义。
+- [ ] **F1.3 / `RejectReason` 区分 `kTooLateToCancel`**：当前撤已成交/已终态订单复用 `RejectReason::kOrderNotFound`，后续统一 `RejectReason` 时可扩展 `kTooLateToCancel`。
+- [ ] **F1.3 / 零延迟同刻 `kMarketTick` 因果保护**：Phase 2 `BacktestEngine` 调度器需严格落实 `strategy.h` 契约，避免零延迟新单在同刻 `t` 消费已观察过的旧成交 tick。
+- [ ] **F1.3 / 到达前重复撤单静默合并**：`pending_cancels_` 使用 `std::set::insert`，重复提交的未到达撤单被静默合并而不发出拒单回报，如需严格对齐到达后行为可补拒单。

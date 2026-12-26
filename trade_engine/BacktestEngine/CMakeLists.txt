@@ -30,6 +30,7 @@ add_library(
     src/binary_tick_feed.cc
     src/daily_bar_adapter.cc
     src/multi_symbol_merger.cc
+    src/matching_simulator.cc
 )
 add_library(backtest::engine ALIAS backtest_engine)
 

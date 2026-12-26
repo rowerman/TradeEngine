@@ -29,5 +29,11 @@ target_include_directories(
     "${CMAKE_CURRENT_SOURCE_DIR}/../src"
 )
 add_backtest_test(backtest_multi_symbol_merger_test multi_symbol_merger_test.cc)
+add_backtest_test(backtest_latency_model_test latency_model_test.cc)
+target_include_directories(
+  backtest_latency_model_test
+  PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+)
 find_package(Threads REQUIRED)
 target_link_libraries(backtest_multi_symbol_merger_test PRIVATE Threads::Threads)

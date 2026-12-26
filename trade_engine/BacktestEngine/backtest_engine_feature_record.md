@@ -37,7 +37,7 @@
 - **文件位置**：`include/backtest/multi_symbol_merger.h`、`include/backtest/dataset.h`、`src/multi_symbol_merger.cc`
 - **测试验收**：归并 100 标的各 10,000 记录输出全局单调不减，流式模式内存 `O(标的数)`。
 
-### [ ] F1.3 网络延迟注入与撤单竞态队列
+### [x] F1.3 网络延迟注入与撤单竞态队列
 
 - **目标**：支持 `order_latency_ns` 与 `report_latency_ns`，准确建模“撤单在途期间原单先行成交”。
 - **文件位置**：`src/latency_model.h`、`src/matching_simulator.cc`
