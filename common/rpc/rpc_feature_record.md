@@ -93,7 +93,7 @@
 - **文件位置**：`include/te/rpc/connection_pool.h`、`src/connection_pool.cc`
 - **测试验收**：3 节点池故障 1 台无缝切换剩余 2 台，恢复后自动纳回轮转；TSan 零告警。
 
-### [ ] F3.3 新 `req_id` 幂等重试、`AsyncSleep` 退避与超时预算传播
+### [x] F3.3 新 `req_id` 幂等重试、`AsyncSleep` 退避与超时预算传播
 
 - **目标**：每次重试**重新分配新 `req_id`**（防旧尝试迟到回包污染新尝试）；使用 `AsyncSleep` 做非阻塞退避；每轮扣减已耗时间，预算不足立即返回 `kTimeout`；非幂等请求绝不自动重试。
 - **文件位置**：`include/te/rpc/retry_policy.h`、`src/retry_policy.cc`

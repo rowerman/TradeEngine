@@ -89,6 +89,7 @@ add_library(
         src/connection_pool.cc
         src/event_loop_executor.cc
         src/pending_call_table.cc
+        src/retry_policy.cc
         src/rpc_channel.cc
         src/rpc_client.cc
         src/rpc_server.cc
