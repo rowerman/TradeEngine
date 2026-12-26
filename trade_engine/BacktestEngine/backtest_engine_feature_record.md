@@ -95,7 +95,7 @@
 - **文件位置**：`include/backtest/report_exporter.h`、`src/report_exporter.cc`
 - **测试验收**：导出的 JSON/CSV 合法可回读且终值精确一致。
 
-### [ ] F3.3 样本内/样本外切分评估（`WalkForwardSplit`）
+### [x] F3.3 样本内/样本外切分评估（`WalkForwardSplit`）
 
 - **目标**：按严格时间戳隔离 IS / OOS 窗口，计算最优参数 OOS 衰减比。
 - **文件位置**：`include/backtest/walk_forward.h`、`src/walk_forward.cc`

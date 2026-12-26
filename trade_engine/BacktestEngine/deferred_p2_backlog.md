@@ -58,3 +58,4 @@
 
 - [ ] **F3.1 / `PerformanceAnalyzer` 小项与测试补充**：在头文件注释明确负/非有限 `risk_free_rate_annual` 会归零；`annual_return` 显式加 `start_equity > 0.0` 判断；防范极小 denormal `annualization_factor` 导致 `rf_daily` 溢出；移除未使用的 `<cstdint>`；补充 2 点曲线、负权益、负换手额、`±inf` 配置测试。
 - [ ] **F3.2 / `ReportExporter` 小项与测试补充**：`FormatFiniteNumber` 改用 `max_digits10` (17)；`report_exporter_test.cc` 改进 `ContainsOnlyFiniteNumberTokens` 只检数值 token、补充 `error == nullptr` / `INT64_MIN` / `0.0005` / `\0` & `0x1F` 控制字符测试；移除 `report_exporter.h` 未使用的 `<cstdint>`。
+- [ ] **F3.3 / `WalkForwardSplit` 小项与性能优化**：`TimeWindow::Overlaps` 增加双方非空检查；`SliceByWindow` 改用 `std::lower_bound` 实现 `O(log N + K)` 精确分配；`Evaluate` 传入 `std::as_const(is_data/oos_data)`、防极端均值累加溢出、文档注明 `UINT64_MAX` 边界与全非有限 fold 跳过；清理未使用 `<utility>`/`<initializer_list>` 并补充 `embargo`/`anchored`/全 NaN/自定义 `step_ns` 测试。
