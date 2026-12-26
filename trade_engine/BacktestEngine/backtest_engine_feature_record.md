@@ -111,7 +111,7 @@
 
 ## Phase 4：真实交叉校验、吞吐基准与验收
 
-### [ ] F4.1 可选链接 `matchcore::matchcore` 交叉一致性校验
+### [x] F4.1 可选链接 `matchcore::matchcore` 交叉一致性校验
 
 - **目标**：在可选开关下直接链接既有 `matchcore::matchcore`，喂入同一组确定性限价/市价混合单流校验成交价量一致性。
 - **文件位置**：`trade_engine/BacktestEngine/tests/cross_check_test.cc`

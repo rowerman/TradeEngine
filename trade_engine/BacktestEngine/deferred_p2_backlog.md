@@ -60,3 +60,7 @@
 - [ ] **F3.2 / `ReportExporter` 小项与测试补充**：`FormatFiniteNumber` 改用 `max_digits10` (17)；`report_exporter_test.cc` 改进 `ContainsOnlyFiniteNumberTokens` 只检数值 token、补充 `error == nullptr` / `INT64_MIN` / `0.0005` / `\0` & `0x1F` 控制字符测试；移除 `report_exporter.h` 未使用的 `<cstdint>`。
 - [ ] **F3.3 / `WalkForwardSplit` 小项与性能优化**：`TimeWindow::Overlaps` 增加双方非空检查；`SliceByWindow` 改用 `std::lower_bound` 实现 `O(log N + K)` 精确分配；`Evaluate` 传入 `std::as_const(is_data/oos_data)`、防极端均值累加溢出、文档注明 `UINT64_MAX` 边界与全非有限 fold 跳过；清理未使用 `<utility>`/`<initializer_list>` 并补充 `embargo`/`anchored`/全 NaN/自定义 `step_ns` 测试。
 - [ ] **F3.4 / 示例策略小项与测试补充**：`L2ImbalanceStrategy` 补充 `std::isfinite` 及 `entry_threshold > exit_threshold` 配置校验与 crossed book 检查；明确信号计数时机（提交前 vs `id != 0`）；`DualMaStrategy` 卖出取 `min(order_qty, net_position_)`；`example_strategies_test.cc` 显式 `#include <initializer_list>` 并补充 `pending_order_id_` 生命周期、`OnFill` symbol 过滤、`max_position` 与 `NaN` 阈值测试。
+
+## Phase 4（F4.1 – F4.3）
+
+- [ ] **F4.1 / `cross_check_test.cc` 与 CMake 增强**：断言 `book.Process()` 返回值与 FOK 拒单/IOC 撤单事件；校验 `l2_fills` 价格优先级单调性；校验 `kMarket`/`kIOC`/`kFOK` 在双方均未挂单；真实费率测试显式断言 `total_fees > 0`；当 `BACKTEST_ENABLE_MATCHCORE_CROSS_CHECK=ON` 但缺少 `MatchEngine/CMakeLists.txt` 时改为 `FATAL_ERROR`。

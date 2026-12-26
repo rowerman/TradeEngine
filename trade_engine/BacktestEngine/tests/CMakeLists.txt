@@ -60,3 +60,45 @@ target_include_directories(
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../src"
 )
+
+option(
+  BACKTEST_ENABLE_MATCHCORE_CROSS_CHECK
+  "Build optional matchcore cross-check test"
+  OFF
+)
+if(BACKTEST_ENABLE_MATCHCORE_CROSS_CHECK AND
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../MatchEngine/CMakeLists.txt")
+  if(NOT TARGET matchcore::matchcore)
+    set(_backtest_saved_build_testing "${BUILD_TESTING}")
+    set(BUILD_TESTING OFF)
+    add_subdirectory(
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../MatchEngine"
+      "${CMAKE_BINARY_DIR}/_deps/MatchEngine"
+      EXCLUDE_FROM_ALL
+    )
+    set(BUILD_TESTING "${_backtest_saved_build_testing}")
+  endif()
+  add_executable(backtest_cross_check_test cross_check_test.cc)
+  target_compile_features(backtest_cross_check_test PRIVATE cxx_std_20)
+  target_include_directories(
+    backtest_cross_check_test
+    PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+  )
+  target_link_libraries(
+    backtest_cross_check_test
+    PRIVATE
+      backtest::engine
+      matchcore::matchcore
+      GTest::gtest_main
+  )
+  target_compile_options(
+    backtest_cross_check_test
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+  gtest_discover_tests(backtest_cross_check_test)
+endif()
