@@ -37,7 +37,7 @@
 - **文件位置**：`include/te/rpc/event_loop_executor.h`、`src/event_loop_executor.cc`
 - **测试验收**：跨线程 `SwitchTo` 准确切线程；模拟 Loop 停机后 `Post` 安全失败不挂起不崩溃；`AsyncSleep` 取消零泄漏。
 
-### [ ] F1.3 `PendingCallTable` 单控制块与四方竞态保护
+### [x] F1.3 `PendingCallTable` 单控制块与四方竞态保护
 
 - **目标**：单一 `shared_ptr<CallState>` 控制块满足 `std::function` 16B SBO；`stop_callback` 置于 **Awaiter 侧**无锁 `reset()`（防 AB-BA 死锁）；跨线程完成前**拷贝 `cb`** 再 `Post`（失败 `SetException` 防永久挂起）；`EventLoop::RunAfter` 定时器仅持 `weak_ptr`。
 - **文件位置**：`src/pending_call_table.h`、`src/pending_call_table.cc`

@@ -29,6 +29,25 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     )
 endif()
 
+add_executable(
+    te_rpc_pending_call_table_test
+    pending_call_table_test.cc
+)
+set_target_properties(
+    te_rpc_pending_call_table_test
+    PROPERTIES CXX_EXTENSIONS OFF
+)
+target_link_libraries(
+    te_rpc_pending_call_table_test
+    PRIVATE te::rpc
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(
+        te_rpc_pending_call_table_test
+        PRIVATE -Wall -Wextra -Wpedantic -Werror
+    )
+endif()
+
 if(TE_RPC_ENABLE_TSAN
    AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
    AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
@@ -48,6 +67,10 @@ if(TE_RPC_ENABLE_TSAN
         NAME te_rpc_event_loop_executor_test
         COMMAND setarch x86_64 -R $<TARGET_FILE:te_rpc_event_loop_executor_test>
     )
+    add_test(
+        NAME te_rpc_pending_call_table_test
+        COMMAND setarch x86_64 -R $<TARGET_FILE:te_rpc_pending_call_table_test>
+    )
 else()
     add_test(NAME te_rpc_smoke_test COMMAND te_rpc_smoke_test)
     add_test(NAME te_rpc_protocol_test COMMAND te_rpc_protocol_test)
@@ -55,5 +78,9 @@ else()
     add_test(
         NAME te_rpc_event_loop_executor_test
         COMMAND te_rpc_event_loop_executor_test
+    )
+    add_test(
+        NAME te_rpc_pending_call_table_test
+        COMMAND te_rpc_pending_call_table_test
     )
 endif()
