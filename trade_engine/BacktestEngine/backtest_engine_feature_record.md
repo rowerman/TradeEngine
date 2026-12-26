@@ -61,7 +61,7 @@
 - **文件位置**：`src/bar_matcher.cc`、`src/l2_queue_matcher.cc`
 - **测试验收**：分别单测 Bar `open` 改善、量上限截断、L2 Taker 扫盘、价格穿透直接全成、己方二单排后位与 `Δcancel` 折减。
 
-### [ ] F2.2 市价冲击与滑点模型（含 `ADV == 0` 保护）
+### [x] F2.2 市价冲击与滑点模型（含 `ADV == 0` 保护）
 
 - **目标**：支持零滑点、固定 bps 与平方根冲击（`k * sigma_bar * sqrt(q / ADV)`，`ADV == 0` 回退至保守滑点上限），结果按保守方向对齐 tick（**买单 `CeilToTick`、卖单 `FloorToTick`**，防止四舍五入 `RoundPriceToTick` 将小滑点抹零）。
 - **文件位置**：`include/backtest/slippage_model.h`、`src/slippage_model.cc`

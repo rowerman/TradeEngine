@@ -44,3 +44,6 @@
 - [ ] **F2.1 / `ApplyCancelReduction` `ratio == 1.0` 整数精确分支**：当 `cancel_ahead_ratio == 1.0` 时直接用 `UInt128` 整数除法 `product / denom` 避免 `long double` 在 `> 2^64` 处的轻微舍入。
 - [ ] **F2.1 / `BarMatcher::Match` 文档与限价检查**：注明 `kIOC`/`kFOK` 在 Bar 模式下有意返回 `std::nullopt`；可选补充 `CheckOrderPriceLimit` 防护直调方传入超限价订单。
 - [ ] **F2.1 / `trade_qty_since_snapshot_` 上界与测试清理**：无 snapshot 输入时的长期增长说明；清理 `matcher_test.cc` 未使用的 `<cmath>`、`BarMatchFill`、`BarMatcherConfig` 及补充 `new_qty == 0` 和多标的隔离测试。
+- [ ] **F2.2 / 跨平台 64 位 `long double` cast 保护**：在 MSVC/macOS ARM64 等 64 位 `long double` 平台上，当 `raw >= kMaxPrice` 时直接返回 `INT64_MAX`。
+- [ ] **F2.2 / `slippage_model_test.cc` 额外边界测试**：补充 `ApplySlippage` 买单 `INT64_MAX` 溢出、卖单极小价位、负/非有限 `max_slippage_bps`/`fixed_bps`、`order_qty <= 0 && adv > 0`、`SnapNearInteger` 精确 tick 对齐测试。
+- [ ] **F2.2 / 头文件卫生与注释**：移除 `slippage_model.h` 未使用的 `<cmath>`；明确 `{order_qty=0, adv=0}` 返回保守上限与极大价位 `SnapNearInteger` 容差说明。

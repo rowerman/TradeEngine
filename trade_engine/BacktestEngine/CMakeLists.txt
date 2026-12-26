@@ -34,6 +34,7 @@ add_library(
     src/fee_and_constraint.cc
     src/bar_matcher.cc
     src/l2_queue_matcher.cc
+    src/slippage_model.cc
 )
 add_library(backtest::engine ALIAS backtest_engine)
 

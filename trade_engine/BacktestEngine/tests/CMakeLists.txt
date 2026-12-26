@@ -45,3 +45,4 @@ target_include_directories(
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../src"
 )
+add_backtest_test(backtest_slippage_model_test slippage_model_test.cc)
