@@ -13,6 +13,8 @@ TradeEngine/
 │   ├── coro/                      # 轻量级 C++20 无栈协程库 te::coro（零 Boost，零业务耦合）
 │   ├── io_uring/                  # 零依赖原生 Linux 异步 I/O 引擎 te::io_uring（C++17 核心，兼容 C++20）
 │   ├── net/                       # 轻量级 Reactor 网络库 te::net（C++17 核心，兼容 C++20，零 Boost）
+│   ├── rpc/                       # 协程化异步 RPC 框架 te::rpc（C++20，基于 te::net + te::coro）
+│   ├── sbe/                       # 零拷贝 SBE 二进制编解码库 te::sbe（C++20 header-only）
 │   ├── tcmalloc_lite/             # 简化版 TCMalloc 分层内存分配器 te::mem（C++17 核心，兼容 C++20）
 │   ├── telemetry/                 # 低开销延迟采集、HDR 直方图与 Prometheus HTTP Metrics
 │   └── tracing/                   # 纳秒级无锁 Flight Recorder 与链路追踪 te::tracing_core / te::tracing
@@ -40,7 +42,7 @@ TradeEngine/
 ### 依赖方向原则
 
 ```text
-common/ (common_ds, coro, io_uring, net, tcmalloc_lite, telemetry)
+common/ (common_ds, coro, io_uring, net, rpc, sbe, tcmalloc_lite, telemetry, tracing)
    ▲                  ▲
    │                  │
 raft_storage/  ◄──  trade_engine/
@@ -146,7 +148,18 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 八、后续添加新功能 / 新模块应放在哪里
+## 九、`common/rpc/` 协程化异步 RPC 框架（`te::rpc`）
+
+`common/rpc/` 基于 **C++20** 与既有 **`common/net`（`te::net`）+ `common/coro`（`te::coro`）** 构建，严格遵守 **零 Boost、零业务耦合、零改动既有模块** 约束，已完成 Phase 0–4（`F0.1`–`F4.4`）全部 18 个特性与四配置验收（详见 [rpc_technical_design.md](common/rpc/rpc_technical_design.md) 与 [rpc_feature_record.md](common/rpc/rpc_feature_record.md)）：
+
+- **协议与竞态安全桥接（Phase 0–1）**：24B 大端 `RpcFrameHeader` + 独立 CRC32C、零多余拷贝 `RpcCodec`（超限 `ForceClose()`）、`EventLoopExecutor`（`LoopAlive` 守卫 + `DropGuard` + `Invalidate() → drain → Quit()`）与取消安全 `AsyncSleep`、`PendingCallTable` 单控制块与四方竞态保护、`RpcChannel` 全双工多路复用（默认 `TCP_NODELAY`、心跳前置分流）。
+- **服务端运行时（Phase 2）**：`RpcServer` 启动后不可变 `MethodRegistry`（零锁访问）、`EventLoop ↔ ThreadPoolExecutor` 业务卸载、原子准入门控 `admit_state_` + 幂等 `StopAndDrain()`（保持 `TcpServer` 存活至 `AsyncScope::Join()` 完毕）、心跳探活/空闲回收与 TCP 级滞回背压（`StopRead()`/`StartRead()` + `output_buffer_` 水位）。
+- **客户端连接池与集群容错（Phase 3）**：`RpcClient`（复用 `TcpClient::EnableRetry()`，总超时 `ceil<milliseconds>` 防 `0ms` 挂起）、`ConnectionPool`（单 `EventLoop` 归属、`owner_thread_id_` 校验、语义错误过滤与在途探活取消排空）、`RetryPolicy`（每次重试新 `req_id`、`AsyncSleep` 非阻塞退避与预算扣减、非幂等绝不重试）、`CircuitBreaker`（单探测 `HalfOpen`、`Permit`/`epoch_` 防迟到回包污染、忽略语义错误与 `kCircuitOpen`）与 `RoundRobin`/`LeastInflight` 负载均衡（含 `InflightGuard`）。
+- **压测、基准与验收（Phase 4）**：100,000 次五方竞态压测（回包/超时/取消/断线/Loop 退出，TSan/ASan 零告警）、3 节点故障转移与 10× 突发背压集成测试、Release `-O3` 基准测试 `te_rpc_bench`（4 线程 `c=64` 256B 达 **423,053.8 req/s**、P99 **188.8 µs**，全 12 档 0 错误且无 40ms delayed-ACK 尾延迟）。Debug / ASan+UBSan / TSan / Release 均 **13/13 测试通过**，独立外部 CMake 工程零业务依赖 51/51 零警告编译运行通过。
+
+---
+
+## 十、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
 | :--- | :--- | :--- |
@@ -159,7 +172,7 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 九、常用构建与测试命令
+## 十一、常用构建与测试命令
 
 ```bash
 # 1. 构建并测试公共数据结构库（同时验证 C++17 与 C++20）
@@ -223,12 +236,21 @@ ctest --test-dir build/tracing --output-on-failure
 # ./build/tracing_rel/tests/te_tracing_bench_enabled
 # ./build/tracing_rel/tests/te_tracing_bench_disabled
 
-# 8. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 8. 构建并测试协程化异步 RPC 框架（te::rpc，支持 Debug/ASan+UBSan/TSan/Release 预设）
+cmake -S common/rpc -B build/common_rpc-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DTE_RPC_BUILD_TESTS=ON
+cmake --build build/common_rpc-debug --parallel
+ctest --test-dir build/common_rpc-debug --output-on-failure
+# Release 基准测试：
+# cmake -S common/rpc -B build/common_rpc-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DTE_RPC_BUILD_TESTS=ON
+# cmake --build build/common_rpc-release --target te_rpc_bench --parallel
+# ./build/common_rpc-release/tests/te_rpc_bench
+
+# 9. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug
 
-# 8. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
+# 10. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
 #    -DBUILD_NET=ON                    -> 注册 te::net (common/net)
 #    -DBUILD_CORO=ON                   -> 注册 te::coro (common/coro)
 #    -DBUILD_TCMALLOC_LITE=ON          -> 注册 te::tcmalloc_lite（命名空间 te::mem，common/tcmalloc_lite）

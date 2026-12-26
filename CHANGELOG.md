@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **19 个演进批次**（合计 **312 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`，以及 Batch 17 与 Batch 18 之间的文档提交 `50d88a2`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）以及纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **20 个演进批次**（合计 **329 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`，以及 Batch 17 与 Batch 18 之间的文档提交 `50d88a2`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）以及协程化异步 RPC 框架（`common/rpc`）的完整历程。
 
 ## 演进路线总览
 
@@ -24,6 +24,7 @@ flowchart LR
     B16 --> B17["Batch 17: common/io_uring\n异步 I/O 引擎 (19)"]
     B17 --> B18["Batch 18: common/sbe\n零拷贝编解码库 (17)"]
     B18 --> B19["Batch 19: common/tracing\nFlight Recorder 与追踪 (18)"]
+    B19 --> B20["Batch 20: common/rpc\n协程化异步 RPC 框架 (17)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -46,8 +47,9 @@ flowchart LR
 | **Batch 16** | 公共基础库接入主体模块（`refine/20261225`，I0.1–I4.3） | 2026-12-25 | 12 | `fd2c7b9` → `bed62f5` |
 | **Batch 17** | `common/io_uring`（零依赖原生 Linux 异步 I/O 引擎，F0.1–F4.4） | 2026-12-25 | 19 | `6807f0b` → `7dee31f` |
 | **Batch 18** | `common/sbe`（零拷贝 SBE 二进制编解码库，F0.1–F4.3 + P2 收口） | 2026-12-25 | 17 | `b77dc27` → `9c0b14d` |
-| **Batch 19** | `common/tracing`（纳秒级无锁 Flight Recorder 与链路追踪，F0.1–F4.3 + 热路径优化） | 2026-12-25 ~ 2026-12-26 | 18 | `b76e1a3` → 本次提交 |
-| **合计** | — | 2026-11-24 ~ 2026-12-26 | **312** | `a26864d` → 本次提交 |
+| **Batch 19** | `common/tracing`（纳秒级无锁 Flight Recorder 与链路追踪，F0.1–F4.3 + 热路径优化） | 2026-12-25 ~ 2026-12-26 | 18 | `b76e1a3` → `d6e4688` |
+| **Batch 20** | `common/rpc`（C++20 协程化异步 RPC 框架，F0.1–F4.4） | 2026-12-26 | 17 | `856caa0` → `c7ac284` |
+| **合计** | — | 2026-11-24 ~ 2026-12-26 | **329** | `a26864d` → `c7ac284` |
 
 ---
 
@@ -655,3 +657,52 @@ flowchart LR
 
 - **验收状态**：Release `-O3`、Debug、ASan+UBSan、TSan（`setarch x86_64 -R`）均 **20/20 测试通过**；`-DTE_TRACING_ENABLED=OFF` **18/18 测试通过**。
 - **`runtime disabled`** 优化后稳定低于 `< 2 ns/ev`；`full enabled` 受当前 KVM 环境无 `invariant_tsc` 回退 `CLOCK_MONOTONIC_RAW` 及 `seq_cst` 握手协议主导（零丢包）。
+
+---
+
+## Batch 20：`common/rpc` — 协程化异步 RPC 框架（17 commits）
+
+基于 **C++20** 与既有 **`common/net`（`te::net`）+ `common/coro`（`te::coro`）** 构建轻量级、零 Boost、零业务耦合、零改动既有模块的协程化异步 RPC 框架 `common/rpc/`（CMake target `te::rpc`），完成 **Phase 0–4（`F0.1`–`F4.4`）全部 18 个 Feature** 及模块说明文档。Phase 3–4 采用 `Codex CLI`（`deepseek-flash`）独立新会话实现 + 新开 `Gemini Helium (High)` 审查子 Agent 独立审查并修复至全通过（详见 `common/rpc/rpc_technical_design.md` 与 `common/rpc/rpc_feature_record.md`）。
+
+### Phase 0 — 工程脚手架与协议契约（1 commit）
+- `856caa0` (2026-12-26) `feat(rpc): implement Phase 0 CMake scaffold and 24B protocol header`
+
+### Phase 1 — 编解码、多路复用通道与竞态安全协程桥接（4 commits）
+- `18a0d70` (2026-12-26) `feat(rpc): implement F1.1 zero-copy RpcCodec with standalone CRC32C`
+- `283c8eb` (2026-12-26) `feat(rpc): implement F1.2 EventLoopExecutor with LoopAlive guard and AsyncSleep`
+- `3ae2b6d` (2026-12-26) `feat(rpc): implement F1.3 PendingCallTable with single control block and race guards`
+- `a8206c1` (2026-12-26) `feat(rpc): implement F1.4 RpcChannel with TCP_NODELAY and heartbeat routing`
+
+### Phase 2 — 服务端运行时与可靠性治理（4 commits）
+- `fcb8c10` (2026-12-26) `feat(rpc): implement F2.1 RpcServer with immutable MethodRegistry`
+- `dbffada` (2026-12-26) `feat(rpc): implement F2.2 EventLoop to ThreadPoolExecutor offloading`
+- `4b143ec` (2026-12-26) `feat(rpc): implement F2.3 idempotent StopAndDrain with admission gate`
+- `5e7a530` (2026-12-26) `feat(rpc): implement F2.4 heartbeat, idle reaper, and TCP backpressure hysteresis`
+
+### Phase 3 — 客户端连接池与集群容错（4 commits）
+- `48d29f5` (2026-12-26) `feat(rpc): implement F3.1 RpcClient with TcpClient retry and lifetime guards`
+- `f98cbdf` (2026-12-26) `feat(rpc): implement F3.2 ConnectionPool with single-loop ownership and health probes`（含 `common/rpc/docs/connection_pool.md`）
+- `f880882` (2026-12-26) `feat(rpc): implement F3.3 RetryPolicy with fresh req_id, AsyncSleep backoff, and budget tracking`
+- `681e169` (2026-12-26) `feat(rpc): implement F3.4 CircuitBreaker with epoch permits and LoadBalancer`（含 `common/rpc/docs/circuit_breaker.md`、`common/rpc/docs/load_balancer.md`）
+
+### Phase 4 — 竞态压测、性能基准与零依赖验收（4 commits）
+- `d7eed03` (2026-12-26) `test(rpc): implement F4.1 100k five-way race stress test`
+- `9eda04b` (2026-12-26) `test(rpc): implement F4.2 cluster failover and backpressure integration test`
+- `f2b0b83` (2026-12-26) `test(rpc): implement F4.3 throughput and tail-latency benchmark`
+- `c7ac284` (2026-12-26) `chore(rpc): mark F4.4 standalone zero-dependency acceptance complete`
+
+### Release `-O3` 基准摘要（`te_rpc_bench`，裸载荷 + CRC32C）
+
+> 与 `RaftKV` 基线参考对比时注意：`RaftKV` 使用 Protobuf + IEEE CRC32，两者协议开销不同。
+
+| IO threads | Concurrency | Payload (B) | QPS (req/s) | P50 (µs) | P99 (µs) | P99.9 (µs) | Errors | Tail (< 40 ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 1 | 1 | 256 | 21,819.4 | 42.1 | 65.4 | 77.5 | 0 | PASS |
+| 1 | 16 | 256 | 105,998.7 | 143.3 | 239.1 | 329.7 | 0 | PASS |
+| 1 | 64 | 256 | 115,286.2 | 556.4 | 865.1 | 900.7 | 0 | PASS |
+| 4 | 1 | 256 | 23,107.7 | 42.0 | 55.1 | 62.1 | 0 | PASS |
+| 4 | 16 | 256 | 376,484.5 | 41.1 | 69.4 | 92.5 | 0 | PASS |
+| 4 | 64 | 256 | 423,053.8 | 149.2 | 188.8 | 256.5 | 0 | PASS |
+| 4 | 64 | 4096 | 112,812.0 | 556.7 | 704.7 | 761.0 | 0 | PASS |
+
+- **验收状态**：Debug（10.17s）、ASan+UBSan、TSan（`setarch x86_64 -R`，16.53s）、Release（9.55s）四配置均 **13/13 测试通过**（零编译警告、零竞态/内存告警）；100,000 次五方竞态压测 `invalid=0`；独立外部 CMake 工程（仅 `add_subdirectory(common/rpc)` 链接 `te::rpc`）51/51 零警告编译并运行通过。
