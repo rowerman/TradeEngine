@@ -2,20 +2,20 @@
 
 本清单将 `common/rpc/` 拆分为 **5 个阶段（Phase 0–4）、18 个细粒度 Feature**，基于 **C++20** 与既有 **`common/net`（Batch 13）+ `common/coro`（Batch 14）**，严格遵守 **零 Boost、零业务耦合、零改动既有模块** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；当前全部特性仍为待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；Phase 0（`F0.1`、`F0.2`）已完成并通过审查与 Debug/ASan+UBSan/TSan/Release 四配置验收，Phase 1–4 待开发（`[ ]`）。
 
 ---
 
 ## Phase 0：工程脚手架与协议契约
 
-### [ ] F0.1 初始化 `common/rpc` CMake 工程
+### [x] F0.1 初始化 `common/rpc` CMake 工程
 
 - **目标**：搭建 `te_rpc`（`STATIC`，alias `te::rpc`），`target_compile_features(... PUBLIC cxx_std_20)`，单向链接 `te::net` 与 `te::coro`；配置 ASan/UBSan/TSan（`setarch x86_64 -R`）预设。
 - **文件位置**：`common/rpc/CMakeLists.txt`、`include/te/rpc/`、`src/`、`tests/`
 - **核心约束**：不依赖 Boost、`common/sbe`、`common/io_uring` 或任何业务模块；不修改 `common/net`、`common/coro`。
 - **测试验收**：独立构建通过 `smoke_test`。
 
-### [ ] F0.2 冻结 24B 协议帧头、`flags` 位域与状态码
+### [x] F0.2 冻结 24B 协议帧头、`flags` 位域与状态码
 
 - **目标**：冻结 `RpcFrameHeader`（magic `0x5250`、version `1`、`flags` 四位定义、`status`、`req_id`、`method_id`、`crc32c` 置零覆盖 `header || payload`）与 `RpcStatus`（含 `kLoopStopped`）/`CallOptions`。
 - **文件位置**：`include/te/rpc/types.h`、`include/te/rpc/protocol.h`
