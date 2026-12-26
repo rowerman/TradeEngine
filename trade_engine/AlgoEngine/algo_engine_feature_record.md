@@ -65,7 +65,7 @@
 - **文件位置**：`include/algo/executors/vwap_executor.h`、`src/executors/vwap_executor.cc`
 - **测试验收**：U 型量曲线下发单占比严格吻合；大幅欠执行恢复后不超过追赶上限。
 
-### [ ] F2.3 `PovExecutor`（累计他方成交量口径 + 扣减在途量）
+### [x] F2.3 `PovExecutor`（累计他方成交量口径 + 扣减在途量）
 
 - **目标**：严格限制 `r ∈ (0, 1)`，使用 `target_cum = floor(r / (1 - r) * cum_other_vol)`，增量 = `max(0, target_cum - filled_qty - active_qty)`；验证自成交剔除机制消除正反馈。
 - **文件位置**：`include/algo/executors/pov_executor.h`、`src/executors/pov_executor.cc`
