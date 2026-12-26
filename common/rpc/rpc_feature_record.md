@@ -81,7 +81,7 @@
 
 ## Phase 3：客户端连接池与集群容错
 
-### [ ] F3.1 `RpcClient` 单点管理（复用 `TcpClient::EnableRetry()`）
+### [x] F3.1 `RpcClient` 单点管理（复用 `TcpClient::EnableRetry()`）
 
 - **目标**：基于 `te::net::TcpClient::EnableRetry()` 实现懒建连与自动重连（明确文档记录退避参数由内部 `Connector` 管控），停机安全取消在途连接尝试。
 - **文件位置**：`include/te/rpc/rpc_client.h`、`src/rpc_client.cc`
