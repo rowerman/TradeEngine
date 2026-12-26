@@ -109,7 +109,7 @@
 - **文件位置**：`common/tracing/tests/integration/trading_pipeline_trace_test.cc`
 - **测试验收**：10,000 笔模拟订单离线解码还原完整四阶段瀑布图。
 
-### [ ] F4.2 `RaftProxy → RaftKV` 跨进程 Trace 关联示例
+### [x] F4.2 `RaftProxy → RaftKV` 跨进程 Trace 关联示例
 
 - **目标**：模拟不同 `node_id` 双节点/双线程 RPC `TraceContext` 透传，校验 `trace_id` 零碰撞与父子 Span 链接。
 - **文件位置**：`common/tracing/tests/integration/rpc_trace_test.cc`
