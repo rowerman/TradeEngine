@@ -61,7 +61,7 @@ bool ImmutableMarketDataset::Materialize(IDataFeed& feed,
     return false;
   }
 
-  *out = ImmutableMarketDataset(std::move(events));
+  *out = ImmutableMarketDataset(ValidatedTag{}, std::move(events));
   if (error != nullptr) {
     error->clear();
   }
@@ -77,8 +77,8 @@ bool ImmutableMarketDataset::FromEvents(std::vector<Event> events,
     }
     return false;
   }
-  for (std::size_t i = 1; i < events.size(); ++i) {
-    if (events[i].ts_ns < events[i - 1].ts_ns) {
+  for (std::size_t i = 0; i < events.size(); ++i) {
+    if (i > 0 && events[i].ts_ns < events[i - 1].ts_ns) {
       if (error != nullptr) {
         *error = "ImmutableMarketDataset::FromEvents: non-monotonic ts_ns at "
                  "index " +
@@ -87,11 +87,9 @@ bool ImmutableMarketDataset::FromEvents(std::vector<Event> events,
       }
       return false;
     }
-  }
-  for (std::size_t i = 0; i < events.size(); ++i) {
     events[i].seq = static_cast<std::uint64_t>(i);
   }
-  *out = ImmutableMarketDataset(std::move(events));
+  *out = ImmutableMarketDataset(ValidatedTag{}, std::move(events));
   if (error != nullptr) {
     error->clear();
   }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -85,6 +86,7 @@ class CsvBarFeed final : public IDataFeed {
   std::string path_;
   CsvBarFeedOptions options_;
   std::ifstream stream_;
+  std::string line_buf_;
   bool header_pending_{true};
   std::size_t skipped_{0};
   std::string last_error_;
@@ -97,7 +99,8 @@ inline constexpr std::uint8_t kBinarySideUnknown = 0;
 inline constexpr std::uint8_t kBinarySideBuy = 1;
 inline constexpr std::uint8_t kBinarySideSell = 2;
 
-// Native little-endian fixed-layout tick record (32 bytes).
+// Host-endian fixed-layout tick record (32 bytes); little-endian hosts
+// are required by the static_assert below.
 struct BinaryTickRecord {
   std::uint64_t ts_ns{0};
   std::uint32_t symbol{0};
@@ -110,6 +113,8 @@ struct BinaryTickRecord {
 static_assert(std::is_trivially_copyable_v<BinaryTickRecord>);
 static_assert(std::is_standard_layout_v<BinaryTickRecord>);
 static_assert(sizeof(BinaryTickRecord) == 32);
+static_assert(std::endian::native == std::endian::little,
+              "BinaryTickRecord requires a little-endian host");
 static_assert(offsetof(BinaryTickRecord, price) == 16);
 static_assert(offsetof(BinaryTickRecord, qty) == 24);
 
@@ -193,10 +198,12 @@ std::optional<TimestampNs> TradeDateToCloseTsNs(
     std::uint64_t close_time_of_day_ns = kDefaultCloseTimeOfDayNs) noexcept;
 
 // Adapts trading::IDailyBarSource to IDataFeed for a single stock code.
+// The non-owning `source` reference must outlive this adapter.
 // Bars are loaded lazily on the first Next() after construction/Reset();
 // Reset() discards cached bars and reloads from the source on next Next().
 // Each valid record becomes Event{close_ts_ns, kMarketTick, BarEvent} with
 // limit_up = 0 and limit_down = 0 (limit prices unavailable from the source).
+// Bars whose stock_code does not match `stock_code` are skipped.
 // Bars with OHLC <= 0, high < low, high < max(open, close),
 // low > min(open, close), negative volume/vwap, or an invalid date
 // are skipped and counted in SkippedLines().

@@ -1,7 +1,9 @@
 #include "backtest/walk_forward.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -82,13 +84,17 @@ std::vector<WalkForwardWindow> WalkForwardSplit::GenerateWindows(
 
 ImmutableMarketDataset WalkForwardSplit::SliceByWindow(
     const ImmutableMarketDataset& dataset, const TimeWindow& window) {
+  const std::span<const Event> all = dataset.Events();
+  const auto by_ts = [](const Event& event, TimestampNs ts) {
+    return event.ts_ns < ts;
+  };
+  const auto first =
+      std::lower_bound(all.begin(), all.end(), window.start_ts_ns, by_ts);
+  const auto last =
+      std::lower_bound(first, all.end(), window.end_ts_ns, by_ts);
   std::vector<Event> events;
-  events.reserve(dataset.Size());
-  for (const Event& event : dataset) {
-    if (window.Contains(event.ts_ns)) {
-      events.push_back(event);
-    }
-  }
+  events.reserve(static_cast<std::size_t>(last - first));
+  events.insert(events.end(), first, last);
   return ImmutableMarketDataset(std::move(events));
 }
 

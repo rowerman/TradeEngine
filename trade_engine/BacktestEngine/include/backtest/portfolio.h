@@ -5,7 +5,6 @@
 
 #include "backtest/events.h"
 #include "backtest/fee_and_constraint.h"
-#include "trading_common/fixed_point.h"
 #include "trading_common/types.h"
 
 namespace backtest {

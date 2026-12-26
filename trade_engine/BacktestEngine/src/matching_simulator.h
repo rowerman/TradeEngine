@@ -38,7 +38,9 @@ class MatchingSimulator {
   trading::OrderId SubmitOrder(OrderRequest req, TimestampNs submit_ts_ns);
 
   // Schedules kCancelArrive after order latency; symbol is resolved from known
-  // orders when available, otherwise 0.
+  // orders when available, otherwise 0. Always returns true (wire-dispatch
+  // semantics: the cancel is accepted for delivery even for unknown orders;
+  // rejection is reported when the cancel arrives).
   bool SubmitCancel(trading::OrderId client_order_id,
                     TimestampNs submit_ts_ns);
 
@@ -48,7 +50,8 @@ class MatchingSimulator {
                             TimestampNs arrival_ts_ns);
 
   // Minimal fill helper for F1.3 testing; matches only already-arrived live
-  // orders against the tick and reports fills/updates at report latency.
+  // orders against the tick in FIFO OrderId order (ascending client_order_id)
+  // and reports fills/updates at report latency.
   std::size_t OnTradeTick(const TradeTickEvent& tick);
   bool TryFillOrderForTesting(trading::OrderId client_order_id,
                               const TradeTickEvent& tick);

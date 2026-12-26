@@ -105,8 +105,9 @@ std::optional<trading::Price> SlippageModel::ApplySlippage(
     if (raw < base + 1.0L) {
       raw = base + 1.0L;
     }
-    if (raw > kMaxPrice) {
-      raw = kMaxPrice;
+    if (raw >= kMaxPrice) {
+      return CeilPriceToTick(
+          std::numeric_limits<trading::Price>::max(), tick);
     }
     return CeilPriceToTick(static_cast<trading::Price>(raw), tick);
   }
@@ -122,7 +123,12 @@ std::optional<trading::Price> SlippageModel::ApplySlippage(
   }
   trading::Price aligned = 0;
   if (raw > 0.0L) {
-    aligned = FloorPriceToTick(static_cast<trading::Price>(raw), tick);
+    if (raw >= kMaxPrice) {
+      aligned = FloorPriceToTick(
+          std::numeric_limits<trading::Price>::max(), tick);
+    } else {
+      aligned = FloorPriceToTick(static_cast<trading::Price>(raw), tick);
+    }
   }
   const trading::Price min_price = (base_price >= tick) ? tick : 1;
   if (aligned < min_price) {

@@ -88,8 +88,14 @@ option(
   "Build optional matchcore cross-check test"
   OFF
 )
-if(BACKTEST_ENABLE_MATCHCORE_CROSS_CHECK AND
-   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../MatchEngine/CMakeLists.txt")
+if(BACKTEST_ENABLE_MATCHCORE_CROSS_CHECK)
+  if(NOT EXISTS
+     "${CMAKE_CURRENT_SOURCE_DIR}/../../MatchEngine/CMakeLists.txt")
+    message(
+      FATAL_ERROR
+        "BACKTEST_ENABLE_MATCHCORE_CROSS_CHECK=ON but MatchEngine/CMakeLists.txt was not found: ${CMAKE_CURRENT_SOURCE_DIR}/../../MatchEngine/CMakeLists.txt"
+    )
+  endif()
   if(NOT TARGET matchcore::matchcore)
     set(_backtest_saved_build_testing "${BUILD_TESTING}")
     set(BUILD_TESTING OFF)

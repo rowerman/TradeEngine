@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "backtest/data_feed.h"
@@ -85,6 +86,13 @@ class ImmutableMarketDataset {
   ImmutableDatasetFeed CreateFeed() const noexcept;
 
  private:
+  struct ValidatedTag {};
+
+  // Trusts the caller that ts_ns is non-decreasing and seq is already
+  // normalized to 0..N-1.
+  ImmutableMarketDataset(ValidatedTag, std::vector<Event> events) noexcept
+      : events_(std::move(events)) {}
+
   std::vector<Event> events_;
 };
 

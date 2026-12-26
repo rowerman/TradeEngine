@@ -51,6 +51,7 @@ bool MatchingSimulator::SubmitCancel(trading::OrderId client_order_id,
 
 void MatchingSimulator::ProcessOrderArrival(const OrderRequest& req,
                                             TimestampNs arrival_ts_ns) {
+  submitted_symbols_.erase(req.client_order_id);
   SimOrder order;
   order.client_order_id = req.client_order_id;
   order.symbol = req.symbol;
@@ -74,7 +75,7 @@ void MatchingSimulator::ProcessOrderArrival(const OrderRequest& req,
     order.leaves_qty = 0;
     order.status = OrderStatus::kRejected;
     order.reject_reason = RejectReason::kInvalidOrder;
-    orders_[order.client_order_id] = order;
+    orders_.try_emplace(order.client_order_id, order);
     EnqueueOrderUpdate(order, OrderStatus::kRejected, 0, 0,
                        RejectReason::kInvalidOrder, arrival_ts_ns);
     return;
@@ -85,7 +86,7 @@ void MatchingSimulator::ProcessOrderArrival(const OrderRequest& req,
     order.leaves_qty = 0;
     order.status = OrderStatus::kCancelled;
     order.reject_reason = RejectReason::kNone;
-    orders_[order.client_order_id] = order;
+    orders_.try_emplace(order.client_order_id, order);
     EnqueueOrderUpdate(order, OrderStatus::kCancelled, 0, 0,
                        RejectReason::kNone, arrival_ts_ns);
     return;
@@ -93,7 +94,7 @@ void MatchingSimulator::ProcessOrderArrival(const OrderRequest& req,
   order.leaves_qty = req.qty;
   order.status = OrderStatus::kNew;
   order.reject_reason = RejectReason::kNone;
-  orders_[order.client_order_id] = order;
+  orders_.try_emplace(order.client_order_id, order);
   EnqueueOrderUpdate(order, OrderStatus::kNew, order.leaves_qty, 0,
                      RejectReason::kNone, arrival_ts_ns);
 }

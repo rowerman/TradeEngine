@@ -26,6 +26,11 @@ namespace backtest {
 // ts_ns regression sets LastError() and stops the merge (subsequent Next()
 // calls return false). Underlying feed fatal errors propagate into
 // LastError().
+//
+// Eager refill: Next() refills the popped feed before returning true. If that
+// refill fails, LastError() is already set on the call that returned true and
+// remaining events are discarded; the next Next() returns false. Callers
+// should inspect LastError() after Next() returns false to detect failures.
 class MultiSymbolMerger final : public IDataFeed {
  public:
   explicit MultiSymbolMerger(std::vector<IDataFeed*> feeds);

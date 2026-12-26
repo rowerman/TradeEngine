@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -217,14 +218,15 @@ int main() {
   bool checksums_match = serial_results.size() == parallel_results.size();
   std::uint64_t serial_combined = 1;
   std::uint64_t parallel_combined = 1;
-  for (std::size_t i = 0;
-       checksums_match && i < serial_results.size(); ++i) {
-    if (serial_results[i] != parallel_results[i]) {
+  for (std::size_t i = 0; i < serial_results.size(); ++i) {
+    if (i < parallel_results.size() &&
+        serial_results[i] != parallel_results[i]) {
       checksums_match = false;
-      break;
     }
     serial_combined = Mix(serial_combined, serial_results[i]);
-    parallel_combined = Mix(parallel_combined, parallel_results[i]);
+    if (i < parallel_results.size()) {
+      parallel_combined = Mix(parallel_combined, parallel_results[i]);
+    }
   }
   const double speedup =
       sweep_parallel_ms > 0.0 ? sweep_serial_ms / sweep_parallel_ms : 0.0;
@@ -240,10 +242,17 @@ int main() {
 
   struct rusage usage {};
   if (getrusage(RUSAGE_SELF, &usage) == 0) {
+#ifdef __APPLE__
+    const double rss_mib =
+        static_cast<double>(usage.ru_maxrss) / (1024.0 * 1024.0);
+    const char* rss_unit = "bytes";
+#else
     const double rss_mib =
         static_cast<double>(usage.ru_maxrss) / 1024.0;
-    std::printf("Peak RSS: %.2f MiB (ru_maxrss=%ld KiB)\n", rss_mib,
-                usage.ru_maxrss);
+    const char* rss_unit = "KiB";
+#endif
+    std::printf("Peak RSS: %.2f MiB (ru_maxrss=%ld %s)\n", rss_mib,
+                usage.ru_maxrss, rss_unit);
   } else {
     std::printf("Peak RSS: unavailable\n");
   }
@@ -251,6 +260,15 @@ int main() {
   if (!checksums_match) {
     std::fprintf(stderr,
                  "benchmark failure: serial/parallel checksum mismatch\n");
+    return 1;
+  }
+  if (!resting_alive || replay_count != dataset.Size()) {
+    std::fprintf(stderr,
+                 "benchmark failure: resting_alive=%s replay_count=%llu "
+                 "expected=%zu\n",
+                 resting_alive ? "yes" : "no",
+                 static_cast<unsigned long long>(replay_count),
+                 dataset.Size());
     return 1;
   }
   return 0;

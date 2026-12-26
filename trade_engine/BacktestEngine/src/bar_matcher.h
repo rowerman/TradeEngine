@@ -44,7 +44,9 @@ class BarMatcher {
   // Matches a single order against a subsequent bar (bar.ts_ns strictly
   // greater than order.submit_ts_ns and >= order.arrival_ts_ns). When
   // remaining_bar_cap is non-null it bounds this fill and is decremented by
-  // the filled quantity.
+  // the filled quantity. kIOC and kFOK are intentionally unsupported in Bar
+  // mode and return std::nullopt because bar data cannot model intra-bar
+  // taker/remaining-quantity semantics.
   std::optional<BarMatchFill> Match(const BarMatcherOrder& order,
                                     const BarEvent& bar,
                                     trading::Qty* remaining_bar_cap = nullptr)

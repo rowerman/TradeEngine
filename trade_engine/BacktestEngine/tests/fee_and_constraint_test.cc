@@ -88,7 +88,7 @@ TEST(FeeModelTest, TwoBillionYuanSellFitsInInt64Intermediates) {
   EXPECT_EQ(out.TotalFee(), 15'200'000'000);
 }
 
-TEST(FeeModelTest, TwentyBillionYuanSellBeatsUInt64IntermediateOverflow) {
+TEST(FeeModelTest, FourTrillionYuanSellBeatsUInt64IntermediateOverflow) {
   // 100 yuan * 40,000,000,000 shares = 4e16 fixed-point notional.
   // Multiplying by stamp_tax_ppm (500) yields 2e19 > UINT64_MAX
   // (~1.8446744e19), so it overflows both int64_t and uint64_t; 128-bit

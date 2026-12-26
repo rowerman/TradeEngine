@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 
 #include "backtest/events.h"
@@ -55,6 +56,9 @@ class L2ImbalanceStrategy final : public IStrategy {
   }
 
   void OnBook(const BookSnapshotEvent& book, IStrategyContext& ctx) override {
+    if (!HasValidConfig()) {
+      return;
+    }
     if (book.symbol != config_.symbol) {
       return;
     }
@@ -74,7 +78,8 @@ class L2ImbalanceStrategy final : public IStrategy {
     const BookLevel best_bid = book.bids[0];
     const BookLevel best_ask = book.asks[0];
     if (best_bid.price <= 0 || best_ask.price <= 0 ||
-        best_bid.qty <= 0 || best_ask.qty <= 0) {
+        best_bid.qty <= 0 || best_ask.qty <= 0 ||
+        best_bid.price >= best_ask.price) {
       last_imbalance_ = 0.0;
       return;
     }
@@ -102,7 +107,7 @@ class L2ImbalanceStrategy final : public IStrategy {
     }
     last_imbalance_ = imbalance;
 
-    if (config_.order_qty <= 0 || pending_order_id_ != 0 || total == 0) {
+    if (pending_order_id_ != 0 || total == 0) {
       return;
     }
 
@@ -151,6 +156,13 @@ class L2ImbalanceStrategy final : public IStrategy {
   trading::Qty NetPosition() const noexcept { return net_position_; }
 
  private:
+  bool HasValidConfig() const noexcept {
+    return std::isfinite(config_.entry_threshold) &&
+           std::isfinite(config_.exit_threshold) &&
+           config_.entry_threshold > config_.exit_threshold &&
+           config_.order_qty > 0;
+  }
+
   void SubmitSignal(trading::Side side, trading::Price price,
                     IStrategyContext& ctx) {
     OrderRequest req;

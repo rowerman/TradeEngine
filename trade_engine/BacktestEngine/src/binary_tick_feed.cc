@@ -1,5 +1,6 @@
 #include "backtest/data_feed.h"
 
+#include <limits>
 #include <ostream>
 #include <utility>
 
@@ -19,12 +20,29 @@ bool WriteBinaryTickFile(const std::string& path,
     return false;
   }
 
+  constexpr std::size_t kRecordSize = sizeof(BinaryTickRecord);
+  if (records.size() >
+      std::numeric_limits<std::size_t>::max() / kRecordSize) {
+    if (error != nullptr) {
+      *error = "binary tick record payload size overflow: " + path;
+    }
+    return false;
+  }
+  const std::size_t payload_bytes = records.size() * kRecordSize;
+  if (std::cmp_greater(payload_bytes,
+                       std::numeric_limits<std::streamsize>::max())) {
+    if (error != nullptr) {
+      *error = "binary tick record payload too large to write: " + path;
+    }
+    return false;
+  }
+
   BinaryTickHeader header;
   out.write(reinterpret_cast<const char*>(&header),
             static_cast<std::streamsize>(sizeof(header)));
-  for (const BinaryTickRecord& record : records) {
-    out.write(reinterpret_cast<const char*>(&record),
-              static_cast<std::streamsize>(sizeof(record)));
+  if (!records.empty()) {
+    out.write(reinterpret_cast<const char*>(records.data()),
+              static_cast<std::streamsize>(payload_bytes));
   }
   out.flush();
   if (!out.good()) {

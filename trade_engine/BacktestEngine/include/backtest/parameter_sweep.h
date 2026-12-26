@@ -117,7 +117,9 @@ std::vector<Result> RunParameterSweep(const ImmutableMarketDataset& dataset,
       workers.emplace_back(worker);
     }
   } catch (...) {
-    // jthread destruction joins any already-started workers on unwind.
+    // Signal already-started workers to exit promptly before unwinding;
+    // jthread destruction joins them.
+    failed.store(true, std::memory_order_relaxed);
     throw;
   }
   worker();

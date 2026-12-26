@@ -5,10 +5,8 @@
 namespace backtest {
 namespace {
 
-__extension__ using Int128 = __int128;
 __extension__ using UInt128 = unsigned __int128;
 
-static_assert(sizeof(Int128) == 16);
 static_assert(sizeof(UInt128) == 16);
 
 constexpr UInt128 kUInt128Max = ~static_cast<UInt128>(0);
@@ -83,6 +81,9 @@ bool FeeModel::ComputeIncrementalFee(trading::Side side,
       state->cum_transfer_fee_charged < 0) {
     return false;
   }
+  if (state->fill_count > 0 && state->side != side) {
+    return false;
+  }
 
   const UInt128 price = static_cast<UInt128>(fill_price);
   const UInt128 qty = static_cast<UInt128>(fill_qty);
@@ -112,7 +113,14 @@ bool FeeModel::ComputeIncrementalFee(trading::Side side,
     return false;
   }
   UInt128 target_commission = raw_target_commission;
-  const UInt128 min_commission = static_cast<UInt128>(config_.min_commission);
+  UInt128 min_commission = static_cast<UInt128>(config_.min_commission);
+  if (min_commission % rounding_unit != 0) {
+    if (!CheckedMul(min_commission / rounding_unit + 1, rounding_unit,
+                    &min_commission) ||
+        !FitsPrice(min_commission)) {
+      return false;
+    }
+  }
   if (min_commission > target_commission) {
     target_commission = min_commission;
   }
@@ -172,6 +180,12 @@ bool FeeModel::ComputeIncrementalFee(trading::Side side,
     return false;
   }
 
+  if (!FitsPrice(incremental_commission + incremental_stamp_tax +
+                 incremental_transfer_fee)) {
+    return false;
+  }
+
+  state->side = side;
   state->cum_notional = static_cast<trading::Price>(new_cum_notional);
   state->cum_commission_charged =
       static_cast<trading::Price>(target_commission);
@@ -242,6 +256,9 @@ bool IsLimitDownSealed(trading::Price high, trading::Price low,
 bool CanOrderFillOnBar(trading::Side side, trading::Price bar_high,
                        trading::Price bar_low,
                        const PriceLimitBounds& bounds) noexcept {
+  if (bar_high < bar_low) {
+    return false;
+  }
   if (side == trading::Side::kBuy) {
     return !IsLimitUpSealed(bar_high, bar_low, bounds);
   }
@@ -265,6 +282,9 @@ bool IsExecPriceWithinLimits(trading::Price exec_price,
 bool CanFillAtLimit(trading::Side side, trading::Price order_price,
                     trading::Price exec_price,
                     const PriceLimitBounds& bounds) noexcept {
+  if (exec_price <= 0) {
+    return false;
+  }
   if (!IsExecPriceWithinLimits(exec_price, bounds)) {
     return false;
   }

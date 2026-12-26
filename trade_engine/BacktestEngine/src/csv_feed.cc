@@ -75,26 +75,40 @@ bool ParsePrice(std::string_view field, CsvPriceFormat format,
   return true;
 }
 
-std::vector<std::string_view> SplitFields(std::string_view line) {
-  std::vector<std::string_view> fields;
+struct SplitLine {
+  std::array<std::string_view, 10> fields{};
+  std::size_t count{0};
+  bool overflow{false};
+};
+
+SplitLine SplitFields(std::string_view line) {
+  SplitLine result;
   std::size_t start = 0;
   while (true) {
     const std::size_t comma = line.find(',', start);
-    if (comma == std::string_view::npos) {
-      fields.push_back(Trim(line.substr(start)));
+    const std::string_view raw =
+        comma == std::string_view::npos
+            ? line.substr(start)
+            : line.substr(start, comma - start);
+    if (result.count >= result.fields.size()) {
+      result.overflow = true;
       break;
     }
-    fields.push_back(Trim(line.substr(start, comma - start)));
+    result.fields[result.count++] = Trim(raw);
+    if (comma == std::string_view::npos) {
+      break;
+    }
     start = comma + 1;
   }
-  return fields;
+  return result;
 }
 
 bool ParseBarLine(std::string_view line, CsvPriceFormat format, Event* out) {
-  const std::vector<std::string_view> fields = SplitFields(line);
-  if (fields.size() != 8 && fields.size() != 10) {
+  const SplitLine split = SplitFields(line);
+  if (split.overflow || (split.count != 8 && split.count != 10)) {
     return false;
   }
+  const auto& fields = split.fields;
 
   std::uint32_t symbol = 0;
   std::uint64_t ts_ns = 0;
@@ -116,7 +130,7 @@ bool ParseBarLine(std::string_view line, CsvPriceFormat format, Event* out) {
       !ParsePrice(fields[7], format, &vwap)) {
     return false;
   }
-  if (fields.size() == 10) {
+  if (split.count == 10) {
     if (!ParsePrice(fields[8], format, &limit_up) ||
         !ParsePrice(fields[9], format, &limit_down)) {
       return false;
@@ -184,12 +198,11 @@ bool CsvBarFeed::Next(Event* out) {
     return false;
   }
 
-  std::string line;
-  while (std::getline(stream_, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
+  while (std::getline(stream_, line_buf_)) {
+    if (!line_buf_.empty() && line_buf_.back() == '\r') {
+      line_buf_.pop_back();
     }
-    if (IsBlankLine(line)) {
+    if (IsBlankLine(line_buf_)) {
       continue;
     }
     if (header_pending_) {
@@ -197,7 +210,7 @@ bool CsvBarFeed::Next(Event* out) {
       continue;
     }
     Event event;
-    if (ParseBarLine(line, options_.price_format, &event)) {
+    if (ParseBarLine(line_buf_, options_.price_format, &event)) {
       *out = event;
       return true;
     }

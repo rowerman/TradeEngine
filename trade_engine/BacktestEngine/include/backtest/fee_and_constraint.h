@@ -46,7 +46,10 @@ struct FeeBreakdown {
 
 // Tracks cumulative fills for ONE order so the minimum commission is charged
 // at most once per order and rounding stays consistent across partial fills.
+// `side` records the side of the first fill; once fill_count > 0, subsequent
+// calls with a different side are rejected.
 struct OrderFeeState {
+  trading::Side side{trading::Side::kBuy};
   trading::Price cum_notional{0};
   trading::Price cum_commission_charged{0};
   trading::Price cum_stamp_tax_charged{0};
@@ -90,6 +93,10 @@ enum class PriceLimitAction : std::uint8_t {
   kAllowQueueOnly = 1,    // Priced exactly at limit; may rest and queue.
   kRejectOutOfLimit = 2,  // Priced beyond limit_up/limit_down; reject.
 };
+
+// NOTE for F2.1 matchers: kAllowQueueOnly permits resting in the limit queue
+// for day orders. kIOC/kFOK orders must NOT be rested when this action is
+// returned; they must cancel (IOC) or reject (FOK) instead of queueing.
 
 // A zero (or negative) limit means no constraint on that side, matching the
 // BarEvent::limit_up / limit_down sentinel in backtest/events.h.

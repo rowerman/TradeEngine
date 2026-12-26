@@ -137,6 +137,19 @@ FeeConfig ZeroFeeConfig() {
   return config;
 }
 
+void ExpectMonotonicFillPrices(const std::vector<L2Fill>& fills, Side side,
+                               OrderId order_id) {
+  for (std::size_t i = 1; i < fills.size(); ++i) {
+    if (side == Side::kBuy) {
+      ASSERT_GE(fills[i].fill_price, fills[i - 1].fill_price)
+          << "order " << order_id << " fill " << i;
+    } else {
+      ASSERT_LE(fills[i].fill_price, fills[i - 1].fill_price)
+          << "order " << order_id << " fill " << i;
+    }
+  }
+}
+
 struct CrossCheckResult {
   int orders{0};
   int matched_orders{0};
@@ -144,6 +157,7 @@ struct CrossCheckResult {
   int multi_maker_same_price_orders{0};
   int zero_fill_orders{0};
   Qty total_filled_qty{0};
+  Price total_fees{0};
 };
 
 std::vector<OrderSpec> DeterministicMixedStream() {
@@ -260,6 +274,10 @@ void RunCrossCheck(const std::vector<OrderSpec>& orders,
     const std::vector<L2Fill> l2_fills = matcher.ProcessNewOrder(
         spec.id, kSymbol, spec.side, spec.type, spec.price, spec.qty,
         snapshot);
+    if (spec.type != OrderType::kLimit) {
+      ASSERT_EQ(matcher.FindOrder(spec.id), nullptr) << "order " << spec.id;
+    }
+    ExpectMonotonicFillPrices(l2_fills, spec.side, spec.id);
 
     std::map<Price, Qty> matcher_by_price;
     Qty matcher_filled_qty = 0;
@@ -334,6 +352,7 @@ void RunCrossCheck(const std::vector<OrderSpec>& orders,
   const Int128 expected_cash_delta =
       -signed_notional - static_cast<Int128>(total_fees);
   ASSERT_EQ(static_cast<Int128>(cash_delta), expected_cash_delta);
+  result.total_fees += total_fees;
 
   ASSERT_TRUE(portfolio.CheckInvariants());
 }
@@ -369,6 +388,7 @@ TEST(CrossCheckTest, MixedStreamFillAgreementAndRealFeeConservation) {
   EXPECT_GT(result.multi_maker_same_price_orders, 0);
   EXPECT_GT(result.zero_fill_orders, 0);
   EXPECT_GT(result.total_filled_qty, 0);
+  EXPECT_GT(result.total_fees, 0);
 }
 
 TEST(CrossCheckTest, ZeroFeeFlatRoundTripEquityEqualsInitialCash) {
@@ -413,6 +433,7 @@ TEST(CrossCheckTest, ZeroFeeFlatRoundTripEquityEqualsInitialCash) {
     const std::vector<L2Fill> l2_fills = matcher.ProcessNewOrder(
         spec.id, kSymbol, spec.side, spec.type, spec.price, spec.qty,
         snapshot);
+    ExpectMonotonicFillPrices(l2_fills, spec.side, spec.id);
     std::map<Price, Qty> matcher_by_price;
     for (const L2Fill& fill : l2_fills) {
       matcher_by_price[fill.fill_price] += fill.fill_qty;

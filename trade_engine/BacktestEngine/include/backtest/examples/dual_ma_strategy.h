@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <deque>
 
@@ -155,7 +156,9 @@ class DualMaStrategy final : public IStrategy {
     req.side = side;
     req.order_type = trading::OrderType::kLimit;
     req.price = price;
-    req.qty = config_.order_qty;
+    req.qty = side == trading::Side::kSell
+                  ? std::min(config_.order_qty, net_position_)
+                  : config_.order_qty;
     req.submit_ts_ns = ctx.NowNs();
     ++signals_generated_;
     const trading::OrderId id = ctx.SubmitOrder(req);

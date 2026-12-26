@@ -6,6 +6,7 @@
 #include <exception>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <locale>
 #include <sstream>
 #include <string_view>
@@ -48,7 +49,8 @@ std::string FormatFiniteNumber(double value) {
   }
   std::ostringstream out;
   out.imbue(std::locale::classic());
-  out << std::setprecision(15) << value;
+  out << std::setprecision(std::numeric_limits<double>::max_digits10)
+      << value;
   return out.str();
 }
 

@@ -17,6 +17,11 @@ PerformanceConfig SanitizeConfig(PerformanceConfig config) noexcept {
   if (!IsFinite(config.annualization_factor) ||
       config.annualization_factor <= 0.0) {
     config.annualization_factor = kTradingDaysPerYear;
+  } else if (!IsFinite(config.risk_free_rate_annual /
+                       config.annualization_factor)) {
+    // Guard denormal annualization factors whose rf daily conversion
+    // overflows.
+    config.annualization_factor = kTradingDaysPerYear;
   }
   return config;
 }
@@ -110,7 +115,8 @@ PerformanceMetrics PerformanceAnalyzer::Analyze(
         FiniteOrZero((end_equity - start_equity) / start_equity);
   }
 
-  if (metrics.total_return > -1.0 && IsFinite(metrics.total_return)) {
+  if (start_equity > 0.0 && metrics.total_return > -1.0 &&
+      IsFinite(metrics.total_return)) {
     const double exponent =
         config_.annualization_factor / static_cast<double>(num_periods);
     const double annual_return =

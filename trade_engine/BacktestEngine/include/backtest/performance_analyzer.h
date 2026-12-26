@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -22,7 +21,8 @@ struct EquityPoint {
 };
 
 struct PerformanceConfig {
-  // Annual risk-free rate (e.g. 0.02 = 2%).
+  // Annual risk-free rate (e.g. 0.02 = 2%). Non-finite or negative values
+  // are sanitized to 0.0.
   double risk_free_rate_annual{0.0};
   // Frozen annualization factor of 252 trading days. Non-finite or
   // non-positive values are sanitized back to kTradingDaysPerYear.

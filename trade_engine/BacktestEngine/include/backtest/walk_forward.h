@@ -22,7 +22,8 @@ struct TimeWindow {
   }
 
   bool Overlaps(const TimeWindow& other) const noexcept {
-    return start_ts_ns < other.end_ts_ns && other.start_ts_ns < end_ts_ns;
+    return start_ts_ns < end_ts_ns && other.start_ts_ns < other.end_ts_ns &&
+           start_ts_ns < other.end_ts_ns && other.start_ts_ns < end_ts_ns;
   }
 };
 
@@ -90,6 +91,11 @@ class WalkForwardSplit {
   // (non-finite scores are ignored; ties break to the smallest index). Only
   // the winning parameter is then evaluated on the out-of-sample slice, so
   // eval_fn never sees OOS data during IS selection.
+  //
+  // When dataset.LastTsNs() == UINT64_MAX the final event at UINT64_MAX is
+  // excluded because the half-open end bound cannot represent UINT64_MAX + 1.
+  // Folds with empty IS/OOS slices or with all-non-finite IS scores are
+  // skipped and excluded from the summary means.
   template <typename Param, typename EvalFn>
   static WalkForwardSummary Evaluate(const ImmutableMarketDataset& dataset,
                                      const std::vector<Param>& params,
@@ -128,7 +134,7 @@ class WalkForwardSplit {
       bool found_finite = false;
       for (std::size_t i = 0; i < params.size(); ++i) {
         const double score = static_cast<double>(
-            std::invoke(eval_fn, is_data, params[i]));
+            std::invoke(eval_fn, std::as_const(is_data), params[i]));
         if (!std::isfinite(score)) {
           continue;
         }
@@ -143,7 +149,8 @@ class WalkForwardSplit {
       }
 
       const double raw_oos_score = static_cast<double>(
-          std::invoke(eval_fn, oos_data, params[best_param_index]));
+          std::invoke(eval_fn, std::as_const(oos_data),
+                      params[best_param_index]));
       const double oos_score =
           std::isfinite(raw_oos_score) ? raw_oos_score : 0.0;
 
@@ -158,18 +165,20 @@ class WalkForwardSplit {
     }
 
     if (!summary.folds.empty()) {
-      double sum_is = 0.0;
-      double sum_oos = 0.0;
-      double sum_decay = 0.0;
-      for (const FoldEvaluation& fold : summary.folds) {
-        sum_is += fold.best_is_score;
-        sum_oos += fold.oos_score;
-        sum_decay += fold.decay_ratio;
-      }
+      // Sum each value already divided by the fold count so the accumulation
+      // cannot overflow to infinity for large finite scores.
       const double count = static_cast<double>(summary.folds.size());
-      summary.mean_is_score = sum_is / count;
-      summary.mean_oos_score = sum_oos / count;
-      summary.mean_decay_ratio = sum_decay / count;
+      double mean_is = 0.0;
+      double mean_oos = 0.0;
+      double mean_decay = 0.0;
+      for (const FoldEvaluation& fold : summary.folds) {
+        mean_is += fold.best_is_score / count;
+        mean_oos += fold.oos_score / count;
+        mean_decay += fold.decay_ratio / count;
+      }
+      summary.mean_is_score = mean_is;
+      summary.mean_oos_score = mean_oos;
+      summary.mean_decay_ratio = mean_decay;
     }
 
     return summary;

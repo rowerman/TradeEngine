@@ -72,17 +72,21 @@ trading::Qty L2QueueMatcher::ApplyCancelReduction(
       static_cast<UInt128>(denom_q);
   UInt128 product = dc * qa;
 
-  const long double value = static_cast<long double>(ratio) *
-                            static_cast<long double>(product) /
-                            static_cast<long double>(denom);
-  if (!(value > 0.0L)) {
-    return ahead;
-  }
   UInt128 delta_ahead = 0;
-  if (value >= static_cast<long double>(qa)) {
-    delta_ahead = qa;
+  if (ratio == 1.0) {
+    delta_ahead = product / denom;
   } else {
-    delta_ahead = static_cast<UInt128>(std::floor(value));
+    const long double value = static_cast<long double>(ratio) *
+                              static_cast<long double>(product) /
+                              static_cast<long double>(denom);
+    if (!(value > 0.0L)) {
+      return ahead;
+    }
+    if (value >= static_cast<long double>(qa)) {
+      delta_ahead = qa;
+    } else {
+      delta_ahead = static_cast<UInt128>(std::floor(value));
+    }
   }
   if (delta_ahead >= qa) {
     return 0;
@@ -133,6 +137,9 @@ std::vector<L2Fill> L2QueueMatcher::ProcessNewOrder(
     const PriceLimitBounds& bounds) {
   std::vector<L2Fill> fills;
   if (qty <= 0) {
+    return fills;
+  }
+  if (symbol != book.symbol) {
     return fills;
   }
   if (side != trading::Side::kBuy && side != trading::Side::kSell) {
@@ -254,9 +261,14 @@ std::vector<L2Fill> L2QueueMatcher::OnTrade(const TradeTickEvent& trade) {
   std::vector<RestingL2Order*> matching;
   for (auto& entry : resting_) {
     RestingL2Order& order = entry.second;
-    if (order.symbol == trade.symbol && order.leaves_qty > 0) {
-      matching.push_back(&order);
+    if (order.symbol != trade.symbol || order.leaves_qty <= 0) {
+      continue;
     }
+    if (trade.aggressor_side.has_value() &&
+        *trade.aggressor_side == order.side) {
+      continue;
+    }
+    matching.push_back(&order);
   }
   std::sort(matching.begin(), matching.end(),
             [](const RestingL2Order* lhs, const RestingL2Order* rhs) {
@@ -323,6 +335,9 @@ std::vector<L2Fill> L2QueueMatcher::OnTrade(const TradeTickEvent& trade) {
 
 void L2QueueMatcher::OnBookSnapshot(const BookSnapshotEvent& prev_book,
                                     const BookSnapshotEvent& new_book) {
+  if (prev_book.symbol != new_book.symbol) {
+    return;
+  }
   const trading::SymbolId symbol = new_book.symbol;
   for (auto& entry : resting_) {
     RestingL2Order& order = entry.second;

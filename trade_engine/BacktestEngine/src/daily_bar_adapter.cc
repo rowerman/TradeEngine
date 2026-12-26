@@ -23,7 +23,15 @@ bool SymbolCodeMap::Register(std::string stock_code,
   if (!inserted) {
     return false;
   }
-  code_to_id_.emplace(it->second, symbol_id);
+  try {
+    if (!code_to_id_.emplace(it->second, symbol_id).second) {
+      id_to_code_.erase(it);
+      return false;
+    }
+  } catch (...) {
+    id_to_code_.erase(it);
+    throw;
+  }
   return true;
 }
 
@@ -123,6 +131,10 @@ bool DailyBarSourceAdapter::Next(Event* out) {
 
   while (next_index_ < bars_.size()) {
     const trading::DailyBarRecord& bar = bars_[next_index_++];
+    if (bar.stock_code != stock_code_) {
+      ++skipped_;
+      continue;
+    }
     if (bar.open <= 0 || bar.high <= 0 || bar.low <= 0 || bar.close <= 0 ||
         bar.high < bar.low ||
         bar.high < std::max(bar.open, bar.close) ||

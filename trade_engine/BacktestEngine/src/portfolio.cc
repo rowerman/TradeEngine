@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <utility>
 
 namespace backtest {
 namespace {
@@ -337,7 +336,7 @@ bool SimPortfolio::ApplyFill(trading::OrderId order_id,
     if (config_.settlement_mode == SettlementMode::kTPlus0) {
       pos.sellable_qty += fill_qty;
     }
-    if (pos.mark_px == 0) {
+    if (old_total == 0 || pos.mark_px == 0) {
       pos.mark_px = fill_price;
     }
   } else {
@@ -395,7 +394,7 @@ bool SimPortfolio::ApplyFill(trading::OrderId order_id,
     pos.frozen_sellable_qty =
         static_cast<trading::Qty>(static_cast<Int128>(old_frozen_sellable) -
                                   released);
-    if (pos.mark_px == 0) {
+    if (old_total == 0 || pos.mark_px == 0) {
       pos.mark_px = fill_price;
     }
   }
@@ -492,6 +491,9 @@ bool SimPortfolio::CheckInvariants() const noexcept {
       return false;
     }
     if (pos.mark_px < 0) {
+      return false;
+    }
+    if (pos.avg_cost_px < 0) {
       return false;
     }
     if (!config_.allow_short) {
