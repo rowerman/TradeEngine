@@ -115,7 +115,7 @@
 - **文件位置**：`trade_engine/AlgoEngine/tests/invariant_fuzz_test.cc`
 - **测试验收**：5 种算法全程五桶守恒严格成立，ASan+UBSan 零违规。
 
-### [ ] F4.2 合成行情执行质量与自成交剔除对比基准
+### [x] F4.2 合成行情执行质量与自成交剔除对比基准
 
 - **目标**：在震荡/单边上涨/下跌三种合成 L2 行情下对比 5 种算法 TCA，并验证单事件处理延迟（ns/event）。
 - **文件位置**：`trade_engine/AlgoEngine/tests/bench/algo_quality_bench.cc`
