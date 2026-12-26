@@ -276,6 +276,35 @@ bool ParentOrderManager::HasBuyOddLotResidue(ParentOrderId id) const noexcept {
          order->ActiveLeaves() == 0;
 }
 
+bool ParentOrderManager::RestoreAccounting(ParentOrderId id, Qty filled_qty,
+                                           Qty pending_new_leaves,
+                                           Qty live_leaves,
+                                           Qty pending_cancel_leaves) noexcept {
+  ParentOrder* order = FindMutable(id);
+  if (order == nullptr || !IsOpenForChildReports(order->state)) {
+    return false;
+  }
+  if (order->filled_qty != 0 || order->ActiveLeaves() != 0 ||
+      order->remaining_qty != order->total_qty) {
+    return false;
+  }
+  Qty remaining = order->total_qty;
+  for (const Qty bucket : {filled_qty, pending_new_leaves, live_leaves,
+                           pending_cancel_leaves}) {
+    if (bucket < 0 || bucket > remaining) {
+      return false;
+    }
+    remaining -= bucket;
+  }
+  ParentOrder next = *order;
+  next.filled_qty = filled_qty;
+  next.pending_new_leaves = pending_new_leaves;
+  next.live_leaves = live_leaves;
+  next.pending_cancel_leaves = pending_cancel_leaves;
+  next.remaining_qty = remaining;
+  return CommitAccounting(order, next);
+}
+
 bool ParentOrderManager::ReserveNewChild(ParentOrderId id, Qty qty) noexcept {
   ParentOrder* order = FindMutable(id);
   if (order == nullptr) {

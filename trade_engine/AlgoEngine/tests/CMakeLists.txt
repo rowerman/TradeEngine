@@ -36,6 +36,7 @@ add_algo_test(algo_chase_policy_test chase_policy_test.cc)
 add_algo_test(algo_risk_guard_test risk_guard_test.cc)
 add_algo_test(algo_execution_metrics_test execution_metrics_test.cc)
 add_algo_test(algo_invariant_fuzz_test invariant_fuzz_test.cc)
+add_algo_test(algo_recovery_test recovery_test.cc)
 add_algo_test(algo_quality_bench bench/algo_quality_bench.cc)
 
 # The standalone AlgoEngine build does not include gateway targets, while a

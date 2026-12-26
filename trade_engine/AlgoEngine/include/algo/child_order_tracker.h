@@ -109,6 +109,13 @@ class ChildOrderTracker {
   std::optional<ChildOrderSnapshot> GetSnapshot(ChildOrderId child_id) const;
   std::vector<ChildOrderSnapshot> ExportSnapshots(
       ParentOrderId parent_id) const;
+
+  // Reconstructs child records and the parent's five buckets from snapshots
+  // exported by another tracker. Requires the parent to be open and to have no
+  // children yet. Atomic: rejects malformed, duplicate, or inconsistently
+  // accounting snapshots without mutating state.
+  bool ImportSnapshots(ParentOrderManager& parents, ParentOrderId parent_id,
+                       const std::vector<ChildOrderSnapshot>& snapshots);
   std::vector<ChildOrderId> ActiveChildren(ParentOrderId parent_id) const;
   std::size_t Size() const noexcept;
 

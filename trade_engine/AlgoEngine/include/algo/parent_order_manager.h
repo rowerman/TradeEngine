@@ -83,6 +83,11 @@ class ParentOrderManager {
   bool HasBuyOddLotResidue(ParentOrderId id) const noexcept;
 
   // Five-bucket accounting transitions.
+  // Rebuilds buckets from recovered child state; remaining_qty is derived as
+  // total_qty minus the four supplied buckets. Fails atomically.
+  bool RestoreAccounting(ParentOrderId id, Qty filled_qty,
+                         Qty pending_new_leaves, Qty live_leaves,
+                         Qty pending_cancel_leaves) noexcept;
   bool ReserveNewChild(ParentOrderId id, Qty qty) noexcept;
   bool RollbackNewChild(ParentOrderId id, Qty qty) noexcept;
   bool OnChildAck(ParentOrderId id, Qty leaves_qty) noexcept;

@@ -87,6 +87,13 @@ class AlgoEngine {
   // per unique (child_id, trade_id) fill and dispatches deferred cancels.
   ReportResult OnOrderReport(const ExecutionReport& report);
 
+  // Restores in-flight child state from snapshots exported before a
+  // disconnect, reconstructing the parent's five buckets and advancing the
+  // child-id allocator past every recovered id. Atomic on failure.
+  bool ImportChildSnapshots(
+      ParentOrderId parent_id,
+      const std::vector<ChildOrderSnapshot>& snapshots);
+
   std::size_t OnTimerTick();
   std::size_t OnTimerAdvanceTo(TimestampMs now_ms);
 

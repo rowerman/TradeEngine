@@ -1,5 +1,6 @@
 #include "algo/child_order_tracker.h"
 
+#include <cstdint>
 #include <utility>
 
 namespace algo {
@@ -24,6 +25,67 @@ bool SyncExchangeOrderId(ChildOrderRecord& child,
     return true;
   }
   return child.exchange_order_id == reported_id;
+}
+
+bool ValidateSnapshot(const ChildOrderSnapshot& snapshot,
+                      ParentOrderId parent_id,
+                      const ParentOrder& parent) noexcept {
+  if (snapshot.parent_id != parent_id || snapshot.child_id == 0) {
+    return false;
+  }
+  if (snapshot.symbol_id != parent.symbol_id ||
+      snapshot.side != parent.side) {
+    return false;
+  }
+  if (snapshot.orig_qty <= 0 || snapshot.filled_qty < 0 ||
+      snapshot.leaves_qty < 0) {
+    return false;
+  }
+  if (snapshot.filled_qty > snapshot.orig_qty ||
+      snapshot.leaves_qty > snapshot.orig_qty) {
+    return false;
+  }
+  if (snapshot.cancel_pending_ack &&
+      snapshot.state != ChildState::kPendingNew) {
+    return false;
+  }
+  const std::uint64_t orig =
+      static_cast<std::uint64_t>(snapshot.orig_qty);
+  const std::uint64_t filled =
+      static_cast<std::uint64_t>(snapshot.filled_qty);
+  const std::uint64_t leaves =
+      static_cast<std::uint64_t>(snapshot.leaves_qty);
+  switch (snapshot.state) {
+    case ChildState::kPendingNew:
+    case ChildState::kLive:
+    case ChildState::kPendingCancel:
+      return snapshot.leaves_qty > 0 && filled + leaves == orig;
+    case ChildState::kFilled:
+      return snapshot.leaves_qty == 0 && filled == orig;
+    case ChildState::kCancelled:
+      return snapshot.leaves_qty == 0;
+    case ChildState::kRejected:
+      return snapshot.leaves_qty == 0 && snapshot.filled_qty == 0;
+  }
+  return false;
+}
+
+ChildOrderRecord RecordFromSnapshot(const ChildOrderSnapshot& snapshot) {
+  ChildOrderRecord record;
+  record.parent_id = snapshot.parent_id;
+  record.child_id = snapshot.child_id;
+  record.exchange_order_id = snapshot.exchange_order_id;
+  record.symbol_id = snapshot.symbol_id;
+  record.side = snapshot.side;
+  record.order_type = snapshot.order_type;
+  record.price = snapshot.price;
+  record.orig_qty = snapshot.orig_qty;
+  record.filled_qty = snapshot.filled_qty;
+  record.leaves_qty = snapshot.leaves_qty;
+  record.state = snapshot.state;
+  record.cancel_pending_ack = snapshot.cancel_pending_ack;
+  record.last_update_ts_ms = snapshot.last_update_ts_ms;
+  return record;
 }
 
 }  // namespace
@@ -358,6 +420,75 @@ std::vector<ChildOrderSnapshot> ChildOrderTracker::ExportSnapshots(
     }
   }
   return snapshots;
+}
+
+bool ChildOrderTracker::ImportSnapshots(
+    ParentOrderManager& parents, ParentOrderId parent_id,
+    const std::vector<ChildOrderSnapshot>& snapshots) {
+  const ParentOrder* parent = parents.Find(parent_id);
+  if (parent == nullptr) {
+    return false;
+  }
+  for (const auto& entry : children_) {
+    if (entry.second.parent_id == parent_id) {
+      return false;
+    }
+  }
+  std::unordered_set<ChildOrderId> incoming_ids;
+  std::map<ChildOrderId, ChildOrderRecord> staged;
+  Qty filled_total = 0;
+  Qty pending_new_total = 0;
+  Qty live_total = 0;
+  Qty pending_cancel_total = 0;
+  Qty remaining = parent->total_qty;
+  auto consume = [&](Qty& bucket, Qty delta) {
+    if (delta < 0 || delta > remaining) {
+      return false;
+    }
+    bucket += delta;
+    remaining -= delta;
+    return true;
+  };
+  for (const ChildOrderSnapshot& snapshot : snapshots) {
+    if (!ValidateSnapshot(snapshot, parent_id, *parent)) {
+      return false;
+    }
+    if (!incoming_ids.insert(snapshot.child_id).second ||
+        children_.contains(snapshot.child_id)) {
+      return false;
+    }
+    if (!consume(filled_total, snapshot.filled_qty)) {
+      return false;
+    }
+    switch (snapshot.state) {
+      case ChildState::kPendingNew:
+        if (!consume(pending_new_total, snapshot.leaves_qty)) {
+          return false;
+        }
+        break;
+      case ChildState::kLive:
+        if (!consume(live_total, snapshot.leaves_qty)) {
+          return false;
+        }
+        break;
+      case ChildState::kPendingCancel:
+        if (!consume(pending_cancel_total, snapshot.leaves_qty)) {
+          return false;
+        }
+        break;
+      case ChildState::kFilled:
+      case ChildState::kCancelled:
+      case ChildState::kRejected:
+        break;
+    }
+    staged.emplace(snapshot.child_id, RecordFromSnapshot(snapshot));
+  }
+  if (!parents.RestoreAccounting(parent_id, filled_total, pending_new_total,
+                                 live_total, pending_cancel_total)) {
+    return false;
+  }
+  children_.merge(staged);
+  return true;
 }
 
 std::vector<ChildOrderId> ChildOrderTracker::ActiveChildren(

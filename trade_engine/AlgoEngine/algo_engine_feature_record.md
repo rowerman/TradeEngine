@@ -127,7 +127,7 @@
 - **文件位置**：`trade_engine/AlgoEngine/tests/integration/gateway_adapter_test.cc`
 - **测试验收**：TWAP/Iceberg/POV 全流程正常收尾。
 
-### [ ] F4.4 断线恢复与在途子单快照对账测试
+### [x] F4.4 断线恢复与在途子单快照对账测试
 
 - **目标**：基于 Phase 1 冻结的 `ChildOrderSnapshot` 导入在途状态，重建五桶并恢复执行。
 - **文件位置**：`trade_engine/AlgoEngine/tests/recovery_test.cc`

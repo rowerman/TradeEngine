@@ -1,6 +1,7 @@
 #include "algo/algo_engine.h"
 
 #include <cmath>
+#include <limits>
 #include <utility>
 
 #include "algo/price_utils.h"
@@ -224,6 +225,25 @@ ReportResult AlgoEngine::OnOrderReport(const ExecutionReport& report) {
     }
   }
   return result;
+}
+
+bool AlgoEngine::ImportChildSnapshots(
+    ParentOrderId parent_id,
+    const std::vector<ChildOrderSnapshot>& snapshots) {
+  for (const ChildOrderSnapshot& snapshot : snapshots) {
+    if (snapshot.child_id == std::numeric_limits<ChildOrderId>::max()) {
+      return false;
+    }
+  }
+  if (!children_.ImportSnapshots(parents_, parent_id, snapshots)) {
+    return false;
+  }
+  for (const ChildOrderSnapshot& snapshot : snapshots) {
+    if (snapshot.child_id >= next_child_id_) {
+      next_child_id_ = snapshot.child_id + 1;
+    }
+  }
+  return true;
 }
 
 std::size_t AlgoEngine::OnTimerTick() { return timer_wheel_.Advance(); }
