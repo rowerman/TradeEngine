@@ -25,7 +25,7 @@
 
 ## Phase 1：编解码、多路复用通道与竞态安全协程桥接
 
-### [ ] F1.1 `RpcCodec`（零多余拷贝分帧 + 独立 CRC32C + 超限 `ForceClose`）
+### [x] F1.1 `RpcCodec`（零多余拷贝分帧 + 独立 CRC32C + 超限 `ForceClose`）
 
 - **目标**：对齐 4B 大端长度前缀格式，热路径采用 `Buffer::PeekInt32()` + `Retrieve()`（避免 `LengthHeaderCodec::TryDecode` 额外 `std::string` 拷贝）；超限长度/错魔数强制回调 `ForceClose()`（非半关闭 `Shutdown()`）；内置独立 CRC32C（有意不依赖 A2）。
 - **文件位置**：`include/te/rpc/codec.h`、`src/codec.cc`

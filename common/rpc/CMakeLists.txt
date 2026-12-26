@@ -81,7 +81,7 @@ if(NOT TARGET te::coro)
     )
 endif()
 
-add_library(te_rpc STATIC src/version.cc)
+add_library(te_rpc STATIC src/version.cc src/codec.cc)
 add_library(te::rpc ALIAS te_rpc)
 set_target_properties(te_rpc PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_features(te_rpc PUBLIC cxx_std_20)
