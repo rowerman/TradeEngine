@@ -71,7 +71,7 @@
 - **文件位置**：`src/rpc_server.cc`
 - **测试验收**：500 在途慢请求 + 并发两次调用 `StopAndDrain()` + 注入 handler 异常，断言零中断、零崩溃、ASan 零帧泄漏。
 
-### [ ] F2.4 心跳探活、空闲回收与 TCP 级背压滞回
+### [x] F2.4 心跳探活、空闲回收与 TCP 级背压滞回
 
 - **目标**：通过 `EventLoop::RunEvery`/`RunAfter` 实现心跳与空闲回收；超出 `max_inflight` 或 `output_buffer_` 高水位时联动 `TcpConnection::StopRead()` / `StartRead()` 与 `SetWriteCompleteCallback()` 做滞回背压。
 - **文件位置**：`src/rpc_server.cc`、`src/rpc_channel.cc`

@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -865,6 +866,236 @@ bool TestHeartbeatFrontLineRouting() {
                "heartbeat wire pong fields did not match");
 }
 
+bool TestInboundActivityAndBackpressureHysteresis() {
+    TestDeadline deadline{"inbound activity and backpressure"};
+
+    te::net::EventLoopThread server_thread(
+        nullptr,
+        "RpcChannelBackpressureServer");
+    te::net::EventLoopThread client_thread(
+        nullptr,
+        "RpcChannelBackpressureClient");
+    te::net::EventLoop* server_loop =
+        server_thread.StartLoop();
+    te::net::EventLoop* client_loop =
+        client_thread.StartLoop();
+    te::rpc::EventLoopExecutor server_executor(server_loop);
+    te::rpc::EventLoopExecutor client_executor(client_loop);
+    LoopbackFixture fixture(
+        server_loop,
+        client_loop,
+        server_executor,
+        client_executor);
+    const auto server_channel = fixture.ServerChannel();
+    const auto client_channel = fixture.ClientChannel();
+    const auto server_connection =
+        fixture.ServerConnection();
+    if (!Check(
+            fixture.Healthy() &&
+                server_channel &&
+                client_channel &&
+                server_connection,
+            "create channels for backpressure test")) {
+        return false;
+    }
+
+    const std::uint64_t initial_tick =
+        server_channel->LastActiveTick();
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds{20});
+    const bool inbound_only =
+        server_channel->LastActiveTick() == initial_tick &&
+        server_channel->IdleDuration() >=
+            std::chrono::milliseconds{10};
+
+    const bool activity_sent =
+        client_channel->SendHeartbeat(701, "activity");
+    const bool activity_refreshed = WaitUntil(
+        [&]() {
+            return server_channel->LastActiveTick() !=
+                   initial_tick;
+        },
+        std::chrono::seconds{10});
+
+    server_channel->UpdateInflightBackpressure(4, 4, 2);
+    const bool inflight_stopped = WaitUntil(
+        [&]() {
+            return server_channel->IsReadPaused() &&
+                   server_channel->StopReadCount() == 1 &&
+                   !server_connection->IsReading();
+        },
+        std::chrono::seconds{10});
+
+    server_channel->OnOutputHighWaterMark(
+        server_connection,
+        64 * 1024);
+    server_channel->UpdateInflightBackpressure(3, 4, 2);
+    const bool output_kept_paused =
+        server_channel->IsReadPaused() &&
+        server_channel->StopReadCount() == 1 &&
+        server_channel->StartReadCount() == 0;
+
+    server_channel->UpdateInflightBackpressure(2, 4, 2);
+    const bool one_reason_still_paused =
+        server_channel->IsReadPaused() &&
+        server_channel->StartReadCount() == 0;
+
+    server_channel->OnOutputWriteComplete(
+        server_connection);
+    const bool both_clear_resumed = WaitUntil(
+        [&]() {
+            return !server_channel->IsReadPaused() &&
+                   server_connection->IsReading() &&
+                   server_channel->StartReadCount() == 1;
+        },
+        std::chrono::seconds{10});
+
+    server_channel->OnOutputHighWaterMark(
+        server_connection,
+        64 * 1024);
+    const bool output_stopped = WaitUntil(
+        [&]() {
+            return server_channel->IsReadPaused() &&
+                   !server_connection->IsReading() &&
+                   server_channel->StopReadCount() == 2;
+        },
+        std::chrono::seconds{10});
+    server_channel->OnOutputWriteComplete(
+        server_connection);
+    const bool output_resumed = WaitUntil(
+        [&]() {
+            return !server_channel->IsReadPaused() &&
+                   server_connection->IsReading() &&
+                   server_channel->StartReadCount() == 2;
+        },
+        std::chrono::seconds{10});
+
+    return Check(
+               inbound_only,
+               "idle time changed without inbound activity") &&
+           Check(
+               activity_sent && activity_refreshed,
+               "inbound heartbeat did not refresh activity") &&
+           Check(
+               inflight_stopped,
+               "in-flight high watermark did not stop reads") &&
+           Check(
+               output_kept_paused,
+               "output high watermark disturbed in-flight reason") &&
+           Check(
+               one_reason_still_paused,
+               "reads resumed before both pause reasons cleared") &&
+           Check(
+               both_clear_resumed,
+               "reads did not resume after both reasons cleared") &&
+           Check(
+               output_stopped && output_resumed,
+               "output callback hysteresis did not resume reads");
+}
+
+bool TestConcurrentInflightReconciliation() {
+    TestDeadline deadline{"concurrent in-flight reconciliation"};
+
+    te::net::EventLoopThread server_thread(
+        nullptr,
+        "RpcChannelConcurrentInflightServer");
+    te::net::EventLoopThread client_thread(
+        nullptr,
+        "RpcChannelConcurrentInflightClient");
+    te::net::EventLoop* server_loop =
+        server_thread.StartLoop();
+    te::net::EventLoop* client_loop =
+        client_thread.StartLoop();
+    te::rpc::EventLoopExecutor server_executor(server_loop);
+    te::rpc::EventLoopExecutor client_executor(client_loop);
+    LoopbackFixture fixture(
+        server_loop,
+        client_loop,
+        server_executor,
+        client_executor);
+    const auto channel = fixture.ServerChannel();
+    const auto connection = fixture.ServerConnection();
+    if (!Check(
+            fixture.Healthy() && channel && connection,
+            "create channels for concurrent in-flight test")) {
+        return false;
+    }
+
+    constexpr std::size_t kWorkerCount = 4;
+    constexpr std::size_t kHighWatermark = kWorkerCount;
+    constexpr std::size_t kLowWatermark = 2;
+    constexpr std::size_t kRounds = 100;
+    std::barrier phase(kWorkerCount + 1);
+    std::vector<std::thread> workers;
+    workers.reserve(kWorkerCount);
+    for (std::size_t worker = 0;
+         worker < kWorkerCount;
+         ++worker) {
+        workers.emplace_back([&]() {
+            for (std::size_t round = 0;
+                 round < kRounds;
+                 ++round) {
+                (void)channel->IncrementInflight(
+                    kHighWatermark,
+                    kLowWatermark);
+                phase.arrive_and_wait();
+                phase.arrive_and_wait();
+                (void)channel->DecrementInflight(
+                    kHighWatermark,
+                    kLowWatermark);
+                phase.arrive_and_wait();
+            }
+        });
+    }
+
+    bool loop_updates_completed = true;
+    for (std::size_t round = 0;
+         round < kRounds;
+         ++round) {
+        phase.arrive_and_wait();
+        Event completed;
+        server_loop->RunInLoop(
+            [channel, &completed]() {
+                for (std::size_t count = 0;
+                     count < kWorkerCount;
+                     ++count) {
+                    (void)channel->DecrementInflight(
+                        kHighWatermark,
+                        kLowWatermark);
+                }
+                for (std::size_t count = 0;
+                     count < kWorkerCount;
+                     ++count) {
+                    (void)channel->IncrementInflight(
+                        kHighWatermark,
+                        kLowWatermark);
+                }
+                completed.Signal();
+            });
+        loop_updates_completed =
+            completed.WaitFor(std::chrono::seconds{10}) &&
+            loop_updates_completed;
+        phase.arrive_and_wait();
+        phase.arrive_and_wait();
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+
+    const bool reconciled = WaitUntil(
+        [&]() {
+            return !channel->IsReadPaused() &&
+                   connection->IsReading();
+        },
+        std::chrono::seconds{10});
+    return Check(
+               loop_updates_completed,
+               "connection loop in-flight updates stalled") &&
+           Check(
+               reconciled,
+               "quiescent channel remained paused");
+}
+
 bool TestOversizedPayloadRejected() {
     TestDeadline deadline{"oversized payload rejection"};
     te::net::EventLoopThread server_thread(
@@ -1427,13 +1658,17 @@ bool TestCallCancellation() {
 int main() {
     const std::array<
         std::pair<const char*, bool (*)()>,
-        10>
+        12>
         tests{{
             {"default TCP_NODELAY", TestDefaultTcpNoDelay},
             {"1000 out-of-order responses",
              TestOutOfOrderConcurrentResponses},
             {"heartbeat front-line routing",
              TestHeartbeatFrontLineRouting},
+            {"inbound activity and backpressure hysteresis",
+             TestInboundActivityAndBackpressureHysteresis},
+            {"concurrent in-flight reconciliation",
+             TestConcurrentInflightReconciliation},
             {"oversized payload rejection",
              TestOversizedPayloadRejected},
             {"call after close", TestCallAfterClose},

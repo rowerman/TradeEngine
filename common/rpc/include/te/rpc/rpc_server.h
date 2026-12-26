@@ -5,6 +5,7 @@
 #include "te/net/inet_address.h"
 #include "te/rpc/rpc_channel.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -26,6 +27,11 @@ struct RpcServerOptions {
     std::size_t max_frame_size{kMaxFrameSize};
     bool reuse_port{false};
     std::string name{"te_rpc_server"};
+    std::chrono::milliseconds heartbeat_interval{0};
+    std::chrono::milliseconds idle_timeout{0};
+    std::size_t max_inflight_per_connection{0};
+    std::size_t inflight_resume_watermark{0};
+    std::size_t output_high_water_mark{0};
 };
 
 struct MethodOptions {
@@ -82,6 +88,8 @@ public:
     [[nodiscard]] bool IsStopping() const noexcept;
     [[nodiscard]] std::size_t RegisteredMethodCount() const noexcept;
     [[nodiscard]] std::size_t ActiveTaskCount() const noexcept;
+    [[nodiscard]] std::uint64_t IdleClosedCount() const noexcept;
+    [[nodiscard]] std::size_t ActiveConnectionCount() const noexcept;
 
 private:
     class Impl;

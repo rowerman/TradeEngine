@@ -2,11 +2,13 @@
 
 #include "pending_call_table.h"
 #include "te/coro/cancellation.h"
+#include "te/net/event_loop.h"
 #include "te/rpc/codec.h"
 #include "te/rpc/event_loop_executor.h"
 
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -18,9 +20,14 @@
 namespace te::rpc {
 namespace {
 
+constexpr std::uint8_t kInflightPaused = 1U;
+constexpr std::uint8_t kOutputPaused = 2U;
+
 std::uint64_t SteadyClockTick() noexcept {
     return static_cast<std::uint64_t>(
-        std::chrono::steady_clock::now().time_since_epoch().count());
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
 }
 
 std::uint8_t ResponseFlags(bool enable_crc32c) noexcept {
@@ -85,6 +92,113 @@ public:
         return close_state_.load(std::memory_order_acquire) != 0;
     }
 
+    [[nodiscard]] bool IsCurrentConnection(
+        const te::net::TcpConnectionPtr& conn) const noexcept {
+        const std::lock_guard lock(connection_mu_);
+        return conn && connection_.get() == conn.get();
+    }
+
+    void ReconcileReadState() noexcept {
+        te::net::TcpConnectionPtr connection;
+        {
+            const std::lock_guard lock(connection_mu_);
+            connection = connection_;
+        }
+        if (!connection || !connection->Connected()) {
+            return;
+        }
+
+        const std::weak_ptr<RpcChannel> weak_self = owner_;
+        try {
+            connection->GetLoop()->RunInLoop(
+                [weak_self, connection]() noexcept {
+                    try {
+                        const auto self = weak_self.lock();
+                        if (!self || !connection->Connected()) {
+                            return;
+                        }
+                        const bool should_pause =
+                            self->impl_->pause_mask_.load(
+                                std::memory_order_acquire) != 0;
+                        if (should_pause) {
+                            if (connection->IsReading()) {
+                                connection->StopRead();
+                                self->impl_->stop_read_count_.fetch_add(
+                                    1,
+                                    std::memory_order_relaxed);
+                            }
+                        } else if (!connection->IsReading()) {
+                            connection->StartRead();
+                            self->impl_->start_read_count_.fetch_add(
+                                1,
+                                std::memory_order_relaxed);
+                        }
+                    } catch (...) {
+                    }
+                });
+        } catch (...) {
+        }
+    }
+
+    [[nodiscard]] bool UpdateInflightPauseLocked(
+        std::size_t inflight,
+        std::size_t high_watermark,
+        std::size_t low_watermark) noexcept {
+        const auto current =
+            pause_mask_.load(std::memory_order_acquire);
+        const std::size_t effective_low =
+            high_watermark > 0 && low_watermark >= high_watermark
+            ? high_watermark - 1
+            : low_watermark;
+        const bool currently_paused =
+            (current & kInflightPaused) != 0;
+        const bool paused = high_watermark > 0 &&
+            (inflight >= high_watermark ||
+             (currently_paused &&
+              high_watermark != 0 &&
+              inflight > effective_low));
+        const auto next = paused
+            ? static_cast<std::uint8_t>(
+                  current | kInflightPaused)
+            : static_cast<std::uint8_t>(
+                  current & ~kInflightPaused);
+        if (next == current) {
+            return false;
+        }
+        pause_mask_.store(next, std::memory_order_release);
+        return (current != 0) != (next != 0);
+    }
+
+    void SetPauseReason(
+        std::uint8_t reason,
+        bool paused) {
+        bool changed = false;
+        bool read_state_changed = false;
+        {
+            const std::lock_guard lock(pause_state_mu_);
+            const auto current =
+                pause_mask_.load(std::memory_order_acquire);
+            const auto next = paused
+                ? static_cast<std::uint8_t>(current | reason)
+                : static_cast<std::uint8_t>(current & ~reason);
+            changed = next != current;
+            read_state_changed =
+                (current != 0) != (next != 0);
+            if (changed) {
+                pause_mask_.store(
+                    next,
+                    std::memory_order_release);
+            }
+        }
+        if (read_state_changed) {
+            ReconcileReadState();
+        }
+    }
+
+    void SetOwner(const std::shared_ptr<RpcChannel>& owner) noexcept {
+        owner_ = owner;
+    }
+
     [[nodiscard]] std::optional<RpcStatus> ClosedStatus() const noexcept {
         const int state =
             close_state_.load(std::memory_order_acquire);
@@ -103,6 +217,12 @@ public:
     std::atomic<std::uint64_t> heartbeat_ping_count_{0};
     std::atomic<std::uint64_t> heartbeat_pong_count_{0};
     std::atomic<std::uint64_t> last_active_tick_{0};
+    std::atomic<std::uint8_t> pause_mask_{0};
+    std::mutex pause_state_mu_;
+    std::size_t inflight_count_{0};
+    std::weak_ptr<RpcChannel> owner_;
+    std::atomic<std::uint64_t> stop_read_count_{0};
+    std::atomic<std::uint64_t> start_read_count_{0};
     std::mutex handler_mu_;
     RequestHandler request_handler_;
 };
@@ -115,11 +235,13 @@ std::shared_ptr<RpcChannel> RpcChannel::Create(
         throw std::invalid_argument(
             "RpcChannel requires a non-null TCP connection");
     }
-    return std::shared_ptr<RpcChannel>(
+    auto channel = std::shared_ptr<RpcChannel>(
         new RpcChannel(
             std::move(connection),
             executor,
             max_frame_size));
+    channel->impl_->SetOwner(channel);
+    return channel;
 }
 
 RpcChannel::RpcChannel(
@@ -356,6 +478,25 @@ std::size_t RpcChannel::PendingCount() const noexcept {
     return impl_->pending_.Size();
 }
 
+std::uint64_t RpcChannel::LastActiveTick() const noexcept {
+    return impl_->last_active_tick_.load(
+        std::memory_order_relaxed);
+}
+
+std::chrono::milliseconds
+RpcChannel::IdleDuration() const noexcept {
+    const std::uint64_t now = SteadyClockTick();
+    const std::uint64_t last_active =
+        impl_->last_active_tick_.load(
+            std::memory_order_relaxed);
+    if (now <= last_active) {
+        return std::chrono::milliseconds{0};
+    }
+    return std::chrono::duration_cast<
+        std::chrono::milliseconds>(
+        std::chrono::nanoseconds{now - last_active});
+}
+
 std::uint64_t RpcChannel::HeartbeatPingCount() const noexcept {
     return impl_->heartbeat_ping_count_.load(
         std::memory_order_relaxed);
@@ -368,6 +509,114 @@ std::uint64_t RpcChannel::HeartbeatPongCount() const noexcept {
 
 std::uint64_t RpcChannel::NextRequestId() const noexcept {
     return impl_->next_req_id_.load(std::memory_order_relaxed);
+}
+
+std::size_t RpcChannel::IncrementInflight(
+    std::size_t high_watermark,
+    std::size_t low_watermark) noexcept {
+    std::size_t count = 0;
+    try {
+        bool read_state_changed = false;
+        {
+            const std::lock_guard lock(impl_->pause_state_mu_);
+            if (impl_->inflight_count_ !=
+                std::numeric_limits<std::size_t>::max()) {
+                ++impl_->inflight_count_;
+            }
+            count = impl_->inflight_count_;
+            read_state_changed =
+                impl_->UpdateInflightPauseLocked(
+                    count,
+                    high_watermark,
+                    low_watermark);
+        }
+        if (read_state_changed) {
+            impl_->ReconcileReadState();
+        }
+    } catch (...) {
+    }
+    return count;
+}
+
+std::size_t RpcChannel::DecrementInflight(
+    std::size_t high_watermark,
+    std::size_t low_watermark) noexcept {
+    std::size_t count = 0;
+    try {
+        bool read_state_changed = false;
+        {
+            const std::lock_guard lock(impl_->pause_state_mu_);
+            if (impl_->inflight_count_ > 0) {
+                --impl_->inflight_count_;
+            }
+            count = impl_->inflight_count_;
+            read_state_changed =
+                impl_->UpdateInflightPauseLocked(
+                    count,
+                    high_watermark,
+                    low_watermark);
+        }
+        if (read_state_changed) {
+            impl_->ReconcileReadState();
+        }
+    } catch (...) {
+    }
+    return count;
+}
+
+void RpcChannel::UpdateInflightBackpressure(
+    std::size_t inflight,
+    std::size_t high_watermark,
+    std::size_t low_watermark) noexcept {
+    try {
+        bool read_state_changed = false;
+        {
+            const std::lock_guard lock(impl_->pause_state_mu_);
+            impl_->inflight_count_ = inflight;
+            read_state_changed =
+                impl_->UpdateInflightPauseLocked(
+                    inflight,
+                    high_watermark,
+                    low_watermark);
+        }
+        if (read_state_changed) {
+            impl_->ReconcileReadState();
+        }
+    } catch (...) {
+    }
+}
+
+void RpcChannel::OnOutputHighWaterMark(
+    const te::net::TcpConnectionPtr& conn,
+    std::size_t buffered_bytes) {
+    if (buffered_bytes == 0 ||
+        !impl_->IsCurrentConnection(conn)) {
+        return;
+    }
+    impl_->SetPauseReason(kOutputPaused, true);
+}
+
+void RpcChannel::OnOutputWriteComplete(
+    const te::net::TcpConnectionPtr& conn) {
+    if (!impl_->IsCurrentConnection(conn)) {
+        return;
+    }
+    impl_->SetPauseReason(kOutputPaused, false);
+}
+
+bool RpcChannel::IsReadPaused() const noexcept {
+    return impl_->pause_mask_.load(
+               std::memory_order_acquire) != 0;
+}
+
+std::uint64_t RpcChannel::StopReadCount() const noexcept {
+    return impl_->stop_read_count_.load(
+        std::memory_order_relaxed);
+}
+
+std::uint64_t RpcChannel::StartReadCount() const noexcept {
+    return impl_->start_read_count_.load(
+        std::memory_order_relaxed);
 }
 
 te::net::TcpConnectionPtr RpcChannel::Connection() const noexcept {

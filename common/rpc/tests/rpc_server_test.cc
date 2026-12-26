@@ -3,18 +3,23 @@
 #include "te/coro/async_scope.h"
 #include "te/coro/sync_wait.h"
 #include "te/coro/task.h"
+#include "te/net/buffer.h"
 #include "te/net/event_loop.h"
 #include "te/net/event_loop_thread.h"
 #include "te/net/inet_address.h"
 #include "te/net/tcp_client.h"
 #include "te/net/tcp_connection.h"
+#include "te/rpc/codec.h"
 #include "te/rpc/event_loop_executor.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -57,6 +62,7 @@ constexpr std::uint32_t kLoopStopOffloadMethod = 10;
 constexpr std::uint32_t kStoppedPoolMethod = 11;
 constexpr std::uint32_t kStopSlowMethod = 12;
 constexpr std::uint32_t kStopThrowMethod = 13;
+constexpr std::uint32_t kLargeResponseMethod = 14;
 constexpr std::uint32_t kUnknownMethod = 0xFFFFU;
 
 bool Check(bool condition, const char* message) {
@@ -131,6 +137,19 @@ public:
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
 
+    Fd(Fd&& other) noexcept : value_(other.value_) {
+        other.value_ = -1;
+    }
+
+    Fd& operator=(Fd&& other) noexcept {
+        if (this != &other) {
+            Close();
+            value_ = other.value_;
+            other.value_ = -1;
+        }
+        return *this;
+    }
+
     void Close() noexcept {
         if (value_ >= 0) {
             ::close(value_);
@@ -145,6 +164,103 @@ public:
 private:
     int value_;
 };
+
+Fd ConnectLoopback(std::uint16_t port) {
+    Fd socket_fd(
+        ::socket(
+            AF_INET,
+            SOCK_STREAM | SOCK_CLOEXEC,
+            0));
+    if (socket_fd.Get() < 0) {
+        return socket_fd;
+    }
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    if (::inet_pton(
+            AF_INET,
+            "127.0.0.1",
+            &address.sin_addr) != 1) {
+        socket_fd.Close();
+        return socket_fd;
+    }
+
+    int result = 0;
+    do {
+        result = ::connect(
+            socket_fd.Get(),
+            reinterpret_cast<const sockaddr*>(&address),
+            sizeof(address));
+    } while (result < 0 && errno == EINTR);
+    if (result != 0) {
+        socket_fd.Close();
+    }
+    return socket_fd;
+}
+
+bool SendAll(int fd, std::string_view bytes) {
+    std::size_t sent = 0;
+    while (sent < bytes.size()) {
+        const ssize_t count = ::send(
+            fd,
+            bytes.data() + sent,
+            bytes.size() - sent,
+            MSG_NOSIGNAL);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            return false;
+        }
+        sent += static_cast<std::size_t>(count);
+    }
+    return true;
+}
+
+bool ReceiveSome(
+    int fd,
+    int timeout_ms,
+    char* data,
+    std::size_t capacity,
+    ssize_t* received) {
+    pollfd descriptor{fd, POLLIN, 0};
+    int ready = 0;
+    do {
+        ready = ::poll(&descriptor, 1, timeout_ms);
+    } while (ready < 0 && errno == EINTR);
+    if (ready <= 0 ||
+        (descriptor.revents &
+         (POLLIN | POLLHUP | POLLERR)) == 0) {
+        return false;
+    }
+
+    do {
+        *received =
+            ::recv(fd, data, capacity, 0);
+    } while (*received < 0 && errno == EINTR);
+    return true;
+}
+
+std::string EncodeRequest(
+    std::uint64_t req_id,
+    std::uint32_t method_id,
+    std::string_view payload = {}) {
+    te::rpc::RpcFrameHeader header{};
+    header.magic = te::rpc::kProtocolMagic;
+    header.version = te::rpc::kProtocolVersion;
+    header.req_id = req_id;
+    header.method_id = method_id;
+
+    te::net::Buffer buffer;
+    te::rpc::RpcCodec codec;
+    if (!codec.Encode(header, payload, &buffer)) {
+        return {};
+    }
+    return std::string(
+        buffer.Peek(),
+        buffer.ReadableBytes());
+}
 
 class ServerFixture {
 public:
@@ -329,6 +445,449 @@ MethodHandler AsyncRuntimeErrorHandler(
     };
 }
 
+bool TestHeartbeatReapsSilentPeer() {
+    TestDeadline deadline{"idle connection reaping"};
+    RpcServerOptions options;
+    options.heartbeat_interval = std::chrono::milliseconds{30};
+    options.idle_timeout = std::chrono::milliseconds{100};
+    ServerFixture fixture(options);
+    if (!Check(fixture.Healthy(), "start idle-reaper server")) {
+        return false;
+    }
+
+    Fd peer = ConnectLoopback(fixture.Port());
+    if (!Check(
+            peer.Get() >= 0,
+            "connect silent heartbeat peer")) {
+        return false;
+    }
+    if (!Check(
+            WaitUntil(
+                [&]() {
+                    return fixture.Server()
+                               .ActiveConnectionCount() == 1;
+                },
+                std::chrono::seconds{10}),
+            "server did not accept silent peer")) {
+        return false;
+    }
+
+    const auto started = Clock::now();
+    std::array<char, 4096> buffer{};
+    ssize_t received = 0;
+    const bool ping_observed = ReceiveSome(
+        peer.Get(),
+        500,
+        buffer.data(),
+        buffer.size(),
+        &received);
+    const ssize_t ping_bytes = received;
+    const bool idle_closed = WaitUntil(
+        [&]() {
+            return fixture.Server().IdleClosedCount() >= 1 &&
+                   fixture.Server()
+                           .ActiveConnectionCount() == 0;
+        },
+        std::chrono::seconds{1});
+
+    bool disconnected = false;
+    while (Clock::now() - started < std::chrono::seconds{1}) {
+        if (!ReceiveSome(
+                peer.Get(),
+                50,
+                buffer.data(),
+                buffer.size(),
+                &received)) {
+            continue;
+        }
+        if (received <= 0) {
+            disconnected = true;
+            break;
+        }
+    }
+
+    return Check(
+               ping_observed && ping_bytes > 0,
+               "server did not send a heartbeat to silent peer") &&
+           Check(
+               idle_closed,
+               "idle reaper did not close silent peer") &&
+           Check(
+               disconnected,
+               "silent peer did not observe disconnect") &&
+           Check(
+               Clock::now() - started < std::chrono::seconds{1},
+               "idle peer disconnect was not prompt");
+}
+
+bool TestHeartbeatKeepsResponsivePeerAlive() {
+    TestDeadline deadline{"healthy heartbeat peer"};
+    RpcServerOptions options;
+    options.heartbeat_interval = std::chrono::milliseconds{25};
+    options.idle_timeout = std::chrono::milliseconds{120};
+    bool registered = false;
+    ServerFixture fixture(
+        options,
+        [&registered](RpcServer& server) {
+            registered = server.RegisterMethod(
+                kEchoMethod,
+                EchoHandler());
+        });
+    if (!Check(
+            registered && fixture.Healthy(),
+            "start heartbeat server")) {
+        return false;
+    }
+
+    te::net::EventLoopThread client_thread(
+        nullptr,
+        "RpcServerHeartbeatClient");
+    te::net::EventLoop* client_loop =
+        client_thread.StartLoop();
+    te::rpc::EventLoopExecutor client_executor(client_loop);
+    LoopbackClient client(
+        client_loop,
+        client_executor,
+        fixture.Port(),
+        "RpcServerHeartbeatConnection");
+    if (!Check(
+            client.Connected(),
+            "connect healthy heartbeat peer")) {
+        return false;
+    }
+
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds{350});
+    CallOptions call_options;
+    call_options.timeout = std::chrono::seconds{10};
+    const RpcResult result = te::coro::SyncWait(
+        client.Channel()->Call(
+            kEchoMethod,
+            "alive",
+            call_options));
+
+    return Check(
+               fixture.Server().ActiveConnectionCount() == 1,
+               "heartbeat response did not keep connection active") &&
+           Check(
+               fixture.Server().IdleClosedCount() == 0,
+               "idle reaper closed responsive peer") &&
+           Check(
+               result.status == RpcStatus::kOk &&
+                   result.payload == "alive",
+               "connection kept alive by heartbeat stopped serving RPC");
+}
+
+bool TestInflightBackpressureHysteresis() {
+    TestDeadline deadline{"in-flight backpressure hysteresis"};
+    RpcServerOptions options;
+    options.worker_threads = 5;
+    options.max_inflight_per_connection = 4;
+    options.inflight_resume_watermark = 2;
+
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    std::size_t permits = 0;
+    std::atomic<std::size_t> started{0};
+    bool registered = false;
+    ServerFixture fixture(
+        options,
+        [&] (RpcServer& server) {
+            registered = server.RegisterMethod(
+                kEchoMethod,
+                [&gate_mu,
+                 &gate_cv,
+                 &permits,
+                 &started](std::string payload)
+                    -> te::coro::Task<RpcResult> {
+                    started.fetch_add(
+                        1,
+                        std::memory_order_release);
+                    std::unique_lock lock(gate_mu);
+                    gate_cv.wait(
+                        lock,
+                        [&permits]() {
+                            return permits > 0;
+                        });
+                    --permits;
+                    co_return RpcResult{
+                        RpcStatus::kOk,
+                        std::move(payload)};
+                },
+                te::rpc::MethodOptions{
+                    .offload_to_worker = true});
+        });
+    if (!Check(
+            registered && fixture.Healthy(),
+            "start in-flight backpressure server")) {
+        return false;
+    }
+
+    te::net::EventLoopThread client_thread(
+        nullptr,
+        "RpcServerInflightClient");
+    te::net::EventLoop* client_loop =
+        client_thread.StartLoop();
+    te::rpc::EventLoopExecutor client_executor(client_loop);
+    LoopbackClient client(
+        client_loop,
+        client_executor,
+        fixture.Port(),
+        "RpcServerInflightConnection");
+    if (!Check(client.Connected(), "connect in-flight client")) {
+        return false;
+    }
+
+    const auto channel = client.Channel();
+    std::atomic<std::size_t> completed{0};
+    std::atomic<std::size_t> failures{0};
+    const auto call = [&channel, &completed, &failures]() {
+        CallOptions call_options;
+        call_options.timeout = std::chrono::seconds{20};
+        try {
+            const RpcResult result = te::coro::SyncWait(
+                channel->Call(
+                    kEchoMethod,
+                    "gated",
+                    call_options));
+            if (result.status != RpcStatus::kOk ||
+                result.payload != "gated") {
+                failures.fetch_add(
+                    1,
+                    std::memory_order_relaxed);
+            }
+        } catch (...) {
+            failures.fetch_add(
+                1,
+                std::memory_order_relaxed);
+        }
+        completed.fetch_add(
+            1,
+            std::memory_order_release);
+    };
+    const auto release_one = [&gate_mu, &gate_cv, &permits]() {
+        {
+            const std::lock_guard lock(gate_mu);
+            ++permits;
+        }
+        gate_cv.notify_one();
+    };
+
+    std::vector<std::thread> callers;
+    callers.reserve(5);
+    for (std::size_t index = 0; index < 4; ++index) {
+        callers.emplace_back(call);
+    }
+    const bool high_watermark_reached = WaitUntil(
+        [&]() {
+            return started.load(std::memory_order_acquire) == 4 &&
+                   fixture.Server().ActiveTaskCount() == 4;
+        },
+        std::chrono::seconds{10});
+
+    callers.emplace_back(call);
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds{100});
+    const bool fifth_held_at_high_watermark =
+        started.load(std::memory_order_acquire) == 4;
+
+    release_one();
+    const bool first_released = WaitUntil(
+        [&]() {
+            return completed.load(std::memory_order_acquire) == 1 &&
+                   fixture.Server().ActiveTaskCount() == 3;
+        },
+        std::chrono::seconds{10});
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds{50});
+    const bool still_held_at_three =
+        started.load(std::memory_order_acquire) == 4;
+
+    release_one();
+    const bool resumed_at_low_watermark = WaitUntil(
+        [&]() {
+            return started.load(std::memory_order_acquire) >= 5;
+        },
+        std::chrono::seconds{10});
+
+    {
+        const std::lock_guard lock(gate_mu);
+        permits += 16;
+    }
+    gate_cv.notify_all();
+    for (auto& caller : callers) {
+        caller.join();
+    }
+    const bool drained = WaitUntil(
+        [&]() {
+            return fixture.Server().ActiveTaskCount() == 0;
+        },
+        std::chrono::seconds{10});
+
+    return Check(
+               high_watermark_reached,
+               "four in-flight requests did not reach high watermark") &&
+           Check(
+               fifth_held_at_high_watermark,
+               "fifth request was read while backpressured") &&
+           Check(
+               first_released,
+               "first response did not leave three requests active") &&
+           Check(
+               still_held_at_three,
+               "reads resumed above the low watermark") &&
+           Check(
+               resumed_at_low_watermark,
+               "reads did not resume at the low watermark") &&
+           Check(
+               completed.load(std::memory_order_acquire) == 5 &&
+                   failures.load(std::memory_order_relaxed) == 0,
+               "gated calls returned unexpected results") &&
+           Check(drained, "gated calls did not drain");
+}
+
+bool TestOutputHighWaterMarkBackpressure() {
+    TestDeadline deadline{"output high-water-mark backpressure"};
+    constexpr std::size_t kInitialRequests = 64;
+    constexpr std::size_t kMarkerRequests = 16;
+    constexpr std::size_t kResponseSize = 256 * 1024;
+
+    RpcServerOptions options;
+    options.output_high_water_mark = 64 * 1024;
+    std::atomic<std::size_t> large_started{0};
+    std::atomic<std::size_t> marker_started{0};
+    bool registered = false;
+    ServerFixture fixture(
+        options,
+        [&] (RpcServer& server) {
+            const std::string response(
+                kResponseSize,
+                'x');
+            registered =
+                server.RegisterMethod(
+                    kLargeResponseMethod,
+                    [&large_started, response](
+                        std::string)
+                        -> te::coro::Task<RpcResult> {
+                        large_started.fetch_add(
+                            1,
+                            std::memory_order_release);
+                        co_return RpcResult{
+                            RpcStatus::kOk,
+                            response};
+                    }) &&
+                server.RegisterMethod(
+                    kEchoMethod,
+                    [&marker_started](
+                        std::string payload)
+                        -> te::coro::Task<RpcResult> {
+                        marker_started.fetch_add(
+                            1,
+                            std::memory_order_release);
+                        co_return RpcResult{
+                            RpcStatus::kOk,
+                            std::move(payload)};
+                    });
+        });
+    if (!Check(
+            registered && fixture.Healthy(),
+            "start output-backpressure server")) {
+        return false;
+    }
+
+    Fd peer = ConnectLoopback(fixture.Port());
+    if (!Check(
+            peer.Get() >= 0 &&
+                WaitUntil(
+                    [&]() {
+                        return fixture.Server()
+                                   .ActiveConnectionCount() == 1;
+                    },
+                    std::chrono::seconds{10}),
+            "connect slow-reading client")) {
+        return false;
+    }
+
+    std::string requests;
+    for (std::size_t index = 0;
+         index < kInitialRequests;
+         ++index) {
+        requests += EncodeRequest(
+            index + 1,
+            kLargeResponseMethod);
+    }
+    const bool initial_sent = SendAll(peer.Get(), requests);
+    const bool initial_dispatched =
+        initial_sent &&
+        WaitUntil(
+            [&]() {
+                return large_started.load(
+                           std::memory_order_acquire) > 0 &&
+                       fixture.Server().ActiveTaskCount() == 0;
+            },
+            std::chrono::seconds{15});
+
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds{100});
+    requests.clear();
+    for (std::size_t index = 0;
+         index < kMarkerRequests;
+         ++index) {
+        requests += EncodeRequest(
+            1000 + index,
+            kEchoMethod,
+            "marker");
+    }
+    const bool marker_sent = SendAll(peer.Get(), requests);
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds{150});
+    const bool output_pause_held_markers =
+        marker_started.load(std::memory_order_acquire) == 0;
+
+    std::array<char, 256 * 1024> receive_buffer{};
+    const auto drain_deadline =
+        Clock::now() + std::chrono::seconds{20};
+    bool draining = true;
+    while (draining &&
+           marker_started.load(std::memory_order_acquire) == 0 &&
+           Clock::now() < drain_deadline) {
+        ssize_t received = 0;
+        if (!ReceiveSome(
+                peer.Get(),
+                100,
+                receive_buffer.data(),
+                receive_buffer.size(),
+                &received)) {
+            continue;
+        }
+        if (received <= 0) {
+            draining = false;
+        }
+    }
+    const bool resumed_after_drain =
+        draining &&
+        WaitUntil(
+            [&]() {
+                return marker_started.load(
+                           std::memory_order_acquire) > 0 &&
+                       fixture.Server().ActiveTaskCount() == 0;
+            },
+            std::chrono::seconds{10});
+
+    return Check(
+               initial_sent && initial_dispatched,
+               "large responses were not dispatched") &&
+           Check(
+               marker_sent,
+               "send marker requests") &&
+           Check(
+               output_pause_held_markers,
+               "output high watermark did not stop reads") &&
+           Check(
+               resumed_after_drain,
+               "write completion did not resume reads");
+}
+
 bool TestRegistrationAndLifecycle() {
     TestDeadline deadline{"registration and lifecycle"};
 
@@ -439,6 +998,35 @@ bool TestRegistrationAndLifecycle() {
            Check(
                !server.IsStarted(),
                "Stop did not clear started state");
+}
+
+bool TestRejectsInvalidInflightResumeWatermark() {
+    te::net::EventLoopThread thread(
+        nullptr,
+        "RpcServerInvalidInflightWatermark");
+    te::net::EventLoop* loop = thread.StartLoop();
+    const auto rejects = [loop](std::size_t resume_watermark) {
+        RpcServerOptions options;
+        options.max_inflight_per_connection = 4;
+        options.inflight_resume_watermark = resume_watermark;
+        try {
+            RpcServer server(
+                loop,
+                te::net::InetAddress(0, true, false),
+                options);
+        } catch (const std::invalid_argument& error) {
+            return std::string_view(error.what()) ==
+                "RpcServer inflight_resume_watermark must be less "
+                "than max_inflight_per_connection";
+        }
+        return false;
+    };
+    return Check(
+               rejects(4),
+               "resume watermark equal to high watermark was accepted") &&
+           Check(
+               rejects(5),
+               "resume watermark above high watermark was accepted");
 }
 
 bool TestStartFailureCanRetry() {
@@ -2050,7 +2638,17 @@ int main() {
     const std::vector<
         std::pair<const char*, std::function<bool()>>> tests{
         {"RegistrationAndLifecycle", TestRegistrationAndLifecycle},
+        {"RejectsInvalidInflightResumeWatermark",
+         TestRejectsInvalidInflightResumeWatermark},
         {"StartFailureCanRetry", TestStartFailureCanRetry},
+        {"HeartbeatReapsSilentPeer",
+         TestHeartbeatReapsSilentPeer},
+        {"HeartbeatKeepsResponsivePeerAlive",
+         TestHeartbeatKeepsResponsivePeerAlive},
+        {"InflightBackpressureHysteresis",
+         TestInflightBackpressureHysteresis},
+        {"OutputHighWaterMarkBackpressure",
+         TestOutputHighWaterMarkBackpressure},
         {"UnknownMethodAndExceptionIsolation",
          TestUnknownMethodAndExceptionIsolation},
         {"AsyncExceptionIsolation",

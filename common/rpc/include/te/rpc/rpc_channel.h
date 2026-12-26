@@ -5,6 +5,7 @@
 #include "te/rpc/protocol.h"
 #include "te/rpc/types.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -66,9 +67,29 @@ public:
 
     [[nodiscard]] bool IsClosed() const noexcept;
     [[nodiscard]] std::size_t PendingCount() const noexcept;
+    [[nodiscard]] std::uint64_t LastActiveTick() const noexcept;
+    [[nodiscard]] std::chrono::milliseconds IdleDuration() const noexcept;
     [[nodiscard]] std::uint64_t HeartbeatPingCount() const noexcept;
     [[nodiscard]] std::uint64_t HeartbeatPongCount() const noexcept;
     [[nodiscard]] std::uint64_t NextRequestId() const noexcept;
+    [[nodiscard]] std::size_t IncrementInflight(
+        std::size_t high_watermark,
+        std::size_t low_watermark) noexcept;
+    [[nodiscard]] std::size_t DecrementInflight(
+        std::size_t high_watermark,
+        std::size_t low_watermark) noexcept;
+    void UpdateInflightBackpressure(
+        std::size_t inflight,
+        std::size_t high_watermark,
+        std::size_t low_watermark) noexcept;
+    void OnOutputHighWaterMark(
+        const te::net::TcpConnectionPtr& conn,
+        std::size_t buffered_bytes);
+    void OnOutputWriteComplete(
+        const te::net::TcpConnectionPtr& conn);
+    [[nodiscard]] bool IsReadPaused() const noexcept;
+    [[nodiscard]] std::uint64_t StopReadCount() const noexcept;
+    [[nodiscard]] std::uint64_t StartReadCount() const noexcept;
     // Returns a snapshot of the active connection. Closing releases this
     // ownership so the TCP socket can be destroyed; an empty pointer may be
     // returned after close.
