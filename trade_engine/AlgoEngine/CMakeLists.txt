@@ -33,6 +33,7 @@ add_library(
     src/executors/sniper_executor.cc
     src/executors/twap_executor.cc
     src/executors/vwap_executor.cc
+    src/execution_metrics.cc
     src/parent_order_manager.cc
     src/risk_guard.cc
     src/timer_wheel.cc

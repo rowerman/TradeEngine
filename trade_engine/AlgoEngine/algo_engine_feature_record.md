@@ -99,7 +99,7 @@
 - **文件位置**：`include/algo/risk_guard.h`、`src/risk_guard.cc`
 - **测试验收**：逐项触发四类条件断言零新单漏出。
 
-### [ ] F3.4 实时 TCA 归因（`ExecutionMetrics`，统一成本符号）
+### [x] F3.4 实时 TCA 归因（`ExecutionMetrics`，统一成本符号）
 
 - **目标**：统一“正数 = 不利成本/滑点，负数 = 改善”，处理开盘无盘口 `arrival_price` 回退，计算 Arrival 滑点（bps）、Market VWAP 偏差与实施差额（IS）。
 - **文件位置**：`include/algo/execution_metrics.h`、`src/execution_metrics.cc`
