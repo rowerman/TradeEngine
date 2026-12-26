@@ -59,7 +59,7 @@
 - **文件位置**：`include/te/rpc/rpc_server.h`、`src/rpc_server.cc`
 - **测试验收**：多 IO 线程并发调用正常与抛异常 handler，服务稳态不崩溃。
 
-### [ ] F2.2 `EventLoop` ↔ `ThreadPoolExecutor` 业务卸载
+### [x] F2.2 `EventLoop` ↔ `ThreadPoolExecutor` 业务卸载
 
 - **目标**：慢 handler 自动 `SwitchTo(worker_pool)`，完成后经 `EventLoopExecutor`（含 `LoopAlive` 保护）安全切回原连接 IO 线程发回包。
 - **文件位置**：`src/rpc_server.cc`

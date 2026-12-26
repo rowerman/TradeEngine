@@ -47,6 +47,13 @@ constexpr std::uint32_t kEchoMethod = 1;
 constexpr std::uint32_t kRuntimeErrorMethod = 2;
 constexpr std::uint32_t kUnknownExceptionMethod = 3;
 constexpr std::uint32_t kAsyncRuntimeErrorMethod = 4;
+constexpr std::uint32_t kSlowOffloadMethod = 5;
+constexpr std::uint32_t kFastInlineMethod = 6;
+constexpr std::uint32_t kOffloadRuntimeErrorMethod = 7;
+constexpr std::uint32_t kOffloadUnknownExceptionMethod = 8;
+constexpr std::uint32_t kExternalPoolMethod = 9;
+constexpr std::uint32_t kLoopStopOffloadMethod = 10;
+constexpr std::uint32_t kStoppedPoolMethod = 11;
 constexpr std::uint32_t kUnknownMethod = 0xFFFFU;
 
 bool Check(bool condition, const char* message) {
@@ -142,8 +149,9 @@ public:
         RpcServerOptions options = {},
         std::function<void(RpcServer&)> configure = {})
         : thread_(nullptr, "RpcServerTest"),
+          loop_(thread_.StartLoop()),
           server_(std::make_unique<RpcServer>(
-              thread_.StartLoop(),
+              loop_,
               te::net::InetAddress(0, true, false),
               std::move(options))) {
         if (configure) {
@@ -172,8 +180,13 @@ public:
         return *server_;
     }
 
+    [[nodiscard]] te::net::EventLoop* BaseLoop() noexcept {
+        return loop_;
+    }
+
 private:
     te::net::EventLoopThread thread_;
+    te::net::EventLoop* loop_;
     std::unique_ptr<RpcServer> server_;
     bool healthy_{false};
     std::uint16_t port_{0};
@@ -703,6 +716,887 @@ bool TestAsyncExceptionIsolation() {
                "async exception task did not drain");
 }
 
+bool TestOffloadedSlowRpcDoesNotBlockSameLoop() {
+    TestDeadline deadline{"offloaded slow RPC isolation"};
+    RpcServerOptions options;
+    options.io_threads = 0;
+    options.worker_threads = 2;
+
+    std::mutex state_mu;
+    std::condition_variable state_cv;
+    bool slow_started = false;
+    bool io_thread_consistent = true;
+    std::thread::id io_thread{};
+    std::thread::id worker_thread{};
+    std::atomic<bool> slow_finished{false};
+
+    const MethodHandler slow_handler =
+        [&](std::string payload) -> te::coro::Task<RpcResult> {
+        {
+            const std::lock_guard lock(state_mu);
+            worker_thread = std::this_thread::get_id();
+            slow_started = true;
+            state_cv.notify_all();
+        }
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds{50});
+        slow_finished.store(true, std::memory_order_release);
+        co_return RpcResult{
+            RpcStatus::kOk,
+            std::move(payload)};
+    };
+    const MethodHandler fast_handler =
+        [&](std::string payload) -> te::coro::Task<RpcResult> {
+        {
+            const auto current = std::this_thread::get_id();
+            const std::lock_guard lock(state_mu);
+            if (io_thread == std::thread::id{}) {
+                io_thread = current;
+            } else if (io_thread != current) {
+                io_thread_consistent = false;
+            }
+        }
+        co_return RpcResult{
+            RpcStatus::kOk,
+            std::move(payload)};
+    };
+
+    bool configured = true;
+    ServerFixture fixture(
+        options,
+        [&configured, &slow_handler, &fast_handler](
+            RpcServer& server) {
+            configured =
+                server.RegisterMethod(
+                    kSlowOffloadMethod,
+                    slow_handler,
+                    te::rpc::MethodOptions{
+                        .offload_to_worker = true}) &&
+                server.RegisterMethod(
+                    kFastInlineMethod,
+                    fast_handler);
+        });
+    if (!Check(configured, "register offload test methods") ||
+        !Check(fixture.Healthy(), "start offload test server")) {
+        return false;
+    }
+
+    te::net::EventLoopThread client_thread(
+        nullptr,
+        "RpcServerOffloadClient");
+    te::net::EventLoop* client_loop =
+        client_thread.StartLoop();
+    te::rpc::EventLoopExecutor client_executor(client_loop);
+    LoopbackClient client(
+        client_loop,
+        client_executor,
+        fixture.Port(),
+        "RpcServerOffloadConnection");
+    if (!Check(client.Connected(), "connect offload RPC client")) {
+        return false;
+    }
+
+    const auto channel = client.Channel();
+    CallOptions call_options;
+    call_options.timeout = std::chrono::seconds{10};
+    const RpcResult initial = te::coro::SyncWait(
+        channel->Call(
+            kFastInlineMethod,
+            "io probe",
+            call_options));
+
+    RpcResult slow_result{
+        RpcStatus::kConnectionClosed,
+        {}};
+    std::thread slow_caller([&]() {
+        slow_result = te::coro::SyncWait(
+            channel->Call(
+                kSlowOffloadMethod,
+                "slow",
+                call_options));
+    });
+
+    const bool worker_started = WaitUntil(
+        [&state_mu, &state_cv, &slow_started]() {
+            std::unique_lock lock(state_mu);
+            return state_cv.wait_for(
+                       lock,
+                       std::chrono::milliseconds{1},
+                       [&slow_started]() {
+                           return slow_started;
+                       });
+        },
+        std::chrono::seconds{10});
+
+    const auto fast_start = Clock::now();
+    RpcResult fast_result{
+        RpcStatus::kConnectionClosed,
+        {}};
+    bool fast_call_returned = false;
+    try {
+        fast_result = te::coro::SyncWait(
+            channel->Call(
+                kFastInlineMethod,
+                "fast",
+                call_options));
+        fast_call_returned = true;
+    } catch (...) {
+    }
+    const auto fast_latency = Clock::now() - fast_start;
+    const double fast_latency_ms =
+        std::chrono::duration<double, std::milli>(
+            fast_latency)
+            .count();
+    const bool completed_while_slow_running =
+        !slow_finished.load(std::memory_order_acquire);
+    slow_caller.join();
+
+    const RpcResult final_probe = te::coro::SyncWait(
+        channel->Call(
+            kFastInlineMethod,
+            "final IO probe",
+            call_options));
+    const bool tasks_drained = WaitUntil(
+        [&server = fixture.Server()]() {
+            return server.ActiveTaskCount() == 0;
+        },
+        std::chrono::seconds{10});
+
+    std::thread::id local_io_thread{};
+    std::thread::id local_worker_thread{};
+    bool local_io_thread_consistent = false;
+    {
+        const std::lock_guard lock(state_mu);
+        local_io_thread = io_thread;
+        local_worker_thread = worker_thread;
+        local_io_thread_consistent = io_thread_consistent;
+    }
+
+    std::fprintf(
+        stderr,
+        "F2.2 same-connection fast RPC latency: %.3f ms\n",
+        fast_latency_ms);
+
+    client.Close();
+    client_executor.Invalidate();
+
+    return Check(worker_started, "offloaded handler did not start") &&
+           Check(
+               fast_call_returned &&
+                   fast_result.status == RpcStatus::kOk &&
+                   fast_result.payload == "fast",
+               "fast RPC did not complete while slow RPC was active") &&
+           Check(
+               fast_latency < std::chrono::milliseconds{20},
+               "fast RPC waited for the slow worker handler") &&
+           Check(
+               completed_while_slow_running,
+               "fast RPC completed only after the slow handler finished") &&
+           Check(
+               slow_result.status == RpcStatus::kOk &&
+                   slow_result.payload == "slow",
+               "slow RPC response failed") &&
+           Check(
+               initial.status == RpcStatus::kOk &&
+                   final_probe.status == RpcStatus::kOk,
+               "server did not remain responsive after offload") &&
+           Check(
+               local_io_thread_consistent,
+               "inline methods ran on different IO threads") &&
+           Check(
+               local_worker_thread != std::thread::id{} &&
+                   local_worker_thread != local_io_thread,
+               "offloaded handler did not run on a worker thread") &&
+           Check(tasks_drained, "offloaded task did not drain");
+}
+
+bool TestOffloadedExceptionsAreIsolated() {
+    TestDeadline deadline{"offloaded exception isolation"};
+    RpcServerOptions options;
+    options.worker_threads = 2;
+
+    std::mutex state_mu;
+    std::thread::id io_thread{};
+    std::thread::id worker_thread{};
+    const MethodHandler inline_handler =
+        [&](std::string payload) -> te::coro::Task<RpcResult> {
+        const std::lock_guard lock(state_mu);
+        io_thread = std::this_thread::get_id();
+        co_return RpcResult{
+            RpcStatus::kOk,
+            std::move(payload)};
+    };
+    const MethodHandler throwing_handler =
+        [&](std::string payload) -> te::coro::Task<RpcResult> {
+        {
+            const std::lock_guard lock(state_mu);
+            worker_thread = std::this_thread::get_id();
+        }
+        if (payload == "unknown") {
+            throw 42;
+        }
+        throw std::runtime_error(
+            "expected offloaded runtime error");
+        co_return RpcResult{};
+    };
+
+    bool configured = true;
+    ServerFixture fixture(
+        options,
+        [&configured,
+         &inline_handler,
+         &throwing_handler](RpcServer& server) {
+            const te::rpc::MethodOptions offload{
+                .offload_to_worker = true};
+            configured =
+                server.RegisterMethod(
+                    kFastInlineMethod,
+                    inline_handler) &&
+                server.RegisterMethod(
+                    kOffloadRuntimeErrorMethod,
+                    throwing_handler,
+                    offload) &&
+                server.RegisterMethod(
+                    kOffloadUnknownExceptionMethod,
+                    throwing_handler,
+                    offload);
+        });
+    if (!Check(configured, "register offloaded throwing methods") ||
+        !Check(fixture.Healthy(), "start offloaded exception server")) {
+        return false;
+    }
+
+    te::net::EventLoopThread client_thread(
+        nullptr,
+        "RpcServerOffloadExceptionClient");
+    te::net::EventLoop* client_loop =
+        client_thread.StartLoop();
+    te::rpc::EventLoopExecutor client_executor(client_loop);
+    LoopbackClient client(
+        client_loop,
+        client_executor,
+        fixture.Port(),
+        "RpcServerOffloadExceptionConnection");
+    if (!Check(
+            client.Connected(),
+            "connect offloaded exception RPC client")) {
+        return false;
+    }
+
+    const auto channel = client.Channel();
+    CallOptions call_options;
+    call_options.timeout = std::chrono::seconds{10};
+    const RpcResult probe = te::coro::SyncWait(
+        channel->Call(
+            kFastInlineMethod,
+            "probe",
+            call_options));
+    const RpcResult runtime_error = te::coro::SyncWait(
+        channel->Call(
+            kOffloadRuntimeErrorMethod,
+            "runtime",
+            call_options));
+    const RpcResult unknown_exception = te::coro::SyncWait(
+        channel->Call(
+            kOffloadUnknownExceptionMethod,
+            "unknown",
+            call_options));
+    const RpcResult healthy = te::coro::SyncWait(
+        channel->Call(
+            kFastInlineMethod,
+            "still healthy",
+            call_options));
+    const bool tasks_drained = WaitUntil(
+        [&server = fixture.Server()]() {
+            return server.ActiveTaskCount() == 0;
+        },
+        std::chrono::seconds{10});
+
+    std::thread::id local_io_thread{};
+    std::thread::id local_worker_thread{};
+    {
+        const std::lock_guard lock(state_mu);
+        local_io_thread = io_thread;
+        local_worker_thread = worker_thread;
+    }
+
+    client.Close();
+    client_executor.Invalidate();
+
+    return Check(
+               probe.status == RpcStatus::kOk,
+               "initial inline probe failed") &&
+           Check(
+               runtime_error.status ==
+                   RpcStatus::kInternalError,
+               "offloaded std exception was not isolated") &&
+           Check(
+               unknown_exception.status ==
+                   RpcStatus::kInternalError,
+               "offloaded unknown exception was not isolated") &&
+           Check(
+               healthy.status == RpcStatus::kOk &&
+                   healthy.payload == "still healthy",
+               "server was unhealthy after offloaded exceptions") &&
+           Check(
+               local_worker_thread != std::thread::id{} &&
+                   local_worker_thread != local_io_thread,
+               "throwing handlers did not run on a worker") &&
+           Check(tasks_drained, "throwing offload task did not drain");
+}
+
+bool TestStoppedWorkerPoolFailsOffload() {
+    TestDeadline deadline{"stopped worker pool offload"};
+    te::coro::ThreadPoolExecutor stopped_pool{1};
+    stopped_pool.Stop();
+
+    std::atomic<bool> offloaded_handler_called{false};
+    const MethodHandler offloaded_handler =
+        [&](std::string payload) -> te::coro::Task<RpcResult> {
+        offloaded_handler_called.store(
+            true,
+            std::memory_order_release);
+        co_return RpcResult{
+            RpcStatus::kOk,
+            std::move(payload)};
+    };
+    const MethodHandler inline_handler =
+        [](std::string payload) -> te::coro::Task<RpcResult> {
+        co_return RpcResult{
+            RpcStatus::kOk,
+            std::move(payload)};
+    };
+
+    RpcServerOptions options;
+    options.worker_pool = &stopped_pool;
+    bool configured = true;
+    ServerFixture fixture(
+        options,
+        [&configured,
+         &offloaded_handler,
+         &inline_handler](RpcServer& server) {
+            configured =
+                server.RegisterMethod(
+                    kStoppedPoolMethod,
+                    offloaded_handler,
+                    te::rpc::MethodOptions{
+                        .offload_to_worker = true}) &&
+                server.RegisterMethod(
+                    kFastInlineMethod,
+                    inline_handler);
+        });
+    if (!Check(configured, "register stopped-pool methods") ||
+        !Check(fixture.Healthy(), "start stopped-pool server")) {
+        return false;
+    }
+
+    te::net::EventLoopThread client_thread(
+        nullptr,
+        "RpcServerStoppedPoolClient");
+    te::net::EventLoop* client_loop =
+        client_thread.StartLoop();
+    te::rpc::EventLoopExecutor client_executor(client_loop);
+    LoopbackClient client(
+        client_loop,
+        client_executor,
+        fixture.Port(),
+        "RpcServerStoppedPoolConnection");
+    if (!Check(
+            client.Connected(),
+            "connect stopped-pool RPC client")) {
+        return false;
+    }
+
+    CallOptions call_options;
+    call_options.timeout = std::chrono::seconds{10};
+    const RpcResult rejected = te::coro::SyncWait(
+        client.Channel()->Call(
+            kStoppedPoolMethod,
+            "reject",
+            call_options));
+    const RpcResult healthy = te::coro::SyncWait(
+        client.Channel()->Call(
+            kFastInlineMethod,
+            "healthy",
+            call_options));
+    const bool tasks_drained = WaitUntil(
+        [&server = fixture.Server()]() {
+            return server.ActiveTaskCount() == 0;
+        },
+        std::chrono::seconds{10});
+
+    client.Close();
+    client_executor.Invalidate();
+
+    return Check(
+               rejected.status == RpcStatus::kInternalError,
+               "stopped worker pool did not fail the offload") &&
+           Check(
+               !offloaded_handler_called.load(
+                   std::memory_order_acquire),
+               "handler ran despite the stopped worker pool") &&
+           Check(
+               healthy.status == RpcStatus::kOk &&
+                   healthy.payload == "healthy",
+               "server was unhealthy after a failed offload") &&
+           Check(
+               tasks_drained,
+               "stopped-pool offload task did not drain");
+}
+
+bool TestExternalWorkerPoolIsBorrowed() {
+    TestDeadline deadline{"external worker pool ownership"};
+    te::coro::ThreadPoolExecutor external_pool{1};
+
+    std::mutex state_mu;
+    std::condition_variable state_cv;
+    bool first_probe_finished = false;
+    bool second_probe_finished = false;
+    std::thread::id pool_thread{};
+    external_pool.Post([&]() {
+        {
+            const std::lock_guard lock(state_mu);
+            pool_thread = std::this_thread::get_id();
+            first_probe_finished = true;
+            state_cv.notify_all();
+        }
+    });
+
+    RpcServerOptions options;
+    options.worker_pool = &external_pool;
+    options.worker_threads = 2;
+    std::thread::id handler_thread{};
+    const MethodHandler handler =
+        [&](std::string payload) -> te::coro::Task<RpcResult> {
+        {
+            const std::lock_guard lock(state_mu);
+            handler_thread = std::this_thread::get_id();
+        }
+        co_return RpcResult{
+            RpcStatus::kOk,
+            std::move(payload)};
+    };
+    bool configured = true;
+    ServerFixture fixture(
+        options,
+        [&configured, &handler](RpcServer& server) {
+            configured = server.RegisterMethod(
+                kExternalPoolMethod,
+                handler,
+                te::rpc::MethodOptions{
+                    .offload_to_worker = true});
+        });
+    if (!Check(configured, "register external pool method") ||
+        !Check(fixture.Healthy(), "start external pool server")) {
+        return false;
+    }
+
+    RpcResult result{
+        RpcStatus::kConnectionClosed,
+        {}};
+    {
+        te::net::EventLoopThread client_thread(
+            nullptr,
+            "RpcServerExternalPoolClient");
+        te::net::EventLoop* client_loop =
+            client_thread.StartLoop();
+        te::rpc::EventLoopExecutor client_executor(client_loop);
+        LoopbackClient client(
+            client_loop,
+            client_executor,
+            fixture.Port(),
+            "RpcServerExternalPoolConnection");
+        if (!Check(
+                client.Connected(),
+                "connect external pool RPC client")) {
+            return false;
+        }
+
+        CallOptions call_options;
+        call_options.timeout = std::chrono::seconds{10};
+        result = te::coro::SyncWait(
+            client.Channel()->Call(
+                kExternalPoolMethod,
+                "borrowed",
+                call_options));
+        client.Close();
+        client_executor.Invalidate();
+    }
+
+    fixture.Server().Stop();
+    bool accepted_after_stop = false;
+    try {
+        external_pool.Post([&]() {
+            {
+                const std::lock_guard lock(state_mu);
+                second_probe_finished = true;
+                state_cv.notify_all();
+            }
+        });
+        accepted_after_stop = true;
+    } catch (...) {
+    }
+    const bool pool_usable_after_stop = WaitUntil(
+        [&state_mu, &state_cv, &second_probe_finished]() {
+            std::unique_lock lock(state_mu);
+            return state_cv.wait_for(
+                lock,
+                std::chrono::milliseconds{1},
+                [&second_probe_finished]() {
+                    return second_probe_finished;
+                });
+        },
+        std::chrono::seconds{10});
+    const bool first_pool_probe_finished =
+        WaitUntil(
+            [&state_mu, &first_probe_finished]() {
+                const std::lock_guard lock(state_mu);
+                return first_probe_finished;
+            },
+            std::chrono::seconds{10});
+
+    std::thread::id local_pool_thread{};
+    std::thread::id local_handler_thread{};
+    {
+        const std::lock_guard lock(state_mu);
+        local_pool_thread = pool_thread;
+        local_handler_thread = handler_thread;
+    }
+
+    return Check(
+               first_pool_probe_finished &&
+                   local_pool_thread != std::thread::id{},
+               "external pool probe did not run") &&
+           Check(
+               result.status == RpcStatus::kOk &&
+                   result.payload == "borrowed",
+               "external pool RPC failed") &&
+           Check(
+               local_handler_thread == local_pool_thread,
+               "handler did not run on the external pool") &&
+           Check(
+               accepted_after_stop && pool_usable_after_stop,
+               "server.Stop() stopped the caller-owned pool");
+}
+
+bool TestExternalWorkerPoolDrainsOnStop() {
+    TestDeadline deadline{"external pool drain on server stop"};
+    te::coro::ThreadPoolExecutor external_pool{1};
+
+    std::mutex handler_mu;
+    std::condition_variable handler_cv;
+    bool handler_started = false;
+    bool finish_requested = false;
+    bool handler_finished = false;
+    const MethodHandler handler =
+        [&](std::string payload) -> te::coro::Task<RpcResult> {
+        std::unique_lock lock(handler_mu);
+        handler_started = true;
+        handler_cv.notify_all();
+        handler_cv.wait(lock, [&finish_requested]() {
+            return finish_requested;
+        });
+        handler_finished = true;
+        lock.unlock();
+        co_return RpcResult{
+            RpcStatus::kOk,
+            std::move(payload)};
+    };
+
+    RpcServerOptions options;
+    options.worker_pool = &external_pool;
+    bool configured = true;
+    ServerFixture fixture(
+        options,
+        [&configured, &handler](RpcServer& server) {
+            configured = server.RegisterMethod(
+                kLoopStopOffloadMethod,
+                handler,
+                te::rpc::MethodOptions{
+                    .offload_to_worker = true});
+        });
+    if (!Check(
+            configured,
+            "register external-pool drain method") ||
+        !Check(
+            fixture.Healthy(),
+            "start external-pool drain server")) {
+        return false;
+    }
+
+    te::net::EventLoopThread client_thread(
+        nullptr,
+        "RpcServerExternalDrainClient");
+    te::net::EventLoop* client_loop =
+        client_thread.StartLoop();
+    te::rpc::EventLoopExecutor client_executor(client_loop);
+    LoopbackClient client(
+        client_loop,
+        client_executor,
+        fixture.Port(),
+        "RpcServerExternalDrainConnection");
+    if (!Check(
+            client.Connected(),
+            "connect external-pool drain client")) {
+        return false;
+    }
+
+    const auto channel = client.Channel();
+    CallOptions call_options;
+    call_options.timeout = std::chrono::seconds{20};
+    bool call_returned = false;
+    std::thread caller([&]() {
+        try {
+            (void)te::coro::SyncWait(
+                channel->Call(
+                    kLoopStopOffloadMethod,
+                    "drain",
+                    call_options));
+        } catch (...) {
+        }
+        call_returned = true;
+    });
+
+    const bool started = WaitUntil(
+        [&handler_mu, &handler_cv, &handler_started]() {
+            std::unique_lock lock(handler_mu);
+            return handler_cv.wait_for(
+                lock,
+                std::chrono::milliseconds{1},
+                [&handler_started]() {
+                    return handler_started;
+                });
+        },
+        std::chrono::seconds{10});
+
+    std::atomic<bool> stop_invoked{false};
+    std::atomic<bool> stop_completed{false};
+    std::atomic<bool> stop_called_outside_loop{false};
+    std::thread stopper([&]() {
+        stop_called_outside_loop.store(
+            !fixture.BaseLoop()->IsInLoopThread(),
+            std::memory_order_release);
+        stop_invoked.store(true, std::memory_order_release);
+        fixture.Server().Stop();
+        stop_completed.store(true, std::memory_order_release);
+    });
+
+    const bool stop_started = WaitUntil(
+        [&stop_invoked]() {
+            return stop_invoked.load(std::memory_order_acquire);
+        },
+        std::chrono::seconds{10});
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    {
+        const std::lock_guard lock(handler_mu);
+        finish_requested = true;
+        handler_cv.notify_all();
+    }
+
+    stopper.join();
+    caller.join();
+
+    std::atomic<bool> second_probe_finished{false};
+    bool accepted_after_stop = false;
+    try {
+        external_pool.Post([&]() {
+            second_probe_finished.store(
+                true,
+                std::memory_order_release);
+        });
+        accepted_after_stop = true;
+    } catch (...) {
+    }
+    const bool pool_usable_after_stop = accepted_after_stop &&
+        WaitUntil(
+            [&second_probe_finished]() {
+                return second_probe_finished.load(
+                    std::memory_order_acquire);
+            },
+            std::chrono::seconds{10});
+
+    bool local_handler_finished = false;
+    {
+        const std::lock_guard lock(handler_mu);
+        local_handler_finished = handler_finished;
+    }
+    const bool active_tasks_drained =
+        fixture.Server().ActiveTaskCount() == 0;
+
+    client.Close();
+    client_executor.Invalidate();
+
+    return Check(started, "external-pool drain handler did not start") &&
+           Check(
+               stop_started &&
+                   stop_called_outside_loop.load(
+                       std::memory_order_acquire),
+               "server.Stop() was not called outside the loop thread") &&
+           Check(
+               local_handler_finished,
+               "external-pool handler did not finish during Stop()") &&
+           Check(
+               stop_completed.load(std::memory_order_acquire),
+               "server.Stop() did not complete external-pool drain") &&
+           Check(
+               call_returned,
+               "external-pool RPC did not finish during Stop()") &&
+           Check(
+               active_tasks_drained,
+               "external-pool offload task remained active") &&
+           Check(
+               pool_usable_after_stop,
+               "server.Stop() stopped the caller-owned pool");
+}
+
+bool TestLoopStopWhileOffloadedHandlerRuns() {
+    TestDeadline deadline{"loop stop during offloaded handler"};
+    RpcServerOptions options;
+    options.worker_threads = 1;
+
+    std::mutex handler_mu;
+    std::condition_variable handler_cv;
+    bool handler_started = false;
+    bool finish_requested = false;
+    bool handler_finished = false;
+    const MethodHandler handler =
+        [&](std::string payload) -> te::coro::Task<RpcResult> {
+        std::unique_lock lock(handler_mu);
+        handler_started = true;
+        handler_cv.notify_all();
+        handler_cv.wait(lock, [&finish_requested]() {
+            return finish_requested;
+        });
+        handler_finished = true;
+        lock.unlock();
+        co_return RpcResult{
+            RpcStatus::kOk,
+            std::move(payload)};
+    };
+
+    bool configured = true;
+    ServerFixture fixture(
+        options,
+        [&configured, &handler](RpcServer& server) {
+            configured = server.RegisterMethod(
+                kLoopStopOffloadMethod,
+                handler,
+                te::rpc::MethodOptions{
+                    .offload_to_worker = true});
+        });
+    if (!Check(configured, "register loop-stop method") ||
+        !Check(fixture.Healthy(), "start loop-stop server")) {
+        return false;
+    }
+
+    te::net::EventLoopThread client_thread(
+        nullptr,
+        "RpcServerLoopStopClient");
+    te::net::EventLoop* client_loop =
+        client_thread.StartLoop();
+    te::rpc::EventLoopExecutor client_executor(client_loop);
+    LoopbackClient client(
+        client_loop,
+        client_executor,
+        fixture.Port(),
+        "RpcServerLoopStopConnection");
+    if (!Check(client.Connected(), "connect loop-stop RPC client")) {
+        return false;
+    }
+
+    const auto channel = client.Channel();
+    CallOptions call_options;
+    call_options.timeout = std::chrono::seconds{20};
+    bool call_returned = false;
+    std::thread caller([&]() {
+        try {
+            (void)te::coro::SyncWait(
+                channel->Call(
+                    kLoopStopOffloadMethod,
+                    "stop race",
+                    call_options));
+        } catch (...) {
+        }
+        call_returned = true;
+    });
+
+    const bool started = WaitUntil(
+        [&handler_mu, &handler_cv, &handler_started]() {
+            std::unique_lock lock(handler_mu);
+            return handler_cv.wait_for(
+                lock,
+                std::chrono::milliseconds{1},
+                [&handler_started]() {
+                    return handler_started;
+                });
+        },
+        std::chrono::seconds{10});
+
+    std::atomic<bool> stop_invoked{false};
+    std::atomic<bool> stop_completed{false};
+    std::atomic<bool> stop_called_outside_loop{false};
+    std::thread stopper([&]() {
+        stop_called_outside_loop.store(
+            !fixture.BaseLoop()->IsInLoopThread(),
+            std::memory_order_release);
+        stop_invoked.store(true, std::memory_order_release);
+        fixture.Server().Stop();
+        stop_completed.store(true, std::memory_order_release);
+    });
+
+    const bool stop_started = WaitUntil(
+        [&stop_invoked]() {
+            return stop_invoked.load(std::memory_order_acquire);
+        },
+        std::chrono::seconds{10});
+    {
+        const std::lock_guard lock(handler_mu);
+        finish_requested = true;
+        handler_cv.notify_all();
+    }
+
+    stopper.join();
+    caller.join();
+    const bool server_disconnected = WaitUntil(
+        [&client]() { return client.Channel() == nullptr; },
+        std::chrono::seconds{10});
+
+    bool local_handler_finished = false;
+    {
+        const std::lock_guard lock(handler_mu);
+        local_handler_finished = handler_finished;
+    }
+    const bool local_stop_completed =
+        stop_completed.load(std::memory_order_acquire);
+    const bool active_tasks_drained =
+        fixture.Server().ActiveTaskCount() == 0;
+
+    client.Close();
+    client_executor.Invalidate();
+
+    return Check(started, "offloaded stop-race handler did not start") &&
+           Check(
+               stop_started &&
+                   stop_called_outside_loop.load(
+                       std::memory_order_acquire),
+               "server.Stop() was not called outside the loop thread") &&
+           Check(
+               server_disconnected,
+               "server.Stop() did not invalidate/close the IO loop path") &&
+           Check(
+               local_handler_finished,
+               "offloaded handler did not finish after loop stop") &&
+           Check(
+               local_stop_completed,
+               "server.Stop() hung while switching back to a dead loop") &&
+           Check(
+               call_returned,
+               "blocked RPC did not finish after loop stop") &&
+           Check(
+               active_tasks_drained,
+               "loop-stop offload task remained active");
+}
+
 bool TestMultiIoThreadStress() {
     TestDeadline deadline{"multi-IO-thread stress"};
     RpcServerOptions options;
@@ -861,6 +1755,18 @@ int main() {
          TestUnknownMethodAndExceptionIsolation},
         {"AsyncExceptionIsolation",
          TestAsyncExceptionIsolation},
+        {"OffloadedSlowRpcDoesNotBlockSameLoop",
+         TestOffloadedSlowRpcDoesNotBlockSameLoop},
+        {"OffloadedExceptionsAreIsolated",
+         TestOffloadedExceptionsAreIsolated},
+        {"StoppedWorkerPoolFailsOffload",
+         TestStoppedWorkerPoolFailsOffload},
+        {"ExternalWorkerPoolIsBorrowed",
+         TestExternalWorkerPoolIsBorrowed},
+        {"ExternalWorkerPoolDrainsOnStop",
+         TestExternalWorkerPoolDrainsOnStop},
+        {"LoopStopWhileOffloadedHandlerRuns",
+         TestLoopStopWhileOffloadedHandlerRuns},
         {"MultiIoThreadStress", TestMultiIoThreadStress},
     };
 

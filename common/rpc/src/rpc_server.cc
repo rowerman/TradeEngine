@@ -1,6 +1,7 @@
 #include "te/rpc/rpc_server.h"
 
 #include "te/coro/async_scope.h"
+#include "te/coro/executor.h"
 #include "te/coro/sync_wait.h"
 #include "te/coro/task.h"
 #include "te/net/buffer.h"
@@ -19,14 +20,116 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
 namespace te::rpc {
 namespace {
 
+struct MethodEntry {
+    MethodHandler handler;
+    MethodOptions options;
+};
+
 struct MethodRegistry {
-    std::unordered_map<std::uint32_t, MethodHandler> methods;
+    std::unordered_map<std::uint32_t, MethodEntry> methods;
+};
+
+enum class SwitchBackOutcome {
+    kResumedOnLoop,
+    kDropped,
+};
+
+struct SwitchBackState {
+    void Complete(SwitchBackOutcome outcome) noexcept {
+        std::coroutine_handle<> continuation;
+        {
+            const std::lock_guard lock(mu_);
+            if (completed_) {
+                return;
+            }
+            completed_ = true;
+            resumed_on_loop_ =
+                outcome == SwitchBackOutcome::kResumedOnLoop;
+
+            if (posting_thread_ == std::this_thread::get_id()) {
+                completed_in_await_ = true;
+                return;
+            }
+
+            if (suspended_) {
+                suspended_ = false;
+                continuation = continuation_;
+                continuation_ = {};
+            }
+        }
+        if (continuation) {
+            continuation.resume();
+        }
+    }
+
+    std::mutex mu_;
+    std::thread::id posting_thread_{};
+    std::coroutine_handle<> continuation_{};
+    bool suspended_{false};
+    bool completed_{false};
+    bool completed_in_await_{false};
+    bool resumed_on_loop_{false};
+};
+
+class SwitchBackToLoopAwaiter {
+public:
+    SwitchBackToLoopAwaiter(
+        std::weak_ptr<LoopAlive> io_loop_alive,
+        std::shared_ptr<SwitchBackState> state)
+        : io_loop_alive_(std::move(io_loop_alive)),
+          state_(std::move(state)) {}
+
+    [[nodiscard]] bool await_ready() const noexcept {
+        return false;
+    }
+
+    bool await_suspend(
+        std::coroutine_handle<> continuation) noexcept {
+        const auto state = state_;
+        {
+            const std::lock_guard lock(state->mu_);
+            state->posting_thread_ =
+                std::this_thread::get_id();
+            state->continuation_ = continuation;
+            state->suspended_ = true;
+        }
+
+        const bool posted = EventLoopExecutor::TryPost(
+            io_loop_alive_,
+            [state]() noexcept {
+                state->Complete(
+                    SwitchBackOutcome::kResumedOnLoop);
+            },
+            [state]() noexcept {
+                state->Complete(SwitchBackOutcome::kDropped);
+            });
+        if (!posted) {
+            state->Complete(SwitchBackOutcome::kDropped);
+        }
+
+        const std::lock_guard lock(state->mu_);
+        if (state->completed_in_await_) {
+            return false;
+        }
+        state->posting_thread_ = {};
+        return true;
+    }
+
+    [[nodiscard]] bool await_resume() const noexcept {
+        const std::lock_guard lock(state_->mu_);
+        return state_->resumed_on_loop_;
+    }
+
+private:
+    std::weak_ptr<LoopAlive> io_loop_alive_;
+    std::shared_ptr<SwitchBackState> state_;
 };
 
 bool SendResponseSafely(
@@ -52,47 +155,60 @@ bool SendResponseSafely(
 te::coro::Task<void> DispatchRequest(
     std::shared_ptr<RpcChannel> channel,
     std::shared_ptr<const MethodRegistry> registry,
-    const MethodHandler* handler,
+    const MethodEntry* method,
     std::string payload,
-    RpcFrameHeader header) {
+    RpcFrameHeader header,
+    te::coro::Executor* worker_executor,
+    std::weak_ptr<LoopAlive> io_loop_alive) {
     (void)registry;
     const bool enable_crc32c = HasCrc32c(header.flags);
+    const bool offload =
+        method->options.offload_to_worker &&
+        worker_executor != nullptr;
+    bool on_worker = false;
+    std::shared_ptr<SwitchBackState> switch_state;
+    RpcResult result{
+        RpcStatus::kInternalError,
+        {}};
+
     try {
-        RpcResult result =
-            co_await (*handler)(std::move(payload));
-        (void)SendResponseSafely(
-            channel,
-            header.req_id,
-            header.method_id,
-            result.status,
-            result.payload,
-            enable_crc32c);
+        if (offload) {
+            switch_state =
+                std::make_shared<SwitchBackState>();
+            co_await te::coro::SwitchTo(*worker_executor);
+            on_worker = true;
+        }
+        result = co_await method->handler(std::move(payload));
     } catch (const std::exception& error) {
         std::fprintf(
             stderr,
             "RpcServer method %u threw an exception: %s\n",
             static_cast<unsigned>(header.method_id),
             error.what());
-        (void)SendResponseSafely(
-            channel,
-            header.req_id,
-            header.method_id,
-            RpcStatus::kInternalError,
-            {},
-            enable_crc32c);
     } catch (...) {
         std::fprintf(
             stderr,
             "RpcServer method %u threw an unknown exception\n",
             static_cast<unsigned>(header.method_id));
-        (void)SendResponseSafely(
-            channel,
-            header.req_id,
-            header.method_id,
-            RpcStatus::kInternalError,
-            {},
-            enable_crc32c);
     }
+
+    if (on_worker) {
+        const bool resumed_on_loop =
+            co_await SwitchBackToLoopAwaiter{
+                std::move(io_loop_alive),
+                std::move(switch_state)};
+        if (!resumed_on_loop) {
+            co_return;
+        }
+    }
+
+    (void)SendResponseSafely(
+        channel,
+        header.req_id,
+        header.method_id,
+        result.status,
+        result.payload,
+        enable_crc32c);
 }
 
 }  // namespace
@@ -103,7 +219,18 @@ public:
         te::net::EventLoop* loop,
         const te::net::InetAddress& listen_addr,
         RpcServerOptions options)
-        : loop_(loop),
+        : owned_worker_pool_(
+              options.worker_pool == nullptr &&
+                      options.worker_threads > 0
+                  ? std::make_unique<
+                        te::coro::ThreadPoolExecutor>(
+                        options.worker_threads)
+                  : nullptr),
+          worker_pool_(
+              options.worker_pool != nullptr
+                  ? options.worker_pool
+                  : owned_worker_pool_.get()),
+          loop_(loop),
           listen_addr_(listen_addr),
           options_(std::move(options)),
           server_(std::make_unique<te::net::TcpServer>(
@@ -138,7 +265,8 @@ public:
 
     bool RegisterMethod(
         std::uint32_t method_id,
-        MethodHandler handler) {
+        MethodHandler handler,
+        MethodOptions method_options) {
         if (!handler) {
             return false;
         }
@@ -148,7 +276,11 @@ public:
             return false;
         }
         const auto result =
-            methods_.emplace(method_id, std::move(handler));
+            methods_.emplace(
+                method_id,
+                MethodEntry{
+                    std::move(handler),
+                    method_options});
         if (!result.second) {
             return false;
         }
@@ -208,6 +340,9 @@ public:
         }
         InvalidateExecutors();
         DestroyServer();
+        if (owned_worker_pool_) {
+            owned_worker_pool_->Stop();
+        }
         {
             const std::lock_guard lock(local_addr_mu_);
             local_addr_ = listen_addr_;
@@ -348,13 +483,18 @@ private:
             }
 
             auto registry = RegistryForNewConnection();
+            const auto io_loop_alive =
+                executor->AliveToken();
             auto channel = RpcChannel::Create(
                 conn,
                 *executor,
                 options_.max_frame_size);
             std::weak_ptr<RpcChannel> weak_channel = channel;
             channel->SetRequestHandler(
-                [this, weak_channel, registry](
+                [this,
+                 weak_channel,
+                 registry,
+                 io_loop_alive](
                     const RpcFrameHeader& header,
                     std::string_view payload) {
                     const auto active = weak_channel.lock();
@@ -363,7 +503,9 @@ private:
                             active,
                             registry,
                             header,
-                            payload);
+                            payload,
+                            worker_pool_,
+                            io_loop_alive);
                     }
                 });
             conn->SetContext(std::move(channel));
@@ -399,7 +541,9 @@ private:
         const std::shared_ptr<RpcChannel>& channel,
         const std::shared_ptr<const MethodRegistry>& registry,
         const RpcFrameHeader& header,
-        std::string_view payload) noexcept {
+        std::string_view payload,
+        te::coro::Executor* worker_executor,
+        const std::weak_ptr<LoopAlive>& io_loop_alive) noexcept {
         const bool enable_crc32c = HasCrc32c(header.flags);
         try {
             const auto method = registry->methods.find(
@@ -420,7 +564,9 @@ private:
                 registry,
                 &method->second,
                 std::string(payload),
-                header));
+                header,
+                worker_executor,
+                io_loop_alive));
         } catch (const std::exception& error) {
             std::fprintf(
                 stderr,
@@ -449,6 +595,9 @@ private:
         }
     }
 
+    std::unique_ptr<te::coro::ThreadPoolExecutor>
+        owned_worker_pool_;
+    te::coro::ThreadPoolExecutor* const worker_pool_;
     te::net::EventLoop* const loop_;
     const te::net::InetAddress listen_addr_;
     const RpcServerOptions options_;
@@ -466,7 +615,7 @@ private:
 
     std::mutex lifecycle_mu_;
     std::mutex registry_mu_;
-    std::unordered_map<std::uint32_t, MethodHandler> methods_;
+    std::unordered_map<std::uint32_t, MethodEntry> methods_;
     bool registry_frozen_{false};
     bool stopping_{false};
     std::atomic<bool> started_{false};
@@ -497,9 +646,20 @@ RpcServer::~RpcServer() = default;
 bool RpcServer::RegisterMethod(
     std::uint32_t method_id,
     MethodHandler handler) {
+    return RegisterMethod(
+        method_id,
+        std::move(handler),
+        MethodOptions{});
+}
+
+bool RpcServer::RegisterMethod(
+    std::uint32_t method_id,
+    MethodHandler handler,
+    MethodOptions method_options) {
     return impl_->RegisterMethod(
         method_id,
-        std::move(handler));
+        std::move(handler),
+        method_options);
 }
 
 bool RpcServer::Start(int* saved_errno) {

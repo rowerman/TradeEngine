@@ -1,5 +1,6 @@
 #pragma once
 
+#include "te/coro/thread_pool_executor.h"
 #include "te/net/inet_address.h"
 #include "te/rpc/rpc_channel.h"
 
@@ -17,13 +18,23 @@ namespace te::rpc {
 
 struct RpcServerOptions {
     int io_threads{0};
+    // A caller-provided pool takes precedence and must outlive the server.
+    // Otherwise a positive count creates an internal pool owned by the server.
+    te::coro::ThreadPoolExecutor* worker_pool{nullptr};
+    std::size_t worker_threads{0};
     std::size_t max_frame_size{kMaxFrameSize};
     bool reuse_port{false};
     std::string name{"te_rpc_server"};
 };
 
-// Handlers may be invoked concurrently across server IO threads and must be
-// safe for concurrent calls.
+struct MethodOptions {
+    // Offloading requires a configured worker pool; without one the method
+    // runs on the connection's IO thread.
+    bool offload_to_worker{false};
+};
+
+// Handlers may be invoked concurrently across server IO threads or workers
+// and must be safe for concurrent calls.
 using MethodHandler =
     std::function<te::coro::Task<RpcResult>(std::string payload)>;
 
@@ -42,6 +53,10 @@ public:
     [[nodiscard]] bool RegisterMethod(
         std::uint32_t method_id,
         MethodHandler handler);
+    [[nodiscard]] bool RegisterMethod(
+        std::uint32_t method_id,
+        MethodHandler handler,
+        MethodOptions method_options);
 
     // Non-fatal and idempotent. A failed bind/listen leaves the server
     // unstarted and allows registration and Start() to be retried.
