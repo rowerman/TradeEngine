@@ -31,7 +31,7 @@
 - **文件位置**：`include/te/rpc/codec.h`、`src/codec.cc`
 - **测试验收**：覆盖粘包、半包、超限包立即断连、比特翻转校验失败与零多余 string 分配。
 
-### [ ] F1.2 `EventLoopExecutor`（含 `LoopAlive` `weak_ptr` 守卫）与 `AsyncSleep`
+### [x] F1.2 `EventLoopExecutor`（含 `LoopAlive` `weak_ptr` 守卫）与 `AsyncSleep`
 
 - **目标**：将 `te::net::EventLoop::QueueInLoop` 适配为 `te::coro::Executor`，内置 **`LoopAlive { std::mutex mu; bool alive; EventLoop* loop; }`** 守卫——`Post()` 持锁判活并调用 `QueueInLoop()` 且包裹 **RAII `DropGuard`**（未执行析构时触发 `kLoopStopped`），停机遵循 **`Invalidate() → 排空 pending_functors_ → Quit()`**；自封装 `AsyncSleep`（取消经 `EventLoopExecutor::Post` 切回原 IO 线程并调用 `loop->Cancel(timer_id)` 清理定时器）。
 - **文件位置**：`include/te/rpc/event_loop_executor.h`、`src/event_loop_executor.cc`
