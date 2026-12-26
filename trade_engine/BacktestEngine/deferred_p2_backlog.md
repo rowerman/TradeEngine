@@ -53,3 +53,7 @@
 - [ ] **F2.4 / `emplace_back` 异常时快速退出**：在 `workers.emplace_back(worker)` 的 `catch (...)` 中设置 `failed.store(true, std::memory_order_relaxed)` 让已启动 worker 尽快退出。
 - [ ] **F2.4 / `RunPortfolioSweep` 重载与 `nullptr` 歧义**：文档注明两个重载在传入无类型 `nullptr` 时需显式构造空 `std::function`。
 - [ ] **F2.4 / `parameter_sweep_test.cc` 额外覆盖**：补充 `num_threads > params.size()`、非空 `configs` 配空 `runner`、覆盖全部 `HashPayload` 事件分支。
+
+## Phase 3（F3.1 – F3.4）
+
+- [ ] **F3.1 / `PerformanceAnalyzer` 小项与测试补充**：在头文件注释明确负/非有限 `risk_free_rate_annual` 会归零；`annual_return` 显式加 `start_equity > 0.0` 判断；防范极小 denormal `annualization_factor` 导致 `rf_daily` 溢出；移除未使用的 `<cstdint>`；补充 2 点曲线、负权益、负换手额、`±inf` 配置测试。

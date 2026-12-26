@@ -83,7 +83,7 @@
 
 ## Phase 3：绩效归因、报告导出与示例策略
 
-### [ ] F3.1 `PerformanceAnalyzer`（严格数学口径）
+### [x] F3.1 `PerformanceAnalyzer`（严格数学口径）
 
 - **目标**：冻结 `rf`、年化因子 `252`、Sortino 下行偏差（**分母为总样本数 `N`**）、`MDD == 0` 时 `Calmar = 0.0` 及双边换手率分母 `2 * mean_equity`；Non-goal 标注不含动态分红复权。
 - **文件位置**：`include/backtest/performance_analyzer.h`、`src/performance_analyzer.cc`

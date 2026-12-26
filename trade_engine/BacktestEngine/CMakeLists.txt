@@ -39,6 +39,7 @@ add_library(
     src/slippage_model.cc
     src/portfolio.cc
     src/parameter_sweep.cc
+    src/performance_analyzer.cc
 )
 add_library(backtest::engine ALIAS backtest_engine)
 
