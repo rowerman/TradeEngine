@@ -93,7 +93,7 @@ struct CancelChildRequest {
 struct ExecutionReport {
   ChildOrderId child_id{};
   OrderId exchange_order_id{};
-  TradeId trade_id{};  // Meaningful for kFill; 0 otherwise.
+  TradeId trade_id{};  // Must be non-zero for kFill; 0 otherwise.
   ReportKind kind{ReportKind::kAck};
   Price exec_price{};
   Qty exec_qty{};

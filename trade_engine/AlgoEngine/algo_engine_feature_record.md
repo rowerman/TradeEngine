@@ -31,7 +31,7 @@
 - **文件位置**：`include/algo/parent_order_manager.h`、`src/parent_order_manager.cc`
 - **测试验收**：覆盖所有合法/非法转移、买单零股拦截、卖单零股尾单与 `SendNewOrder == false` 回滚。
 
-### [ ] F1.2 `ChildOrderTracker`（`trade_id` 幂等 / `CancelReject` / 延迟撤单）
+### [x] F1.2 `ChildOrderTracker`（`trade_id` 幂等 / `CancelReject` / 延迟撤单）
 
 - **目标**：无 `cum_qty` 协议下使用 `(child_id, trade_id)` 幂等去重并交叉校验 `leaves_qty`；实现 `kCancelReject` 回退 `kLive`（已全成保持 `kFilled`）；`kPendingNew` 阶段撤单置 `cancel_pending_ack = true`，待 `kAck` 回填 `order_id` 后自动补发撤单。
 - **文件位置**：`include/algo/child_order_tracker.h`、`src/child_order_tracker.cc`
