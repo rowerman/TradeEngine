@@ -101,7 +101,7 @@
 - **文件位置**：`include/backtest/walk_forward.h`、`src/walk_forward.cc`
 - **测试验收**：窗口间零时间戳重叠与零数据泄露。
 
-### [ ] F3.4 内置示例策略（双均线 + L2 盘口失衡）
+### [x] F3.4 内置示例策略（双均线 + L2 盘口失衡）
 
 - **目标**：两个完整策略分别验证 Bar 与 L2 撮合链路。
 - **文件位置**：`include/backtest/examples/`、`tests/example_strategies_test.cc`

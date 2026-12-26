@@ -51,3 +51,12 @@ add_backtest_test(backtest_parameter_sweep_test parameter_sweep_test.cc)
 add_backtest_test(backtest_performance_analyzer_test performance_analyzer_test.cc)
 add_backtest_test(backtest_report_exporter_test report_exporter_test.cc)
 add_backtest_test(backtest_walk_forward_test walk_forward_test.cc)
+add_backtest_test(
+  backtest_example_strategies_test
+  example_strategies_test.cc
+)
+target_include_directories(
+  backtest_example_strategies_test
+  PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+)
