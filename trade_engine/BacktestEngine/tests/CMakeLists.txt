@@ -61,6 +61,28 @@ target_include_directories(
     "${CMAKE_CURRENT_SOURCE_DIR}/../src"
 )
 
+add_executable(backtest_bench bench/backtest_bench.cc)
+target_compile_features(backtest_bench PRIVATE cxx_std_20)
+target_include_directories(
+  backtest_bench
+  PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+)
+target_link_libraries(
+  backtest_bench
+  PRIVATE
+    backtest::engine
+    Threads::Threads
+)
+target_compile_options(
+  backtest_bench
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
 option(
   BACKTEST_ENABLE_MATCHCORE_CROSS_CHECK
   "Build optional matchcore cross-check test"

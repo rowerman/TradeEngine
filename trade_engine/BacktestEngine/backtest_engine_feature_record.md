@@ -117,7 +117,7 @@
 - **文件位置**：`trade_engine/BacktestEngine/tests/cross_check_test.cc`
 - **测试验收**：全部成交价格、数量与净值守恒 100% 吻合。
 
-### [ ] F4.2 百万级 Tick 吞吐基准测试
+### [x] F4.2 百万级 Tick 吞吐基准测试
 
 - **目标**：Release `-O3` 测单核 Tick/sec 吞吐（目标 `>= 1M/s`）与 4 核 `ParameterSweep` 加速比。
 - **文件位置**：`trade_engine/BacktestEngine/tests/bench/backtest_bench.cc`

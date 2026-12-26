@@ -64,3 +64,4 @@
 ## Phase 4（F4.1 – F4.3）
 
 - [ ] **F4.1 / `cross_check_test.cc` 与 CMake 增强**：断言 `book.Process()` 返回值与 FOK 拒单/IOC 撤单事件；校验 `l2_fills` 价格优先级单调性；校验 `kMarket`/`kIOC`/`kFOK` 在双方均未挂单；真实费率测试显式断言 `total_fees > 0`；当 `BACKTEST_ENABLE_MATCHCORE_CROSS_CHECK=ON` 但缺少 `MatchEngine/CMakeLists.txt` 时改为 `FATAL_ERROR`。
+- [ ] **F4.2 / `backtest_bench.cc` 小项**：checksum 不匹配时不提前 `break`（避免打印相同前缀）；补充含实际成交/多挂单场景与 warmup/median；校验 `!resting_alive || replay_count != dataset.Size()` 返回非零；显式 `#include <cstddef>`；macOS/BSD 下 `ru_maxrss` 单位保护。
