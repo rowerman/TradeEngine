@@ -71,7 +71,7 @@
 - **文件位置**：`include/algo/executors/pov_executor.h`、`src/executors/pov_executor.cc`
 - **测试验收**：注入自身大额成交验证零正反馈加单；突发脉冲成交下严格扣除在途活跃量。
 
-### [ ] F2.4 `IcebergExecutor`（隐藏总量与被动补单）
+### [x] F2.4 `IcebergExecutor`（隐藏总量与被动补单）
 
 - **目标**：任一时刻最大暴露在途量 ≤ `display_qty`，支持随机露单量抖动与最大补单轮次限制。
 - **文件位置**：`include/algo/executors/iceberg_executor.h`、`src/executors/iceberg_executor.cc`
