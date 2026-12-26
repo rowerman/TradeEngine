@@ -188,6 +188,25 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     )
 endif()
 
+add_executable(
+    te_rpc_bench
+    bench/rpc_bench.cc
+)
+set_target_properties(
+    te_rpc_bench
+    PROPERTIES CXX_EXTENSIONS OFF
+)
+target_link_libraries(
+    te_rpc_bench
+    PRIVATE te::rpc
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(
+        te_rpc_bench
+        PRIVATE -Wall -Wextra -Wpedantic -Werror
+    )
+endif()
+
 if(TE_RPC_ENABLE_TSAN
    AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
    AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")

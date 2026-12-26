@@ -121,7 +121,7 @@
 - **文件位置**：`common/rpc/tests/cluster_fault_test.cc`
 - **测试验收**：健康节点成功率与 P99 稳定，故障节点恢复无残留连接。
 
-### [ ] F4.3 `te::rpc` 吞吐与尾延迟基准测试
+### [x] F4.3 `te::rpc` 吞吐与尾延迟基准测试
 
 - **目标**：Release `-O3` 测 1/4 线程、`c=1/16/64`、256B/4KB QPS 与 P50/P99/P99.9 RTT；与 `RaftKV` 基线参考对比时明确标注 Protobuf/IEEE CRC32 与裸载荷差异。
 - **文件位置**：`common/rpc/tests/bench/rpc_bench.cc`
