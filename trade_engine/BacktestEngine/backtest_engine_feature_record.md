@@ -123,7 +123,7 @@
 - **文件位置**：`trade_engine/BacktestEngine/tests/bench/backtest_bench.cc`
 - **测试验收**：产出定量吞吐与内存报告。
 
-### [ ] F4.3 全量单元测试与 Sanitizer 验收
+### [x] F4.3 全量单元测试与 Sanitizer 验收
 
 - **目标**：Debug、ASan+UBSan 及 `ParameterSweep` TSan 全量通过。
 - **文件位置**：`trade_engine/BacktestEngine/tests/`
