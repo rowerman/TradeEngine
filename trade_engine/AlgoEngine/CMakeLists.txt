@@ -26,6 +26,7 @@ add_library(
   algo_engine
   STATIC
     src/algo_engine.cc
+    src/chase_policy.cc
     src/child_order_tracker.cc
     src/executors/iceberg_executor.cc
     src/executors/pov_executor.cc

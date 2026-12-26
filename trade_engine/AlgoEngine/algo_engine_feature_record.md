@@ -87,7 +87,7 @@
 - **文件位置**：`include/algo/executors/sniper_executor.h`、`src/executors/sniper_executor.cc`
 - **测试验收**：优于限价精准触发 `kIOC`；不满足限价保持静默。
 
-### [ ] F3.2 动态追价阶梯（`ChasePolicy`）
+### [x] F3.2 动态追价阶梯（`ChasePolicy`）
 
 - **目标**：`Passive` → `Mid` → `Cross` 三级追价，强制经 `FloorPriceToTick`/`CeilPriceToTick` 对齐并严格受 `limit_price` 与涨跌停约束。
 - **文件位置**：`include/algo/chase_policy.h`、`src/chase_policy.cc`
