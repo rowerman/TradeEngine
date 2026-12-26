@@ -121,7 +121,7 @@
 - **文件位置**：`trade_engine/AlgoEngine/tests/bench/algo_quality_bench.cc`
 - **测试验收**：输出定量 TCA 与延迟对比报告。
 
-### [ ] F4.3 `gateway::protocol` 薄适配器与端到端联调
+### [x] F4.3 `gateway::protocol` 薄适配器与端到端联调
 
 - **目标**：链接 `gateway::protocol`（不改 `gateway` 源码），在回环 mock server 下验证 `order_id` 回填、无 `cum_qty` 推算与 `RejectMessage(kCancelOrder)` 映射。
 - **文件位置**：`trade_engine/AlgoEngine/tests/integration/gateway_adapter_test.cc`

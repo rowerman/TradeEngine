@@ -37,3 +37,42 @@ add_algo_test(algo_risk_guard_test risk_guard_test.cc)
 add_algo_test(algo_execution_metrics_test execution_metrics_test.cc)
 add_algo_test(algo_invariant_fuzz_test invariant_fuzz_test.cc)
 add_algo_test(algo_quality_bench bench/algo_quality_bench.cc)
+
+# The standalone AlgoEngine build does not include gateway targets, while a
+# root build already defines gateway::protocol when gateway is enabled. Add the
+# headers-only gateway project without its tests/other targets otherwise.
+if(NOT TARGET gateway::protocol)
+  set(_algo_saved_build_testing "${BUILD_TESTING}")
+  set(BUILD_TESTING OFF)
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../gateway"
+    "${CMAKE_BINARY_DIR}/_deps/gateway"
+    EXCLUDE_FROM_ALL
+  )
+  set(BUILD_TESTING "${_algo_saved_build_testing}")
+  unset(_algo_saved_build_testing)
+endif()
+
+if(TARGET gateway::protocol)
+  add_executable(
+    algo_gateway_adapter_test
+    integration/gateway_adapter_test.cc
+  )
+  target_compile_features(algo_gateway_adapter_test PRIVATE cxx_std_20)
+  target_link_libraries(
+    algo_gateway_adapter_test
+    PRIVATE
+      algo::engine
+      gateway::protocol
+      GTest::gtest_main
+  )
+  target_compile_options(
+    algo_gateway_adapter_test
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+  gtest_discover_tests(algo_gateway_adapter_test)
+endif()
