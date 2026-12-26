@@ -109,7 +109,7 @@
 
 ## Phase 4：不变量压测、基准与联调验收
 
-### [ ] F4.1 100,000 事件随机竞态不变量 Fuzz 测试
+### [x] F4.1 100,000 事件随机竞态不变量 Fuzz 测试
 
 - **目标**：随机注入部分成交、先成后撤、`kCancelReject`、重复 `trade_id`、乱序回报、`SendNewOrder == false` 与 `kPendingNew` 撤单。
 - **文件位置**：`trade_engine/AlgoEngine/tests/invariant_fuzz_test.cc`
