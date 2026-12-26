@@ -25,7 +25,7 @@
 
 ## Phase 1：多源数据加载与撮合约束
 
-### [ ] F1.1 多源历史数据读取器（CSV / 二进制 / `trading::IDailyBarSource` 适配）
+### [x] F1.1 多源历史数据读取器（CSV / 二进制 / `trading::IDailyBarSource` 适配）
 
 - **目标**：实现 CSV 与定长二进制读取器；适配器严格对接实际接口 **`trading::IDailyBarSource`**（`stock_code <-> SymbolId` 映射表 + `trade_date -> 收盘 ts_ns` 转换，不改 `FeedHub` 源码）。
 - **文件位置**：`include/backtest/data_feed.h`、`src/csv_feed.cc`、`src/binary_tick_feed.cc`、`src/daily_bar_adapter.cc`

@@ -1,0 +1,25 @@
+# BacktestEngine Deferred P2 Backlog
+
+记录 `Gemini Helium (High)` 独立审查中发现但不阻塞当前 Feature 提交的 **P2** 改进项，待全部阶段完成后一并处理与回归验证。
+
+## Phase 0（F0.1 / F0.2）
+
+- [ ] **F0.1 / CMakePresets 可移植性**：`CMakePresets.json` 的 `CMAKE_TOOLCHAIN_FILE` 假设环境变量 `VCPKG_ROOT` 已定义（与 `AlgoEngine/CMakePresets.json` 保持一致）。如后续需要在无 `VCPKG_ROOT` 环境中配置，可增加 fallback 或说明。
+- [ ] **F0.1 / `$<INSTALL_INTERFACE:include>`**：`CMakeLists.txt` 声明了 install interface 但暂无对应 `install()`/export 规则（与 `AlgoEngine/CMakeLists.txt` 保持一致）。如需打包安装时再补齐。
+- [ ] **F0.2 / `IStrategyContext` 只读账户视图**：补充 `AvailableCash()`、`SellableQty(symbol)`、`TotalQty(symbol)`、`TotalEquity()` 等只读查询接口（与 F2.3 `SimPortfolio` 集成时统一落地）。
+- [ ] **F0.2 / `sizeof(Event)` 与堆交换开销**：`kMaxBookDepth = 10` 后内联 `sizeof(Event) == 376B`。后续 F4.2 吞吐压测（目标 `>= 1M/s`）若发现堆 sift 拷贝成为瓶颈，考虑 `EventQueue::Reserve()` 或将 `BookSnapshotEvent` 改为外置池句柄。
+- [ ] **F0.2 / `PriorityForPayload` 防误配辅助函数**：提供 `PriorityForPayload(const EventPayload&)` 或 typed `Push` 重载，避免生产调用点把 `payload` 与错误 `EventPriority` 配对。
+- [ ] **F0.2 / `OrderUpdateEvent` 字段与终态语义**：补充 `side`（或 `price`/`avg_fill_price`）并明确终态 `kCancelled`/`kRejected` 下 `leaves_qty` 语义约定。
+- [ ] **F0.2 / `RejectReason` 与 `trading::RejectReason` 对齐**：当前 `backtest::RejectReason` 的命名与枚举值与 `trading_common/events.h` 中的 `trading::RejectReason` 不同，F4.1 与 `matchcore` 交叉校验时需显式映射或统一。
+- [ ] **F0.2 / 测试小项**：`MockStrategyContext::SubmitOrder` 可同步覆盖 `stored.submit_ts_ns = now_ns` 以镜像契约；`DefaultCallbacksAllowMinimalStrategy` 可顺带调用 `OnPreOpen`。
+- [ ] **F0.2 / 日内涨跌停状态来源**：`BookSnapshotEvent` 与 `TradeTickEvent` 不携带 `limit_up`/`limit_down`，后续在 F1.4 中确认由 symbol metadata / 日切状态统一维护。
+
+## Phase 1（F1.1 – F1.4）
+
+- [ ] **F1.1 / `DailyBarSourceAdapter::source_` 生命周期注释**：在 `data_feed.h` 中显式注明非拥有引用 `source` 必须长于适配器。
+- [ ] **F1.1 / `BinaryTickRecord` 端序静态断言或措辞**：增加 `static_assert(std::endian::native == std::endian::little)` 或将注释明确为 host-endian。
+- [ ] **F1.1 / `CsvBarFeed` 消除逐行堆分配**：将 `SplitFields` 改为固定 `std::array<std::string_view, 10>`，并复用成员缓冲 `line_buf_`。
+- [ ] **F1.1 / `SymbolCodeMap` 异常安全与透明查找**：`Register()` 在 `code_to_id_.emplace` 抛出时回滚 `id_to_code_`；`FindSymbolId()` 改用 C++20 透明哈希避免 `std::string` 临时分配。
+- [ ] **F1.1 / `DailyBarSourceAdapter` 校验 `bar.stock_code`**：跳过 `bar.stock_code != stock_code_` 的记录，对齐 `FeedHub` importer。
+- [ ] **F1.1 / `WriteBinaryTickFile` 批量写入**：检查字节数溢出后一次性 `out.write(records.data(), ...)` 提升大数据集写入速度。
+- [ ] **F1.1 / `data_feed_test.cc` 额外边界测试与显式 include**：补充 `nan`/`inf`/`-inf`、`kFixedPoint` 溢出、11 列尾随逗号测试及显式 `#include <type_traits>`/`<variant>`。

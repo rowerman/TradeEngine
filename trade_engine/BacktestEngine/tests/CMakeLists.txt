@@ -22,6 +22,7 @@ endfunction()
 
 add_backtest_test(backtest_smoke_test smoke_test.cc)
 add_backtest_test(backtest_event_queue_test event_queue_test.cc)
+add_backtest_test(backtest_data_feed_test data_feed_test.cc)
 target_include_directories(
   backtest_event_queue_test
   PRIVATE

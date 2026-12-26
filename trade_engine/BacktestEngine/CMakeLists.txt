@@ -26,6 +26,9 @@ add_library(
   backtest_engine
   STATIC
     src/version.cc
+    src/csv_feed.cc
+    src/binary_tick_feed.cc
+    src/daily_bar_adapter.cc
 )
 add_library(backtest::engine ALIAS backtest_engine)
 
