@@ -115,7 +115,7 @@
 - **文件位置**：`common/rpc/tests/race_stress_test.cc`
 - **测试验收**：TSan + ASan 零告警、零挂起、零泄漏。
 
-### [ ] F4.2 多节点故障转移与背压集成测试
+### [x] F4.2 多节点故障转移与背压集成测试
 
 - **目标**：3 节点模拟宕机、慢阻塞与 10× 突发流量，验证熔断、均衡与 TCP 滞回背压协同。
 - **文件位置**：`common/rpc/tests/cluster_fault_test.cc`
