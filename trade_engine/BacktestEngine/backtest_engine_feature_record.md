@@ -8,7 +8,7 @@
 
 ## Phase 0：工程脚手架与策略同构契约
 
-### [ ] F0.1 初始化 `trade_engine/BacktestEngine` CMake 工程
+### [x] F0.1 初始化 `trade_engine/BacktestEngine` CMake 工程
 
 - **目标**：搭建 `backtest_engine`（`STATIC`，alias `backtest::engine`），`target_compile_features(... PUBLIC cxx_std_20)`，仅单向链接 **`trading_common::trading_common`**；配置 `-Wall -Wextra -Wpedantic -Werror` 及 ASan/UBSan 预设。
 - **文件位置**：`trade_engine/BacktestEngine/CMakeLists.txt`、`include/backtest/`、`src/`、`tests/`

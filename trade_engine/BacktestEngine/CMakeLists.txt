@@ -1,0 +1,58 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(
+  BacktestEngine
+  VERSION 0.1.0
+  DESCRIPTION "Event-driven quantitative backtesting engine for TradeEngine"
+  LANGUAGES CXX
+)
+
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  set(CMAKE_CXX_STANDARD 20)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_CXX_EXTENSIONS OFF)
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+  include(CTest)
+endif()
+
+if(NOT TARGET trading_common::trading_common)
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../trading_common"
+    "${CMAKE_BINARY_DIR}/_deps/trading_common"
+  )
+endif()
+
+add_library(
+  backtest_engine
+  STATIC
+    src/version.cc
+)
+add_library(backtest::engine ALIAS backtest_engine)
+
+set_target_properties(backtest_engine PROPERTIES CXX_EXTENSIONS OFF)
+
+target_compile_features(backtest_engine PUBLIC cxx_std_20)
+target_include_directories(
+  backtest_engine
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(
+  backtest_engine
+  PUBLIC
+    trading_common::trading_common
+)
+target_compile_options(
+  backtest_engine
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
+
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND BUILD_TESTING)
+  find_package(GTest CONFIG REQUIRED)
+  add_subdirectory(tests)
+endif()
