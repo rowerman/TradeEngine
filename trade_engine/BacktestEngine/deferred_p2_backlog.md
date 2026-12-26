@@ -47,3 +47,6 @@
 - [ ] **F2.2 / 跨平台 64 位 `long double` cast 保护**：在 MSVC/macOS ARM64 等 64 位 `long double` 平台上，当 `raw >= kMaxPrice` 时直接返回 `INT64_MAX`。
 - [ ] **F2.2 / `slippage_model_test.cc` 额外边界测试**：补充 `ApplySlippage` 买单 `INT64_MAX` 溢出、卖单极小价位、负/非有限 `max_slippage_bps`/`fixed_bps`、`order_qty <= 0 && adv > 0`、`SnapNearInteger` 精确 tick 对齐测试。
 - [ ] **F2.2 / 头文件卫生与注释**：移除 `slippage_model.h` 未使用的 `<cmath>`；明确 `{order_qty=0, adv=0}` 返回保守上限与极大价位 `SnapNearInteger` 容差说明。
+- [ ] **F2.3 / `portfolio_test.cc` 额外覆盖**：补充 `allow_short` 多标的盈亏、部分成交后撤单、加权 `avg_cost_px`、`OnPreOpenRoll` 混合解禁与隔夜挂卖冻结测试。
+- [ ] **F2.3 / `available_cash_` 暂借与 `mark_px` 刷新**：部分买单成交前置最低佣金时避免临时借用 `available_cash_`；仓位从 `0` 重开时刷新 `mark_px`（`old_total == 0 || pos.mark_px == 0`）。
+- [ ] **F2.3 / 构造与不变量小项**：`!allow_short` 时校验 `initial_cash >= 0`；`CheckInvariants` 校验 `avg_cost_px >= 0`；清理未使用 include/alias（`<utility>`、`fixed_point.h`、`Qty`）。

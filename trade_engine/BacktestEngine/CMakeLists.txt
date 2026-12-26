@@ -35,6 +35,7 @@ add_library(
     src/bar_matcher.cc
     src/l2_queue_matcher.cc
     src/slippage_model.cc
+    src/portfolio.cc
 )
 add_library(backtest::engine ALIAS backtest_engine)
 

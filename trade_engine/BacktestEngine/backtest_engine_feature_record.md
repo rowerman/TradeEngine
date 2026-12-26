@@ -67,7 +67,7 @@
 - **文件位置**：`include/backtest/slippage_model.h`、`src/slippage_model.cc`
 - **测试验收**：下单量递增成交均价单调恶化；`ADV == 0` 不产生 `NaN`/`inf`。
 
-### [ ] F2.3 `SimPortfolio` 双重冻结账本与 T+1/T+0 日切
+### [x] F2.3 `SimPortfolio` 双重冻结账本与 T+1/T+0 日切
 
 - **目标**：同时维护 `available_cash`/`frozen_cash` 与 `total_qty`/`sellable_qty`/`frozen_sellable_qty`（防重复挂卖超卖）；默认仅做多（可配允许做空）；恒等式 `total_equity == available_cash + frozen_cash + sum(total_qty * mark_px)`。
 - **文件位置**：`include/backtest/portfolio.h`、`src/portfolio.cc`
