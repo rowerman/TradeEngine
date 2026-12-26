@@ -47,3 +47,4 @@ target_include_directories(
 )
 add_backtest_test(backtest_slippage_model_test slippage_model_test.cc)
 add_backtest_test(backtest_portfolio_test portfolio_test.cc)
+add_backtest_test(backtest_parameter_sweep_test parameter_sweep_test.cc)

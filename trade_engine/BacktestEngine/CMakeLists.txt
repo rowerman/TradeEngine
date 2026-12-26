@@ -22,6 +22,8 @@ if(NOT TARGET trading_common::trading_common)
   )
 endif()
 
+find_package(Threads REQUIRED)
+
 add_library(
   backtest_engine
   STATIC
@@ -36,6 +38,7 @@ add_library(
     src/l2_queue_matcher.cc
     src/slippage_model.cc
     src/portfolio.cc
+    src/parameter_sweep.cc
 )
 add_library(backtest::engine ALIAS backtest_engine)
 
@@ -52,6 +55,8 @@ target_link_libraries(
   backtest_engine
   PUBLIC
     trading_common::trading_common
+  PRIVATE
+    Threads::Threads
 )
 target_compile_options(
   backtest_engine

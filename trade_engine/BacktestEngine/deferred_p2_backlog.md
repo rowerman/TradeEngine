@@ -50,3 +50,6 @@
 - [ ] **F2.3 / `portfolio_test.cc` 额外覆盖**：补充 `allow_short` 多标的盈亏、部分成交后撤单、加权 `avg_cost_px`、`OnPreOpenRoll` 混合解禁与隔夜挂卖冻结测试。
 - [ ] **F2.3 / `available_cash_` 暂借与 `mark_px` 刷新**：部分买单成交前置最低佣金时避免临时借用 `available_cash_`；仓位从 `0` 重开时刷新 `mark_px`（`old_total == 0 || pos.mark_px == 0`）。
 - [ ] **F2.3 / 构造与不变量小项**：`!allow_short` 时校验 `initial_cash >= 0`；`CheckInvariants` 校验 `avg_cost_px >= 0`；清理未使用 include/alias（`<utility>`、`fixed_point.h`、`Qty`）。
+- [ ] **F2.4 / `emplace_back` 异常时快速退出**：在 `workers.emplace_back(worker)` 的 `catch (...)` 中设置 `failed.store(true, std::memory_order_relaxed)` 让已启动 worker 尽快退出。
+- [ ] **F2.4 / `RunPortfolioSweep` 重载与 `nullptr` 歧义**：文档注明两个重载在传入无类型 `nullptr` 时需显式构造空 `std::function`。
+- [ ] **F2.4 / `parameter_sweep_test.cc` 额外覆盖**：补充 `num_threads > params.size()`、非空 `configs` 配空 `runner`、覆盖全部 `HashPayload` 事件分支。

@@ -73,7 +73,7 @@
 - **文件位置**：`include/backtest/portfolio.h`、`src/portfolio.cc`
 - **测试验收**：同持仓重复挂两笔卖单第二笔因 `sellable_qty` 不足被拒；T+1 当日买次日可卖。
 
-### [ ] F2.4 确定性并行 `ParameterSweep`
+### [x] F2.4 确定性并行 `ParameterSweep`
 
 - **目标**：多线程零拷贝共享只读 `ImmutableMarketDataset`，每 worker 独立账户与 RNG seed，结果严格按 `param_index` 归集。
 - **文件位置**：`include/backtest/parameter_sweep.h`、`src/parameter_sweep.cc`
