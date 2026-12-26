@@ -65,7 +65,7 @@
 - **文件位置**：`src/rpc_server.cc`
 - **测试验收**：50ms 阻塞慢 RPC 不阻塞同 IO 线程快 RPC（保持亚毫秒）。
 
-### [ ] F2.3 基于 `AsyncScope` 的幂等优雅停机（保持 `TcpServer` 存活至排空）
+### [x] F2.3 基于 `AsyncScope` 的幂等优雅停机（保持 `TcpServer` 存活至排空）
 
 - **目标**：停机严格按三步：① 原子 `admit_state_` 置 **`kStoppingBit`** 拒新连接（`ForceClose`）与新请求（`kOverloaded`），**并等待所有在途 `Spawn()` 准入临界区退出**（彻底消除 `stopping_` 与 `AsyncScope::Spawn()` TOCTOU）→ ② **保持 `TcpServer` 存活**并由单协程门控幂等调用 `co_await scope_.Join()` 排空在途 handler → ③ 排空后在 `loop_` 线程销毁 `TcpServer` 与定时器。
 - **文件位置**：`src/rpc_server.cc`

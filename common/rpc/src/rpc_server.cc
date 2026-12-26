@@ -215,6 +215,11 @@ te::coro::Task<void> DispatchRequest(
 
 class RpcServer::Impl final {
 public:
+    static constexpr std::uint64_t kStoppingBit =
+        std::uint64_t{1} << 63;
+    static constexpr std::uint64_t kAdmitCountMask =
+        ~kStoppingBit;
+
     Impl(
         te::net::EventLoop* loop,
         const te::net::InetAddress& listen_addr,
@@ -231,6 +236,7 @@ public:
                   ? options.worker_pool
                   : owned_worker_pool_.get()),
           loop_(loop),
+          base_executor_(loop),
           listen_addr_(listen_addr),
           options_(std::move(options)),
           server_(std::make_unique<te::net::TcpServer>(
@@ -272,7 +278,7 @@ public:
         }
 
         const std::lock_guard lock(registry_mu_);
-        if (registry_frozen_) {
+        if (registry_frozen_ || IsStopping()) {
             return false;
         }
         const auto result =
@@ -298,7 +304,7 @@ public:
             }
             return true;
         }
-        if (stopping_) {
+        if (IsStopping()) {
             if (saved_errno != nullptr) {
                 *saved_errno = ECANCELED;
             }
@@ -324,36 +330,122 @@ public:
         return true;
     }
 
+    te::coro::Task<void> StopAndDrain() {
+        const DrainRole role = BeginDrain();
+        if (role == DrainRole::kDrained) {
+            co_return;
+        }
+        if (role == DrainRole::kWait) {
+            co_await DrainWaiter{*this};
+            co_return;
+        }
+
+        BeginStopping();
+        co_await AdmissionDrainWaiter{*this};
+        try {
+            co_await scope_.Join();
+        } catch (...) {
+        }
+
+        if (!loop_->IsInLoopThread()) {
+            bool switched = false;
+            try {
+                co_await te::coro::SwitchTo(base_executor_);
+                switched = true;
+            } catch (...) {
+                switched = false;
+            }
+            if (!switched) {
+                try {
+                    loop_->QueueInLoop([this]() noexcept {
+                        FinishDrainTeardown();
+                        FinishDrain();
+                    });
+                    co_return;
+                } catch (...) {
+                    // Fall through only as a last resort when loop_ cannot
+                    // accept work.
+                }
+            }
+        }
+        FinishDrainTeardown();
+        FinishDrain();
+    }
+
     void Stop() noexcept {
-        const std::lock_guard lifecycle_lock(lifecycle_mu_);
-        if (stopping_) {
+        const DrainRole role = BeginDrain();
+        if (role == DrainRole::kDrained) {
             return;
         }
-        stopping_ = true;
+        if (role == DrainRole::kWait) {
+            std::unique_lock lock(drain_mu_);
+            drain_cv_.wait(lock, [this]() {
+                return drain_state_ == DrainState::kDrained;
+            });
+            return;
+        }
 
-        const bool on_loop = loop_->IsInLoopThread();
-        if (!on_loop) {
-            try {
-                te::coro::SyncWait(scope_.Join());
-            } catch (...) {
-            }
-        }
-        InvalidateExecutors();
-        DestroyServer();
-        if (owned_worker_pool_) {
-            owned_worker_pool_->Stop();
-        }
+        BeginStopping();
         {
-            const std::lock_guard lock(local_addr_mu_);
-            local_addr_ = listen_addr_;
+            std::unique_lock lock(admit_mu_);
+            admit_cv_.wait(lock, [this]() {
+                return (admit_state_.load(
+                            std::memory_order_acquire) &
+                        kAdmitCountMask) == 0;
+            });
         }
-        if (!on_loop) {
-            try {
-                te::coro::SyncWait(scope_.Join());
-            } catch (...) {
+
+        try {
+            te::coro::SyncWait(scope_.Join());
+        } catch (...) {
+        }
+        FinishDrainTeardown();
+        FinishDrain();
+    }
+
+    [[nodiscard]] bool IsStopping() const noexcept {
+        return (admit_state_.load(std::memory_order_acquire) &
+                kStoppingBit) != 0;
+    }
+
+    [[nodiscard]] bool TryEnterAdmission() noexcept {
+        std::uint64_t state =
+            admit_state_.load(std::memory_order_acquire);
+        while ((state & kStoppingBit) == 0) {
+            if (admit_state_.compare_exchange_weak(
+                    state,
+                    state + 1,
+                    std::memory_order_acq_rel,
+                    std::memory_order_acquire)) {
+                return true;
             }
         }
-        started_.store(false, std::memory_order_release);
+        return false;
+    }
+
+    void LeaveAdmission() noexcept {
+        const auto previous = admit_state_.fetch_sub(
+            1,
+            std::memory_order_acq_rel);
+        if ((previous & kStoppingBit) == 0 ||
+            (previous & kAdmitCountMask) != 1) {
+            return;
+        }
+
+        AdmissionDrainWaiter* waiters = nullptr;
+        {
+            const std::lock_guard lock(admit_mu_);
+            admit_cv_.notify_all();
+            waiters = std::exchange(
+                admission_waiters_,
+                nullptr);
+        }
+
+        while (waiters != nullptr) {
+            auto* next = waiters->next_;
+            waiters->Resume();
+            waiters = next;
+        }
     }
 
     [[nodiscard]] te::net::InetAddress LocalAddress() const noexcept {
@@ -375,6 +467,111 @@ public:
     }
 
 private:
+    enum class DrainState {
+        kNotStarted,
+        kDraining,
+        kDrained,
+    };
+
+    enum class DrainRole {
+        kRunner,
+        kWait,
+        kDrained,
+    };
+
+    class DrainWaiter final {
+    public:
+        explicit DrainWaiter(Impl& impl) noexcept : impl_(&impl) {}
+
+        [[nodiscard]] bool await_ready() const noexcept {
+            const std::lock_guard lock(impl_->drain_mu_);
+            return impl_->drain_state_ == DrainState::kDrained;
+        }
+
+        [[nodiscard]] bool await_suspend(
+            std::coroutine_handle<> continuation) {
+            const std::lock_guard lock(impl_->drain_mu_);
+            if (impl_->drain_state_ == DrainState::kDrained) {
+                return false;
+            }
+            continuation_ = continuation;
+            next_ = impl_->drain_waiters_;
+            impl_->drain_waiters_ = this;
+            return true;
+        }
+
+        void await_resume() const noexcept {}
+
+        void Resume() noexcept {
+            const auto continuation =
+                std::exchange(continuation_, {});
+            te::coro::detail::Trampoline::Resume(continuation);
+        }
+
+    private:
+        friend class Impl;
+
+        Impl* impl_;
+        std::coroutine_handle<> continuation_{};
+        DrainWaiter* next_{nullptr};
+    };
+
+    class AdmissionDrainWaiter final {
+    public:
+        explicit AdmissionDrainWaiter(Impl& impl) noexcept
+            : impl_(&impl) {}
+
+        [[nodiscard]] bool await_ready() const noexcept {
+            return (impl_->admit_state_.load(
+                        std::memory_order_acquire) &
+                    kAdmitCountMask) == 0;
+        }
+
+        [[nodiscard]] bool await_suspend(
+            std::coroutine_handle<> continuation) {
+            const std::lock_guard lock(impl_->admit_mu_);
+            if ((impl_->admit_state_.load(
+                     std::memory_order_acquire) &
+                 kAdmitCountMask) == 0) {
+                return false;
+            }
+            continuation_ = continuation;
+            next_ = impl_->admission_waiters_;
+            impl_->admission_waiters_ = this;
+            return true;
+        }
+
+        void await_resume() const noexcept {}
+
+        void Resume() noexcept {
+            const auto continuation =
+                std::exchange(continuation_, {});
+            te::coro::detail::Trampoline::Resume(continuation);
+        }
+
+    private:
+        friend class Impl;
+
+        Impl* impl_;
+        std::coroutine_handle<> continuation_{};
+        AdmissionDrainWaiter* next_{nullptr};
+    };
+
+    class AdmissionGuard final {
+    public:
+        explicit AdmissionGuard(Impl& impl) noexcept : impl_(&impl) {}
+
+        ~AdmissionGuard() {
+            impl_->LeaveAdmission();
+        }
+
+        AdmissionGuard(const AdmissionGuard&) = delete;
+        AdmissionGuard& operator=(const AdmissionGuard&) = delete;
+
+    private:
+        Impl* impl_;
+    };
+
     class RegistryRollbackGuard final {
     public:
         explicit RegistryRollbackGuard(Impl& impl)
@@ -415,6 +612,54 @@ private:
         const std::lock_guard lock(registry_mu_);
         registry_frozen_ = false;
         registry_snapshot_.reset();
+    }
+
+    [[nodiscard]] DrainRole BeginDrain() noexcept {
+        const std::lock_guard lock(drain_mu_);
+        if (drain_state_ == DrainState::kDrained) {
+            return DrainRole::kDrained;
+        }
+        if (drain_state_ == DrainState::kDraining) {
+            return DrainRole::kWait;
+        }
+        drain_state_ = DrainState::kDraining;
+        return DrainRole::kRunner;
+    }
+
+    void BeginStopping() noexcept {
+        const std::lock_guard lock(lifecycle_mu_);
+        (void)admit_state_.fetch_or(
+            kStoppingBit,
+            std::memory_order_acq_rel);
+    }
+
+    void FinishDrainTeardown() noexcept {
+        InvalidateExecutors();
+        DestroyServer();
+        if (owned_worker_pool_) {
+            owned_worker_pool_->Stop();
+        }
+        {
+            const std::lock_guard lock(local_addr_mu_);
+            local_addr_ = listen_addr_;
+        }
+        started_.store(false, std::memory_order_release);
+    }
+
+    void FinishDrain() noexcept {
+        DrainWaiter* waiters = nullptr;
+        {
+            const std::lock_guard lock(drain_mu_);
+            drain_state_ = DrainState::kDrained;
+            waiters = std::exchange(drain_waiters_, nullptr);
+            drain_cv_.notify_all();
+        }
+
+        while (waiters != nullptr) {
+            auto* next = waiters->next_;
+            waiters->Resume();
+            waiters = next;
+        }
     }
 
     [[nodiscard]] std::shared_ptr<const MethodRegistry>
@@ -475,6 +720,12 @@ private:
         }
 
         if (conn->Connected()) {
+            if (!TryEnterAdmission()) {
+                conn->ForceClose();
+                return;
+            }
+            const AdmissionGuard admission_guard(*this);
+
             EventLoopExecutor* executor =
                 FindExecutor(conn->GetLoop());
             if (executor == nullptr || !executor->IsAlive()) {
@@ -545,6 +796,18 @@ private:
         te::coro::Executor* worker_executor,
         const std::weak_ptr<LoopAlive>& io_loop_alive) noexcept {
         const bool enable_crc32c = HasCrc32c(header.flags);
+        if (!TryEnterAdmission()) {
+            (void)SendResponseSafely(
+                channel,
+                header.req_id,
+                header.method_id,
+                RpcStatus::kOverloaded,
+                {},
+                enable_crc32c);
+            return;
+        }
+        const AdmissionGuard admission_guard(*this);
+
         try {
             const auto method = registry->methods.find(
                 header.method_id);
@@ -599,6 +862,7 @@ private:
         owned_worker_pool_;
     te::coro::ThreadPoolExecutor* const worker_pool_;
     te::net::EventLoop* const loop_;
+    EventLoopExecutor base_executor_;
     const te::net::InetAddress listen_addr_;
     const RpcServerOptions options_;
     std::shared_ptr<const MethodRegistry> registry_snapshot_;
@@ -617,7 +881,17 @@ private:
     std::mutex registry_mu_;
     std::unordered_map<std::uint32_t, MethodEntry> methods_;
     bool registry_frozen_{false};
-    bool stopping_{false};
+
+    std::atomic<std::uint64_t> admit_state_{0};
+    std::mutex admit_mu_;
+    std::condition_variable admit_cv_;
+    AdmissionDrainWaiter* admission_waiters_{nullptr};
+
+    mutable std::mutex drain_mu_;
+    std::condition_variable drain_cv_;
+    DrainState drain_state_{DrainState::kNotStarted};
+    DrainWaiter* drain_waiters_{nullptr};
+
     std::atomic<bool> started_{false};
     std::atomic<std::size_t> registered_method_count_{0};
 };
@@ -666,6 +940,10 @@ bool RpcServer::Start(int* saved_errno) {
     return impl_->Start(saved_errno);
 }
 
+te::coro::Task<void> RpcServer::StopAndDrain() {
+    return impl_->StopAndDrain();
+}
+
 void RpcServer::Stop() noexcept {
     impl_->Stop();
 }
@@ -676,6 +954,10 @@ te::net::InetAddress RpcServer::LocalAddress() const noexcept {
 
 bool RpcServer::IsStarted() const noexcept {
     return impl_->IsStarted();
+}
+
+bool RpcServer::IsStopping() const noexcept {
+    return impl_->IsStopping();
 }
 
 std::size_t RpcServer::RegisteredMethodCount() const noexcept {

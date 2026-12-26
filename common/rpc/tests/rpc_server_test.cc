@@ -1,5 +1,6 @@
 #include "te/rpc/rpc_server.h"
 
+#include "te/coro/async_scope.h"
 #include "te/coro/sync_wait.h"
 #include "te/coro/task.h"
 #include "te/net/event_loop.h"
@@ -54,6 +55,8 @@ constexpr std::uint32_t kOffloadUnknownExceptionMethod = 8;
 constexpr std::uint32_t kExternalPoolMethod = 9;
 constexpr std::uint32_t kLoopStopOffloadMethod = 10;
 constexpr std::uint32_t kStoppedPoolMethod = 11;
+constexpr std::uint32_t kStopSlowMethod = 12;
+constexpr std::uint32_t kStopThrowMethod = 13;
 constexpr std::uint32_t kUnknownMethod = 0xFFFFU;
 
 bool Check(bool condition, const char* message) {
@@ -1597,6 +1600,303 @@ bool TestLoopStopWhileOffloadedHandlerRuns() {
                "loop-stop offload task remained active");
 }
 
+te::coro::Task<void> IssueStopDrainCall(
+    std::shared_ptr<RpcChannel> channel,
+    bool throwing,
+    std::string payload,
+    std::atomic<std::size_t>& normal_ok,
+    std::atomic<std::size_t>& throwing_ok,
+    std::atomic<std::size_t>& unexpected) {
+    const std::string expected = payload;
+    CallOptions call_options;
+    call_options.timeout = std::chrono::seconds{20};
+    try {
+        const RpcResult result = co_await channel->Call(
+            throwing ? kStopThrowMethod : kStopSlowMethod,
+            std::move(payload),
+            call_options);
+        if (throwing) {
+            throwing_ok.fetch_add(
+                result.status == RpcStatus::kInternalError ? 1 : 0,
+                std::memory_order_relaxed);
+            unexpected.fetch_add(
+                result.status == RpcStatus::kInternalError ? 0 : 1,
+                std::memory_order_relaxed);
+        } else {
+            const bool ok =
+                result.status == RpcStatus::kOk &&
+                result.payload == expected;
+            normal_ok.fetch_add(
+                ok ? 1 : 0,
+                std::memory_order_relaxed);
+            unexpected.fetch_add(
+                ok ? 0 : 1,
+                std::memory_order_relaxed);
+        }
+    } catch (...) {
+        unexpected.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+bool TestStopAndDrain500SlowRequestsConcurrent() {
+    TestDeadline deadline{"idempotent StopAndDrain with 500 requests"};
+
+    te::net::EventLoopThread async_thread(
+        nullptr,
+        "RpcServerStopDrainAsync");
+    te::rpc::EventLoopExecutor async_executor(
+        async_thread.StartLoop());
+    std::atomic<std::size_t> in_flight{0};
+    std::atomic<bool> release_handlers{false};
+
+    const MethodHandler slow_handler =
+        [&async_executor, &in_flight, &release_handlers](
+            std::string payload) -> te::coro::Task<RpcResult> {
+        in_flight.fetch_add(1, std::memory_order_release);
+        while (!release_handlers.load(std::memory_order_acquire)) {
+            co_await te::rpc::AsyncSleep(
+                async_executor,
+                std::chrono::milliseconds{10});
+        }
+        in_flight.fetch_sub(1, std::memory_order_release);
+        if (payload.starts_with("throw:")) {
+            throw std::runtime_error("expected in-flight stop error");
+        }
+        co_return RpcResult{
+            RpcStatus::kOk,
+            std::move(payload)};
+    };
+
+    RpcServerOptions options;
+    options.io_threads = 4;
+    options.name = "RpcServerStopDrain";
+    bool configured = false;
+    ServerFixture fixture(
+        options,
+        [&configured, &slow_handler](RpcServer& server) {
+            configured =
+                server.RegisterMethod(
+                    kEchoMethod,
+                    EchoHandler()) &&
+                server.RegisterMethod(
+                    kStopSlowMethod,
+                    slow_handler) &&
+                server.RegisterMethod(
+                    kStopThrowMethod,
+                    slow_handler);
+        });
+    if (!Check(configured, "register stop-and-drain methods") ||
+        !Check(fixture.Healthy(), "start stop-and-drain server")) {
+        async_executor.Invalidate();
+        return false;
+    }
+
+    RpcServer& server = fixture.Server();
+    te::net::EventLoopThread client_thread(
+        nullptr,
+        "RpcServerStopDrainClient");
+    te::net::EventLoop* client_loop = client_thread.StartLoop();
+    te::rpc::EventLoopExecutor client_executor(client_loop);
+
+    constexpr std::size_t kConnectionCount = 10;
+    constexpr std::size_t kRequestCount = 500;
+    constexpr std::size_t kNormalCount = 450;
+    constexpr std::size_t kThrowCount = 50;
+    std::vector<std::unique_ptr<LoopbackClient>> clients;
+    std::vector<std::shared_ptr<RpcChannel>> channels;
+    clients.reserve(kConnectionCount);
+    channels.reserve(kConnectionCount);
+    bool clients_connected = true;
+    for (std::size_t index = 0;
+         index < kConnectionCount;
+         ++index) {
+        clients.emplace_back(std::make_unique<LoopbackClient>(
+            client_loop,
+            client_executor,
+            fixture.Port(),
+            "RpcServerStopDrainClient-" +
+                std::to_string(index)));
+        clients_connected =
+            clients_connected && clients.back()->Connected();
+        channels.push_back(clients.back()->Channel());
+    }
+    if (!Check(clients_connected, "connect stop-and-drain clients")) {
+        clients.clear();
+        client_executor.Invalidate();
+        async_executor.Invalidate();
+        return false;
+    }
+
+    te::coro::AsyncScope calls;
+    std::atomic<std::size_t> normal_ok{0};
+    std::atomic<std::size_t> throwing_ok{0};
+    std::atomic<std::size_t> unexpected{0};
+    for (std::size_t index = 0;
+         index < kRequestCount;
+         ++index) {
+        const auto channel = channels[index % channels.size()];
+        const bool throwing = (index % 10) == 9;
+        std::string payload = throwing
+            ? "throw:" + std::to_string(index)
+            : "request:" + std::to_string(index);
+        calls.Spawn(IssueStopDrainCall(
+            channel,
+            throwing,
+            std::move(payload),
+            normal_ok,
+            throwing_ok,
+            unexpected));
+    }
+
+    const bool all_in_flight = WaitUntil(
+        [&in_flight]() {
+            return in_flight.load(std::memory_order_acquire) ==
+                   kRequestCount;
+        },
+        std::chrono::seconds{20});
+    const bool all_tasks_active =
+        server.ActiveTaskCount() == kRequestCount;
+
+    std::atomic<std::size_t> stop_ready{0};
+    std::atomic<bool> stop_go{false};
+    std::atomic<std::size_t> stop_completed{0};
+    std::atomic<std::size_t> stop_failures{0};
+    const auto stop_call = [&]() {
+        stop_ready.fetch_add(1, std::memory_order_release);
+        while (!stop_go.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        try {
+            te::coro::SyncWait(server.StopAndDrain());
+        } catch (...) {
+            stop_failures.fetch_add(
+                1,
+                std::memory_order_relaxed);
+        }
+        stop_completed.fetch_add(1, std::memory_order_release);
+    };
+    std::jthread first_stop(stop_call);
+    std::jthread second_stop(stop_call);
+    while (stop_ready.load(std::memory_order_acquire) != 2) {
+        std::this_thread::yield();
+    }
+    stop_go.store(true, std::memory_order_release);
+
+    const bool stopping = WaitUntil(
+        [&server]() { return server.IsStopping(); },
+        std::chrono::seconds{10});
+
+    RpcResult overloaded{
+        RpcStatus::kConnectionClosed,
+        {}};
+    if (stopping) {
+        CallOptions call_options;
+        call_options.timeout = std::chrono::seconds{5};
+        try {
+            overloaded = te::coro::SyncWait(
+                channels.front()->Call(
+                    kEchoMethod,
+                    "rejected during drain",
+                    call_options));
+        } catch (...) {
+        }
+    }
+
+    std::atomic<bool> rejected_connected{false};
+    std::atomic<bool> rejected_closed{false};
+    te::net::TcpClient rejected_client(
+        client_loop,
+        te::net::InetAddress(
+            "127.0.0.1",
+            fixture.Port(),
+            false),
+        "RpcServerStopDrainRejectedClient");
+    rejected_client.SetConnectionCallback(
+        [&rejected_connected, &rejected_closed](
+            const te::net::TcpConnectionPtr& conn) {
+            if (conn->Connected()) {
+                rejected_connected.store(
+                    true,
+                    std::memory_order_release);
+            } else {
+                rejected_closed.store(
+                    true,
+                    std::memory_order_release);
+            }
+        });
+    rejected_client.Connect();
+    const bool rejected_connection_closed = WaitUntil(
+        [&rejected_connected, &rejected_closed]() {
+            return rejected_connected.load(std::memory_order_acquire) &&
+                   rejected_closed.load(std::memory_order_acquire);
+        },
+        std::chrono::seconds{10});
+
+    const bool stop_waited_before_release =
+        stop_completed.load(std::memory_order_acquire) == 0;
+    release_handlers.store(true, std::memory_order_release);
+    const bool drains_completed = WaitUntil(
+        [&stop_completed]() {
+            return stop_completed.load(std::memory_order_acquire) == 2;
+        },
+        std::chrono::seconds{20});
+    first_stop.join();
+    second_stop.join();
+
+    try {
+        te::coro::SyncWait(calls.Join());
+    } catch (...) {
+        unexpected.fetch_add(1, std::memory_order_relaxed);
+    }
+    te::coro::SyncWait(server.StopAndDrain());
+
+    int restart_errno = 0;
+    const bool restarted = server.Start(&restart_errno);
+    const bool drained = server.ActiveTaskCount() == 0;
+    const bool stopped = !server.IsStarted();
+
+    clients.clear();
+    channels.clear();
+    client_executor.Invalidate();
+    async_executor.Invalidate();
+
+    return Check(all_in_flight, "500 requests did not become in flight") &&
+           Check(
+               all_tasks_active,
+               "server did not report all 500 requests as active") &&
+           Check(stopping, "StopAndDrain set the stopping bit") &&
+           Check(
+               overloaded.status == RpcStatus::kOverloaded,
+               "existing connection was not rejected with Overloaded") &&
+           Check(
+               rejected_connection_closed,
+               "new connection was not closed during drain") &&
+           Check(
+               stop_waited_before_release,
+               "StopAndDrain completed before active handlers were released") &&
+           Check(
+               drains_completed &&
+                   stop_failures.load(
+                       std::memory_order_acquire) == 0,
+               "concurrent StopAndDrain calls did not complete") &&
+           Check(
+               normal_ok.load(std::memory_order_acquire) ==
+                   kNormalCount,
+               "not all normal slow requests completed successfully") &&
+           Check(
+               throwing_ok.load(std::memory_order_acquire) ==
+                   kThrowCount,
+               "not all throwing slow requests completed as InternalError") &&
+           Check(
+               unexpected.load(std::memory_order_acquire) == 0,
+               "a stop-and-drain request had an unexpected outcome") &&
+           Check(drained, "StopAndDrain left active tasks behind") &&
+           Check(stopped, "StopAndDrain did not clear started state") &&
+           Check(
+               !restarted && restart_errno == ECANCELED,
+               "Start after StopAndDrain did not return ECANCELED");
+}
+
 bool TestMultiIoThreadStress() {
     TestDeadline deadline{"multi-IO-thread stress"};
     RpcServerOptions options;
@@ -1767,6 +2067,8 @@ int main() {
          TestExternalWorkerPoolDrainsOnStop},
         {"LoopStopWhileOffloadedHandlerRuns",
          TestLoopStopWhileOffloadedHandlerRuns},
+        {"StopAndDrain500SlowRequestsConcurrent",
+         TestStopAndDrain500SlowRequestsConcurrent},
         {"MultiIoThreadStress", TestMultiIoThreadStress},
     };
 

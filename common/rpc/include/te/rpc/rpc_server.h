@@ -1,5 +1,6 @@
 #pragma once
 
+#include "te/coro/task.h"
 #include "te/coro/thread_pool_executor.h"
 #include "te/net/inet_address.h"
 #include "te/rpc/rpc_channel.h"
@@ -62,13 +63,23 @@ public:
     // unstarted and allows registration and Start() to be retried.
     [[nodiscard]] bool Start(int* saved_errno = nullptr);
 
-    // Destructor-support helper, not the F2.3 graceful stop protocol.
-    // Call only after clients have quiesced. When suspended tasks exist, call
-    // it from outside loop_'s thread. loop_ must be running in either case.
+    // Rejects new admissions, drains all active handlers, then tears down the
+    // server. Concurrent and repeated calls share one drain and are safe.
+    // loop_ must be running when draining active tasks or switching threads.
+    // Do not use SyncWait(StopAndDrain()) from loop_'s thread while tasks are
+    // active or another drain is in flight, or from a TcpServer sub-loop IO
+    // thread. Concurrent co_await StopAndDrain() waiters may resume on loop_.
+    te::coro::Task<void> StopAndDrain();
+
+    // Blocking form of StopAndDrain(). loop_ must be running when draining
+    // active tasks. Do not call Stop() from loop_'s thread while tasks are
+    // active or another drain is in flight, or from a TcpServer sub-loop IO
+    // thread.
     void Stop() noexcept;
 
     [[nodiscard]] te::net::InetAddress LocalAddress() const noexcept;
     [[nodiscard]] bool IsStarted() const noexcept;
+    [[nodiscard]] bool IsStopping() const noexcept;
     [[nodiscard]] std::size_t RegisteredMethodCount() const noexcept;
     [[nodiscard]] std::size_t ActiveTaskCount() const noexcept;
 
