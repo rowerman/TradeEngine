@@ -27,6 +27,7 @@ add_library(
   STATIC
     src/child_order_tracker.cc
     src/parent_order_manager.cc
+    src/timer_wheel.cc
     src/version.cc
 )
 add_library(algo::engine ALIAS algo_engine)

@@ -37,7 +37,7 @@
 - **文件位置**：`include/algo/child_order_tracker.h`、`src/child_order_tracker.cc`
 - **测试验收**：覆盖重复 `Fill`、`kCancelReject`、先成后撤、`kPendingNew` 撤单延迟补发与 `leaves_qty` 异常对账暂停。
 
-### [ ] F1.3 三级层级时间轮定时器（`HierarchicalTimerWheel`）
+### [x] F1.3 三级层级时间轮定时器（`HierarchicalTimerWheel`）
 
 - **目标**：固定 3 层槽位（L0: 1000×1ms, L1: 60×1s, L2: 1440×1min），总内存 `< 100 KiB` 覆盖全天，基于注入 `IClock` 支持 `Schedule`/`Cancel`/`AdvanceTo(now_ms)`。
 - **文件位置**：`include/algo/timer_wheel.h`、`src/timer_wheel.cc`
