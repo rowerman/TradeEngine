@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **20 个演进批次**（合计 **329 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`，以及 Batch 17 与 Batch 18 之间的文档提交 `50d88a2`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）以及协程化异步 RPC 框架（`common/rpc`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **21 个演进批次**（合计 **347 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2` 以及 Batch 20 之后的文档提交 `c9d1a34`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）以及算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）的完整历程。
 
 ## 演进路线总览
 
@@ -25,6 +25,7 @@ flowchart LR
     B17 --> B18["Batch 18: common/sbe\n零拷贝编解码库 (17)"]
     B18 --> B19["Batch 19: common/tracing\nFlight Recorder 与追踪 (18)"]
     B19 --> B20["Batch 20: common/rpc\n协程化异步 RPC 框架 (17)"]
+    B20 --> B21["Batch 21: trade_engine/AlgoEngine\n算法交易与拆单引擎 (18)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -49,7 +50,8 @@ flowchart LR
 | **Batch 18** | `common/sbe`（零拷贝 SBE 二进制编解码库，F0.1–F4.3 + P2 收口） | 2026-12-25 | 17 | `b77dc27` → `9c0b14d` |
 | **Batch 19** | `common/tracing`（纳秒级无锁 Flight Recorder 与链路追踪，F0.1–F4.3 + 热路径优化） | 2026-12-25 ~ 2026-12-26 | 18 | `b76e1a3` → `d6e4688` |
 | **Batch 20** | `common/rpc`（C++20 协程化异步 RPC 框架，F0.1–F4.4） | 2026-12-26 | 17 | `856caa0` → `c7ac284` |
-| **合计** | — | 2026-11-24 ~ 2026-12-26 | **329** | `a26864d` → `c7ac284` |
+| **Batch 21** | `trade_engine/AlgoEngine`（算法交易与智能拆单引擎，F0.1–F4.4） | 2026-12-26 | 18 | `8ba4dd4` → `baf1f5c` |
+| **合计** | — | 2026-11-24 ~ 2026-12-26 | **347** | `a26864d` → `baf1f5c` |
 
 ---
 
@@ -706,3 +708,43 @@ flowchart LR
 | 4 | 64 | 4096 | 112,812.0 | 556.7 | 704.7 | 761.0 | 0 | PASS |
 
 - **验收状态**：Debug（10.17s）、ASan+UBSan、TSan（`setarch x86_64 -R`，16.53s）、Release（9.55s）四配置均 **13/13 测试通过**（零编译警告、零竞态/内存告警）；100,000 次五方竞态压测 `invalid=0`；独立外部 CMake 工程（仅 `add_subdirectory(common/rpc)` 链接 `te::rpc`）51/51 零警告编译并运行通过。
+
+---
+
+## Batch 21：`trade_engine/AlgoEngine` — 算法交易与智能拆单引擎（18 commits）
+
+基于 **C++20**、仅单向链接 `trading_common::trading_common`（零强耦合 `BacktestEngine`/`MarketMaker`/`common/sbe`，不改 `gateway` 源码），围绕 **五桶严格守恒不变量**、**A 股整手/午休/涨跌停规则** 与 **`gateway::wire` 无 `cum_qty` 协议契约**，完成 Phase 0–4 全部 18 个特性及多轮 `Gemini Helium (High)` 独立审查与修复（详见 [algo_engine_technical_design.md](trade_engine/AlgoEngine/algo_engine_technical_design.md) 与 [algo_engine_feature_record.md](trade_engine/AlgoEngine/algo_engine_feature_record.md)）。
+
+### Phase 0 — 工程脚手架与领域契约（2 commits）
+- `8ba4dd4` (2026-12-26) `feat(algo): implement F0.1 CMake scaffold and smoke test`
+- `cf66e88` (2026-12-26) `feat(algo): implement F0.2 core contracts, directional tick rounding, and session calendar`
+
+### Phase 1 — 父子单管理、层级时间轮与运行时内核（4 commits）
+- `55599df` (2026-12-26) `feat(algo): implement F1.1 ParentOrderManager with five-bucket invariant`
+- `930d157` (2026-12-26) `feat(algo): implement F1.2 ChildOrderTracker with idempotency and deferred cancel`
+- `2e44ea9` (2026-12-26) `feat(algo): implement F1.3 HierarchicalTimerWheel with O(1) cancel and re-entrancy`
+- `994ea56` (2026-12-26) `feat(algo): implement F1.4 AlgoEngine validation, runtime controls, and cancel rollback`
+
+### Phase 2 — 核心拆单执行算法（4 commits）
+- `47fac7c` (2026-12-26) `feat(algo): implement F2.1 TwapExecutor with lunch-skipping and seeded jitter`
+- `029cb8a` (2026-12-26) `feat(algo): implement F2.2 VwapExecutor with U-shape curve and catchup cap`
+- `c457ac4` (2026-12-26) `feat(algo): implement F2.3 PovExecutor with self-trade exclusion and active-leaf deduction`
+- `03c585e` (2026-12-26) `feat(algo): implement F2.4 IcebergExecutor with strict display cap and jitter`
+
+### Phase 3 — 高级执行策略、独立风控守护与 TCA（4 commits）
+- `e6870cb` (2026-12-26) `feat(algo): implement F3.1 SniperExecutor with exact-touch L2 kIOC sweep`
+- `1bbf87e` (2026-12-26) `feat(algo): implement F3.2 ChasePolicy with three-stage directional tick ladder`
+- `655ef4f` (2026-12-26) `feat(algo): implement F3.3 RiskGuard with disconnect, reject backoff, cancel ratio, and deviation guards`
+- `c94d77e` (2026-12-26) `feat(algo): implement F3.4 ExecutionMetrics with unified TCA sign convention and IS decomposition`
+
+### Phase 4 — 不变量压测、基准与联调验收（4 commits）
+- `0171c8d` (2026-12-26) `test(algo): implement F4.1 100k-event randomized invariant fuzz test`
+- `51a27af` (2026-12-26) `test(algo): implement F4.2 synthetic execution quality and POV self-trade benchmark`
+- `e984197` (2026-12-26) `test(algo): implement F4.3 gateway::protocol wire adapter and loopback e2e test`
+- `baf1f5c` (2026-12-26) `feat(algo): implement F4.4 atomic snapshot recovery API and reconciliation tests`
+
+### 验证与基准摘要（`algo_quality_bench`，U 型量曲线 / 240 步 / 买单 `total_qty = 20,000`）
+
+- **POV 自成交剔除对比（Choppy，`r = 20%`，`total_qty = 60,000`）**：`cum_other_volume`（剔除自成交）成交 **29,700 股（+0.00% vs 目标 29,700）**；朴素 `cum_market_volume` 正反馈口径成交 **39,300 股（+32.32%）**。
+- **事件延迟（Debug，单次预热后按实际处理事件归一化）**：Sniper **270–281 ns/event**、TWAP **317–334 ns/event**、Iceberg **495–543 ns/event**、POV **662–688 ns/event**、VWAP **926–934 ns/event**。
+- **验收状态**：Debug 与 ASan+UBSan 双预设均 **258/258 测试通过**（零警告、零内存/UB 告警）；100,000 事件随机竞态 Fuzz（5 种算法 + 子单快照与父单五桶逐事件对账）通过；`gateway::protocol` 回环联调与断线快照原子恢复均通过（`trade_engine/gateway/` 零修改）。

@@ -24,6 +24,7 @@ TradeEngine/
 │   └── RaftProxy/                 # 无状态事务代理：RESP 协议、MVCC 2PC、协程执行（C++20）
 ├── trade_engine/                  # 低延迟交易引擎大模块（C++20）
 │   ├── trading_common/            # 交易领域公共契约（类型、定点数、事件协议等）
+│   ├── AlgoEngine/                # 算法交易与智能拆单引擎 algo::engine（C++20）
 │   ├── MatchEngine/               # 核心撮合引擎（订单簿、集合竞价、分片、快照与 HA 租约）
 │   ├── PretradeRisk/              # 盘前风控网关（余额、涨跌停、价格笼子、频率、自成交等规则）
 │   ├── FeedHub/                   # 行情接入与聚合（L2 订单簿、K 线聚合、缺口检测与恢复）
@@ -159,7 +160,19 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 十、后续添加新功能 / 新模块应放在哪里
+## 十、`trade_engine/AlgoEngine/` 算法交易与智能拆单引擎（`algo::engine`）
+
+`trade_engine/AlgoEngine/` 基于 **C++20**、仅单向链接 `trading_common::trading_common` 构建（不反向依赖 `BacktestEngine`/`MarketMaker`/`common/sbe`），已完成 Phase 0–4（`F0.1`–`F4.4`）全部 18 个特性与验收（详见 [algo_engine_technical_design.md](trade_engine/AlgoEngine/algo_engine_technical_design.md) 与 [algo_engine_feature_record.md](trade_engine/AlgoEngine/algo_engine_feature_record.md)）：
+
+- **领域契约与运行内核（Phase 0–1）**：抽象注入接口（`IOrderSender`/`IMarketDataView`/`IClock`）、方向性 tick 舍入（`FloorPriceToTick`/`CeilPriceToTick`/`ClampPriceToBounds`）、跳过午休的连续交易时间映射、`ParentOrderManager`（五桶严格守恒不变量 + 买单零股残量终态 `kCompletedWithResidue` + 卖单零股尾单）、`ChildOrderTracker`（无 `cum_qty` 协议下 `(child_id, trade_id)` 幂等去重 + `leaves_qty` 交叉校验 + `kCancelReject` 防御 + `kPendingNew` 延迟撤单）、`HierarchicalTimerWheel`（3 级固定槽位 L0/L1/L2，`< 100 KiB` 覆盖全天）及 `AlgoEngine` 运行时控制。
+- **五大执行算法（Phase 2–3）**：`TwapExecutor`（连续时间片 + 可复现种子扰动）、`VwapExecutor`（A 股 U 型分时曲线 + `max_catchup_participation` 追赶上限）、`PovExecutor`（累计他方成交量口径 `cum_other_volume` 剔除自成交 + 在途活跃量扣减）、`IcebergExecutor`（严格露单上限 `display_qty` + 随机抖动与补单轮次限制）、`SniperExecutor`（L2 盘口精准触价 `price == top_price` 发出 `kIOC` 扫单，双向涨跌停防护）。
+- **追价、独立风控与 TCA（Phase 3）**：`ChasePolicy`（`kPassive → kMid → kCross` 三级方向性追价阶梯，防 `CeilPriceToTick` 溢上限价钳制）、独立 `RiskGuard`（断线冻结、连续拒单退避/熔断、撤单比熔断、价格偏离熔断，统一 `double` 精度比较防边界误熔断）、`ExecutionMetrics`（统一成本符号“正=不利成本/滑点，负=改善”，开盘 `arrival_price` 回退、VWAP 偏差与实施差额 IS 归因，饱和安全累加）。
+- **压测、基准、联调与恢复（Phase 4）**：100,000 事件随机竞态不变量 Fuzz 测试（含逐事件子单快照与父单五桶对账）、U 型量曲线合成行情基准（`algo_quality_bench`：POV 剔除自成交 `+0.00%` vs 朴素口径 `+32.32%`）、`gateway::protocol` 薄适配器回环联调测试（零修改 `gateway/` 源码，覆盖 `order_id` 回填、`leaves_qty` 校验、半包/CRC 损坏与 `kCancelReject`）、以及原子断线快照恢复 API（`RestoreAccounting`/`ImportSnapshots`/`ImportChildSnapshots`，强异常安全与防溢出/回绕校验）。
+- **验收状态**：Debug 与 ASan+UBSan 双预设均 **258/258 测试通过**（零警告、零内存/UB 告警）。
+
+---
+
+## 十一、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
 | :--- | :--- | :--- |
@@ -172,7 +185,7 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
-## 十一、常用构建与测试命令
+## 十二、常用构建与测试命令
 
 ```bash
 # 1. 构建并测试公共数据结构库（同时验证 C++17 与 C++20）
@@ -245,12 +258,22 @@ ctest --test-dir build/common_rpc-debug --output-on-failure
 # cmake --build build/common_rpc-release --target te_rpc_bench --parallel
 # ./build/common_rpc-release/tests/te_rpc_bench
 
-# 9. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 9. 构建并测试算法交易与智能拆单引擎（algo::engine，支持 debug / asan-ubsan 预设）
+cmake -S trade_engine/AlgoEngine -B trade_engine/AlgoEngine/build/debug --preset debug
+cmake --build trade_engine/AlgoEngine/build/debug --parallel
+ctest --test-dir trade_engine/AlgoEngine/build/debug --output-on-failure
+# ASan+UBSan 预设与合成行情基准：
+# cmake -S trade_engine/AlgoEngine -B trade_engine/AlgoEngine/build/asan-ubsan --preset asan-ubsan
+# cmake --build trade_engine/AlgoEngine/build/asan-ubsan --parallel
+# ctest --test-dir trade_engine/AlgoEngine/build/asan-ubsan --output-on-failure
+# ./trade_engine/AlgoEngine/build/debug/tests/algo_quality_bench
+
+# 10. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug
 
-# 10. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
+# 11. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
 #    -DBUILD_NET=ON                    -> 注册 te::net (common/net)
 #    -DBUILD_CORO=ON                   -> 注册 te::coro (common/coro)
 #    -DBUILD_TCMALLOC_LITE=ON          -> 注册 te::tcmalloc_lite（命名空间 te::mem，common/tcmalloc_lite）
