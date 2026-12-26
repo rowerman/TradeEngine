@@ -23,6 +23,7 @@ struct ParentOrderParams {
   Qty total_qty{};
   Qty lot_size{100};
   Price limit_price{};  // 0 = no algo hard limit.
+  Price tick_size{kPriceTick};
   TimestampMs start_ts_ms{};
   TimestampMs end_ts_ms{};
 };
@@ -36,6 +37,7 @@ struct ParentOrder {
   Qty total_qty{};
   Qty lot_size{100};
   Price limit_price{};
+  Price tick_size{kPriceTick};
   TimestampMs start_ts_ms{};
   TimestampMs end_ts_ms{};
 

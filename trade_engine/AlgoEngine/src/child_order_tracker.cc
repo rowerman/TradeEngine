@@ -134,6 +134,21 @@ CancelRequestStatus ChildOrderTracker::RequestCancel(
   return CancelRequestStatus::kNotFound;
 }
 
+bool ChildOrderTracker::RollbackPendingCancel(ParentOrderManager& parents,
+                                               ChildOrderId child_id) {
+  ChildOrderRecord* child = FindMutable(child_id);
+  if (child == nullptr || child->state != ChildState::kPendingCancel ||
+      child->leaves_qty <= 0) {
+    return false;
+  }
+  if (!parents.OnChildCancelReject(child->parent_id, child->leaves_qty)) {
+    return false;
+  }
+  child->state = ChildState::kLive;
+  child->cancel_pending_ack = false;
+  return true;
+}
+
 ReportResult ChildOrderTracker::OnReport(ParentOrderManager& parents,
                                          const ExecutionReport& report) {
   ReportResult result;

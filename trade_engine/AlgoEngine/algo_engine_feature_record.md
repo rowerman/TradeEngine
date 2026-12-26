@@ -43,7 +43,7 @@
 - **文件位置**：`include/algo/timer_wheel.h`、`src/timer_wheel.cc`
 - **测试验收**：10,000 随机定时器（跨 ms/s/min 级联）并随机取消一半，断言触发精确无泄漏。
 
-### [ ] F1.4 前置参数校验与运行时控制（暂停/恢复/强撤）
+### [x] F1.4 前置参数校验与运行时控制（暂停/恢复/强撤）
 
 - **目标**：校验 `participation_rate ∈ (0, 1)`、`lot_size > 0`、买单 `total_qty % lot_size == 0`、`limit_price == 0` 哨兵豁免（非 0 须 tick 对齐）；实现 `PauseParent`/`ResumeParent`/`CancelParent`/`CancelAll`。
 - **文件位置**：`include/algo/algo_engine.h`、`src/algo_engine.cc`

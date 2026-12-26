@@ -90,6 +90,13 @@ class ChildOrderTracker {
                                     ChildOrderId child_id, TimestampMs now_ms,
                                     CancelChildRequest* out_req = nullptr);
 
+  // Rolls back a child whose SendCancelOrder call returned false. That contract
+  // strictly guarantees the cancel was never sent and no exchange report will
+  // arrive, so the child returns from kPendingCancel to kLive and its leaves
+  // move from pending_cancel_leaves back to live_leaves (never remaining_qty).
+  bool RollbackPendingCancel(ParentOrderManager& parents,
+                             ChildOrderId child_id);
+
   // Processes one exchange execution report with (child_id, trade_id) fill
   // idempotency and leaves_qty cross-checks. A kFill report must carry a
   // non-zero trade_id; trade_id == 0 is treated as a reconcile mismatch. Any

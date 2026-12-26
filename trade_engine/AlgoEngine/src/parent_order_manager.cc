@@ -69,6 +69,7 @@ bool ParentOrderManager::CreateParent(const ParentOrderParams& params) {
   order.total_qty = params.total_qty;
   order.lot_size = params.lot_size;
   order.limit_price = params.limit_price;
+  order.tick_size = params.tick_size;
   order.start_ts_ms = params.start_ts_ms;
   order.end_ts_ms = params.end_ts_ms;
   order.state = ParentState::kPending;

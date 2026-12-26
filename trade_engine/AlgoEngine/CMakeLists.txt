@@ -25,6 +25,7 @@ endif()
 add_library(
   algo_engine
   STATIC
+    src/algo_engine.cc
     src/child_order_tracker.cc
     src/parent_order_manager.cc
     src/timer_wheel.cc

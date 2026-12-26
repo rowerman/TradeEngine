@@ -20,6 +20,10 @@ class IOrderSender {
   // Attempts to cancel a child order. Supports client child_id and/or
   // exchange_order_id. Deferred cancel while pending-new (before the exchange
   // order_id is known) is handled by ChildOrderTracker, not the sender.
+  // Returns true  -> cancel accepted for transmission (side effects may occur).
+  // Returns false -> strictly guarantees the cancel was NOT sent and NO side
+  //                  effects occurred; the caller may roll back the child from
+  //                  kPendingCancel to kLive and retry.
   virtual bool SendCancelOrder(const CancelChildRequest& req) = 0;
 
   // Connection state used by RiskGuard to freeze new orders when disconnected.
