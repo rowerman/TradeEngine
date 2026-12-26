@@ -85,9 +85,11 @@ add_library(
     te_rpc
     STATIC
         src/version.cc
+        src/circuit_breaker.cc
         src/codec.cc
         src/connection_pool.cc
         src/event_loop_executor.cc
+        src/load_balancer.cc
         src/pending_call_table.cc
         src/retry_policy.cc
         src/rpc_channel.cc

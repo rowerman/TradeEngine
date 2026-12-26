@@ -99,7 +99,7 @@
 - **文件位置**：`include/te/rpc/retry_policy.h`、`src/retry_policy.cc`
 - **测试验收**：人为让第 1 次请求迟到返回不同载荷，验证第 2 次重试精准丢弃迟到包且预算受控。
 
-### [ ] F3.4 `CircuitBreaker`（单探测 `HalfOpen`）与负载均衡
+### [x] F3.4 `CircuitBreaker`（单探测 `HalfOpen`）与负载均衡
 
 - **目标**：`HalfOpen` 仅放行 `1` 个并发探测；语义错误（`kBadRequest`/`kMethodNotFound`/`kCancelled`）不计入失败率；提供 `RoundRobin` / `LeastInflight` 策略。
 - **文件位置**：`include/te/rpc/circuit_breaker.h`、`include/te/rpc/load_balancer.h`
