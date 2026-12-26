@@ -28,6 +28,7 @@ add_library(
     src/algo_engine.cc
     src/child_order_tracker.cc
     src/executors/twap_executor.cc
+    src/executors/vwap_executor.cc
     src/parent_order_manager.cc
     src/timer_wheel.cc
     src/version.cc

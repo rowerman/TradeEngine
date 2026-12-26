@@ -59,7 +59,7 @@
 - **文件位置**：`include/algo/executors/twap_executor.h`、`src/executors/twap_executor.cc`
 - **测试验收**：跨 11:30–13:00 午休无集中补单；同种子输出 100% 一致；计划总量严格等于 `total_qty`。
 
-### [ ] F2.2 `VwapExecutor`（U 型分时曲线 + `max_catchup_participation` 上限）
+### [x] F2.2 `VwapExecutor`（U 型分时曲线 + `max_catchup_participation` 上限）
 
 - **目标**：按归一化交易时段成交量分布推进目标进度，强制施加 `max_catchup_participation` 追赶上限防冲击。
 - **文件位置**：`include/algo/executors/vwap_executor.h`、`src/executors/vwap_executor.cc`
