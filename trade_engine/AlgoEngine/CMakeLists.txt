@@ -29,6 +29,7 @@ add_library(
     src/child_order_tracker.cc
     src/executors/iceberg_executor.cc
     src/executors/pov_executor.cc
+    src/executors/sniper_executor.cc
     src/executors/twap_executor.cc
     src/executors/vwap_executor.cc
     src/parent_order_manager.cc

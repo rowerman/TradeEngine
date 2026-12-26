@@ -81,7 +81,7 @@
 
 ## Phase 3：高级执行策略、独立风控守护与 TCA
 
-### [ ] F3.1 `SniperSweepExecutor`（盘口流动性 `kIOC` 扫单）
+### [x] F3.1 `SniperSweepExecutor`（盘口流动性 `kIOC` 扫单）
 
 - **目标**：监听 L2 盘口变化，对手盘满足 `limit_price` 且深度达阈值时发出 `kIOC` 子单扫除流动性。
 - **文件位置**：`include/algo/executors/sniper_executor.h`、`src/executors/sniper_executor.cc`
