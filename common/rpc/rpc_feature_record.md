@@ -43,7 +43,7 @@
 - **文件位置**：`src/pending_call_table.h`、`src/pending_call_table.cc`
 - **测试验收**：回包/超时/取消/断线/Loop 退出并发注入，断言严格恰好完成一次、零双 resume、零死锁、TSan 零告警。
 
-### [ ] F1.4 `RpcChannel` 全双工连接（默认 `TCP_NODELAY` + 心跳前置分流）
+### [x] F1.4 `RpcChannel` 全双工连接（默认 `TCP_NODELAY` + 心跳前置分流）
 
 - **目标**：封装 `te::net::TcpConnection` 多路复用收发，建连默认 `SetTcpNoDelay(true)`；识别 `flags & kIsHeartbeat` 前置应答分流（不入 `PendingCallTable`）；断线时批量清理全部在途请求返回 `kConnectionClosed`。
 - **文件位置**：`include/te/rpc/rpc_channel.h`、`src/rpc_channel.cc`

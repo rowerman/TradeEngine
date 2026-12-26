@@ -88,6 +88,7 @@ add_library(
         src/codec.cc
         src/event_loop_executor.cc
         src/pending_call_table.cc
+        src/rpc_channel.cc
 )
 add_library(te::rpc ALIAS te_rpc)
 set_target_properties(te_rpc PROPERTIES CXX_EXTENSIONS OFF)
