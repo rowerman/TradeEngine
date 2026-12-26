@@ -53,7 +53,7 @@
 
 ## Phase 2：核心拆单执行算法
 
-### [ ] F2.1 `TwapExecutor`（连续交易时间切片 + 可复现扰动）
+### [x] F2.1 `TwapExecutor`（连续交易时间切片 + 可复现扰动）
 
 - **目标**：按剔除午休的连续交易时间片均匀分配，支持固定种子随机时间/数量抖动、`lot_size` 对齐与卖方零股尾单处理。
 - **文件位置**：`include/algo/executors/twap_executor.h`、`src/executors/twap_executor.cc`
