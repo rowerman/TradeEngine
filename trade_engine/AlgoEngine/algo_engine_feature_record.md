@@ -15,7 +15,7 @@
 - **核心约束**：不反向依赖 `BacktestEngine`、`MarketMaker` 或 `common/sbe`；文中 `PretradeRisk` 命名统一对齐仓库。
 - **测试验收**：独立构建通过 `smoke_test`。
 
-### [ ] F0.2 抽象注入接口、方向性 Tick 舍入与 `ChildOrderSnapshot`
+### [x] F0.2 抽象注入接口、方向性 Tick 舍入与 `ChildOrderSnapshot`
 
 - **目标**：冻结 `IOrderSender`（含 `IsConnected()`、`SendNewOrder == false` 无副作用契约）、`IMarketDataView`（含涨跌停价与自身成交扣减口径）、`IClock`、`ReportKind`（含 `kCancelReject`）、`ChildOrderSnapshot`、交易时段连续时间映射，以及 `FloorPriceToTick`/`CeilPriceToTick`。
 - **文件位置**：`include/algo/interfaces.h`、`include/algo/types.h`、`include/algo/price_utils.h`
