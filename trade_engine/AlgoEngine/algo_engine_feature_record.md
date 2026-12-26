@@ -25,7 +25,7 @@
 
 ## Phase 1：父子单管理、层级时间轮与运行时内核
 
-### [ ] F1.1 `ParentOrderManager` 与五桶严格守恒不变量
+### [x] F1.1 `ParentOrderManager` 与五桶严格守恒不变量
 
 - **目标**：实现父单 FSM（含 `kCompletedWithResidue`）与每步可开启的五桶守恒断言：`filled + pending_new_leaves + live_leaves + pending_cancel_leaves + remaining == total_qty`；买单残量 `< lot_size` 转 `kCompletedWithResidue`（禁发买方零股），卖单允许最后一片零股卖出。
 - **文件位置**：`include/algo/parent_order_manager.h`、`src/parent_order_manager.cc`

@@ -25,6 +25,7 @@ endif()
 add_library(
   algo_engine
   STATIC
+    src/parent_order_manager.cc
     src/version.cc
 )
 add_library(algo::engine ALIAS algo_engine)
