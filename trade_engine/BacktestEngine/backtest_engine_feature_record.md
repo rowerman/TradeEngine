@@ -53,7 +53,7 @@
 
 ## Phase 2：成交模型、组合账本与并行扫描
 
-### [ ] F2.1 Bar `t+1` 撮合与完整 L2 排队穿透成交模型
+### [x] F2.1 Bar `t+1` 撮合与完整 L2 排队穿透成交模型
 
 - **目标**：
   - Bar 级：严格限定 **`bar.ts_ns > order.submit_ts_ns`** 的后续 Bar 才参与撮合（彻底消除多标的零延迟同刻跨标的前视偏差），`open` 优于限价按 `open` 改善，成交量受 `bar.volume * max_participation` 限制；

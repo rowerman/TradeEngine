@@ -32,6 +32,8 @@ add_library(
     src/multi_symbol_merger.cc
     src/matching_simulator.cc
     src/fee_and_constraint.cc
+    src/bar_matcher.cc
+    src/l2_queue_matcher.cc
 )
 add_library(backtest::engine ALIAS backtest_engine)
 

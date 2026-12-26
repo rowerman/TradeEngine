@@ -38,3 +38,10 @@ target_include_directories(
 )
 find_package(Threads REQUIRED)
 target_link_libraries(backtest_multi_symbol_merger_test PRIVATE Threads::Threads)
+
+add_backtest_test(backtest_matcher_test matcher_test.cc)
+target_include_directories(
+  backtest_matcher_test
+  PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+)

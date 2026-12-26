@@ -36,3 +36,11 @@
 - [ ] **F1.4 / `OrderFeeState` 校验 `side` 一致性**：记录首次成交 `side`，若同一订单状态后续传入不同 `side` 返回 `false`。
 - [ ] **F1.4 / 涨跌停与费用补充边界测试**：补充倒置涨跌停、`bar_high < bar_low`、`exec_price <= 0`（无界限）、`kIOC`/`kFOK` 涨跌停注释、多笔累计分位向上取整一致测试及移除未使用的 `Int128` alias。
 - [ ] **F1.4 / 测试命名微调**：`TwentyBillionYuanSellBeatsUInt64IntermediateOverflow` 实为 4 万亿元（`100 yuan × 40e9 shares`），后续可重命名为 `FourTrillionYuanSellBeatsUInt64IntermediateOverflow`。
+
+## Phase 2（F2.1 – F2.4）
+
+- [ ] **F2.1 / `L2QueueMatcher` symbol 不匹配保护**：`ProcessNewOrder` 增加 `symbol != book.symbol` 防护，`OnBookSnapshot` 增加 `prev_book.symbol != new_book.symbol` 防护。
+- [ ] **F2.1 / `OnTrade` 尊重 `trade.aggressor_side`**：当 `aggressor_side` 有值时，`kBuy` 主动买只消耗卖方队列，`kSell` 主动卖只消耗买方队列；`std::nullopt` 时双向均消耗。
+- [ ] **F2.1 / `ApplyCancelReduction` `ratio == 1.0` 整数精确分支**：当 `cancel_ahead_ratio == 1.0` 时直接用 `UInt128` 整数除法 `product / denom` 避免 `long double` 在 `> 2^64` 处的轻微舍入。
+- [ ] **F2.1 / `BarMatcher::Match` 文档与限价检查**：注明 `kIOC`/`kFOK` 在 Bar 模式下有意返回 `std::nullopt`；可选补充 `CheckOrderPriceLimit` 防护直调方传入超限价订单。
+- [ ] **F2.1 / `trade_qty_since_snapshot_` 上界与测试清理**：无 snapshot 输入时的长期增长说明；清理 `matcher_test.cc` 未使用的 `<cmath>`、`BarMatchFill`、`BarMatcherConfig` 及补充 `new_qty == 0` 和多标的隔离测试。
