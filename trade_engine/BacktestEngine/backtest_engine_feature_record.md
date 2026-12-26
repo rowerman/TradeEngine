@@ -15,7 +15,7 @@
 - **核心约束**：不反向依赖 `AlgoEngine`、`MarketMaker` 或 `MarginClearing`。
 - **测试验收**：独立构建通过 `smoke_test`。
 
-### [ ] F0.2 `IStrategy` 契约与 6 级因果优先队列时钟
+### [x] F0.2 `IStrategy` 契约与 6 级因果优先队列时钟
 
 - **目标**：冻结 `IStrategy`/`IStrategyContext` 与全序事件堆 `(ts_ns, priority, seq)`：`kPreOpenRoll < kReportDeliver < kCancelArrive < kOrderArrive < kMarketTick < kPostCloseEod`，严防零延迟订单误吃同刻旧成交 tick。
 - **文件位置**：`include/backtest/strategy.h`、`include/backtest/events.h`、`src/event_queue.h`

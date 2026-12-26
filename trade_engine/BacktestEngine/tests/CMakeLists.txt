@@ -21,3 +21,9 @@ function(add_backtest_test target source)
 endfunction()
 
 add_backtest_test(backtest_smoke_test smoke_test.cc)
+add_backtest_test(backtest_event_queue_test event_queue_test.cc)
+target_include_directories(
+  backtest_event_queue_test
+  PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+)
