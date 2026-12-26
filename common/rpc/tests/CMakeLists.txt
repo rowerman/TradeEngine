@@ -48,6 +48,22 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     )
 endif()
 
+add_executable(te_rpc_race_stress_test race_stress_test.cc)
+set_target_properties(
+    te_rpc_race_stress_test
+    PROPERTIES CXX_EXTENSIONS OFF
+)
+target_link_libraries(
+    te_rpc_race_stress_test
+    PRIVATE te::rpc
+)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(
+        te_rpc_race_stress_test
+        PRIVATE -Wall -Wextra -Wpedantic -Werror
+    )
+endif()
+
 add_executable(te_rpc_rpc_channel_test rpc_channel_test.cc)
 set_target_properties(
     te_rpc_rpc_channel_test
@@ -177,6 +193,10 @@ if(TE_RPC_ENABLE_TSAN
         COMMAND setarch x86_64 -R $<TARGET_FILE:te_rpc_pending_call_table_test>
     )
     add_test(
+        NAME te_rpc_race_stress_test
+        COMMAND setarch x86_64 -R $<TARGET_FILE:te_rpc_race_stress_test>
+    )
+    add_test(
         NAME te_rpc_rpc_channel_test
         COMMAND setarch x86_64 -R $<TARGET_FILE:te_rpc_rpc_channel_test>
     )
@@ -213,6 +233,10 @@ else()
     add_test(
         NAME te_rpc_pending_call_table_test
         COMMAND te_rpc_pending_call_table_test
+    )
+    add_test(
+        NAME te_rpc_race_stress_test
+        COMMAND te_rpc_race_stress_test
     )
     add_test(
         NAME te_rpc_rpc_channel_test
