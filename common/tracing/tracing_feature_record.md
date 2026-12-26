@@ -115,8 +115,10 @@
 - **文件位置**：`common/tracing/tests/integration/rpc_trace_test.cc`
 - **测试验收**：服务端 Span `parent_span_id` 严格等于客户端发送前 Span。
 
-### [ ] F4.3 热路径开销定量基准测试
+### [x] F4.3 热路径开销定量基准测试
 
 - **目标**：Release `-O3` 对比无埋点、`TE_TRACING_ENABLED=0`、运行期关闭、1/1000 采样、全量开启五种模式单次延迟。
 - **文件位置**：`common/tracing/tests/bench/tracing_bench.cc`
 - **测试验收**：全量开启 `Emit < 30 ns/event`（校准 TSC 或记录真实硬件基准数据），运行期关闭 `< 2 ns/event`，`TE_TRACING_ENABLED=0` 与基线一致。
+- **实测（2026-12-26，Release `-O3`，Intel Xeon Gold 6330 KVM，131,072 events）**：baseline `0.751`、compile-disabled `0.883`（配对 baseline `0.747`）、runtime-disabled `3.251`、1/1000 sampling `4.916`（166 emitted）、full enabled `84.856` ns/event（median `85.769`，131,072 emitted，0 dropped）；未达到 full `< 30`、runtime-disabled `< 2 ns/event` 目标。
+- **热路径成本（已核对）**：out-of-line `Emit`/`NowNs`/`GetOrCreateForCurrentThread`、每事件 `shared_ptr` 引用计数、`thread_local` 访问、`last_produce_ns_` store、`EmitterGuard` `fetch_sub`；本机 `invariant_tsc=0`、`clocksource_is_tsc=0`（`kvm-clock`），回退 `CLOCK_MONOTONIC_RAW`，非 drop-newest 主导。

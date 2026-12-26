@@ -396,6 +396,116 @@ if(TE_TRACING_ENABLE_TSAN
   list(APPEND _te_tracing_test_wrapper ${_te_tracing_setarch} x86_64 -R)
 endif()
 
+if(TE_TRACING_ENABLED)
+  add_library(
+    te_tracing_bench_enabled_object
+    OBJECT bench/tracing_bench.cc
+  )
+  set_target_properties(
+    te_tracing_bench_enabled_object
+    PROPERTIES
+      CXX_STANDARD 17
+      CXX_STANDARD_REQUIRED ON
+      CXX_EXTENSIONS OFF
+  )
+  target_include_directories(
+    te_tracing_bench_enabled_object
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include
+  )
+  target_compile_definitions(
+    te_tracing_bench_enabled_object
+    PRIVATE TE_TRACING_ENABLED=1
+  )
+  if(TARGET te_tracing_sanitizers)
+    target_link_libraries(
+      te_tracing_bench_enabled_object
+      PRIVATE $<BUILD_INTERFACE:te_tracing_sanitizers>
+    )
+  endif()
+  if(_te_tracing_test_compile_options)
+    target_compile_options(
+      te_tracing_bench_enabled_object
+      PRIVATE ${_te_tracing_test_compile_options}
+    )
+  endif()
+
+  add_executable(
+    te_tracing_bench_enabled
+    $<TARGET_OBJECTS:te_tracing_bench_enabled_object>
+  )
+  set_target_properties(
+    te_tracing_bench_enabled
+    PROPERTIES
+      CXX_STANDARD 17
+      CXX_STANDARD_REQUIRED ON
+      CXX_EXTENSIONS OFF
+  )
+  target_link_libraries(
+    te_tracing_bench_enabled
+    PRIVATE te::tracing_core Threads::Threads
+  )
+  if(TARGET te_tracing_sanitizers)
+    target_link_libraries(
+      te_tracing_bench_enabled
+      PRIVATE $<BUILD_INTERFACE:te_tracing_sanitizers>
+    )
+  endif()
+endif()
+
+add_library(
+  te_tracing_bench_disabled_object
+  OBJECT bench/tracing_bench.cc
+)
+set_target_properties(
+  te_tracing_bench_disabled_object
+  PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_include_directories(
+  te_tracing_bench_disabled_object
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include
+)
+target_compile_definitions(
+  te_tracing_bench_disabled_object
+  PRIVATE TE_TRACING_ENABLED=0
+)
+if(TARGET te_tracing_sanitizers)
+  target_link_libraries(
+    te_tracing_bench_disabled_object
+    PRIVATE $<BUILD_INTERFACE:te_tracing_sanitizers>
+  )
+endif()
+if(_te_tracing_test_compile_options)
+  target_compile_options(
+    te_tracing_bench_disabled_object
+    PRIVATE ${_te_tracing_test_compile_options}
+  )
+endif()
+
+add_executable(
+  te_tracing_bench_disabled
+  $<TARGET_OBJECTS:te_tracing_bench_disabled_object>
+)
+set_target_properties(
+  te_tracing_bench_disabled
+  PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(
+  te_tracing_bench_disabled
+  PRIVATE Threads::Threads
+)
+if(TARGET te_tracing_sanitizers)
+  target_link_libraries(
+    te_tracing_bench_disabled
+    PRIVATE $<BUILD_INTERFACE:te_tracing_sanitizers>
+  )
+endif()
+
 add_executable(
   te_tracing_span_and_macros_disabled_test
   span_and_macros_disabled_test.cc
@@ -573,3 +683,19 @@ if(TE_TRACING_ENABLED)
       $<TARGET_FILE:te_tracing_span_and_macros_enabled_test>
   )
 endif()
+if(TE_TRACING_ENABLED)
+  add_test(
+    NAME te_tracing_bench_enabled_smoke
+    COMMAND
+      ${_te_tracing_test_wrapper}
+      $<TARGET_FILE:te_tracing_bench_enabled>
+      --smoke
+  )
+endif()
+add_test(
+  NAME te_tracing_bench_disabled_smoke
+  COMMAND
+    ${_te_tracing_test_wrapper}
+    $<TARGET_FILE:te_tracing_bench_disabled>
+    --smoke
+)
