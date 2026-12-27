@@ -322,4 +322,17 @@ bool PositionLedger::SetIsolatedMargin(AccountId account_id,
   return true;
 }
 
+bool PositionLedger::SetEntryPrice(AccountId account_id, SymbolId symbol_id,
+                                   Price entry_price) noexcept {
+  if (entry_price <= 0) {
+    return false;
+  }
+  const auto it = positions_.find(PositionKey{account_id, symbol_id});
+  if (it == positions_.end()) {
+    return false;
+  }
+  it->second.entry_price = entry_price;
+  return true;
+}
+
 }  // namespace margin

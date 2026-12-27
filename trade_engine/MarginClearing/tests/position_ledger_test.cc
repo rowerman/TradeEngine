@@ -1073,4 +1073,33 @@ TEST(PositionLedgerTest, Int64MinWithInt64MaxFillLeavesMinusOne) {
   EXPECT_TRUE(ledger.AffectedAccounts(1).contains(1));
 }
 
+TEST(PositionLedgerTest, SetEntryPriceUpdatesPricePreservingModeAndMargin) {
+  PositionLedger ledger;
+  const Price initial = 100 * kClearingScale;
+  const Price updated = 105 * kClearingScale;
+
+  EXPECT_FALSE(ledger.SetEntryPrice(1, 5, updated));
+
+  ASSERT_EQ(ledger
+                .ApplyFill(1, 5, 2, initial, kClearingScale,
+                           MarginMode::kIsolated)
+                .status,
+            PositionStatus::kOk);
+  ASSERT_TRUE(ledger.SetIsolatedMargin(1, 5, 30 * kClearingScale));
+
+  EXPECT_FALSE(ledger.SetEntryPrice(1, 5, 0));
+  EXPECT_FALSE(ledger.SetEntryPrice(1, 5, -1));
+  EXPECT_FALSE(ledger.SetEntryPrice(2, 5, updated));
+  ASSERT_NE(ledger.FindPosition(1, 5), nullptr);
+  EXPECT_EQ(ledger.FindPosition(1, 5)->entry_price, initial);
+
+  EXPECT_TRUE(ledger.SetEntryPrice(1, 5, updated));
+  const Position* position = ledger.FindPosition(1, 5);
+  ASSERT_NE(position, nullptr);
+  EXPECT_EQ(position->entry_price, updated);
+  EXPECT_EQ(position->margin_mode, MarginMode::kIsolated);
+  EXPECT_EQ(position->isolated_margin, 30 * kClearingScale);
+  EXPECT_EQ(position->signed_qty, 2);
+}
+
 }  // namespace

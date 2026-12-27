@@ -93,7 +93,7 @@
 - **文件位置**：`include/margin/clearing_auditor.h`、`src/clearing_auditor.cc`
 - **测试验收**：人为篡改任意余额或仓位 1 个单位即精准报警并定位。
 
-### [ ] F3.2 现货/两融 T+1 与衍生品 T+0 结算周期抽象
+### [x] F3.2 现货/两融 T+1 与衍生品 T+0 结算周期抽象
 
 - **目标**：`ISettlementCycle` 明确 T+1 仅适用 `kMarginEquity`、T+0 无负债逐日盯市适用期货/永续。
 - **文件位置**：`include/margin/settlement_cycle.h`、`src/settlement_cycle.cc`

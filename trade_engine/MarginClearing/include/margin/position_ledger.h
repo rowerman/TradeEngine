@@ -126,6 +126,10 @@ class PositionLedger {
                                        SymbolId symbol_id,
                                        Amount isolated_margin) noexcept;
 
+  // Rejects absent positions and non-positive entry prices.
+  [[nodiscard]] bool SetEntryPrice(AccountId account_id, SymbolId symbol_id,
+                                   Price entry_price) noexcept;
+
  private:
   std::unordered_map<PositionKey, Position, PositionKeyHash> positions_;
   std::unordered_map<SymbolId, std::unordered_set<AccountId>> symbol_accounts_;
