@@ -51,6 +51,7 @@ add_library(
     src/detectors/layering_detector.cc
     src/detectors/momentum_detector.cc
     src/detectors/cancel_ratio_detector.cc
+    src/detectors/auction_detector.cc
 )
 add_library(surveillance::engine ALIAS surveillance_engine)
 

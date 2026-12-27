@@ -70,7 +70,7 @@
 - **文件位置**：`include/surveillance/detectors/cancel_ratio_detector.h`、`src/detectors/cancel_ratio_detector.cc`
 - **测试验收**：新账户 1 挂 1 撤不报警；高频脉冲闪电撤单精准命中。
 
-### [ ] F2.3 `AuctionDetector`（明确虚拟参考价来源）
+### [x] F2.3 `AuctionDetector`（明确虚拟参考价来源）
 
 - **目标**：针对开/收盘集合竞价阶段检测涨跌停诱导挂单与末段恶意撤单；因既有 `MarketFeedFrame` 无虚拟参考价帧，显式支持外部注入参考价或内置轻量虚拟撮合参考价估算器。
 - **文件位置**：`include/surveillance/detectors/auction_detector.h`、`src/detectors/auction_detector.cc`

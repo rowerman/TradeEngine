@@ -126,6 +126,19 @@ class BoundedLruMap {
     return true;
   }
 
+  // Returns the least-recently-used entry without refreshing its recency.
+  [[nodiscard]] const std::pair<Key, Value>* PeekOldest() const noexcept {
+    return list_.empty() ? nullptr : &list_.back();
+  }
+
+  // Visits every entry; callers must not mutate the map during iteration.
+  template <typename Fn>
+  void ForEach(Fn&& fn) {
+    for (auto& entry : list_) {
+      fn(entry.first, entry.second);
+    }
+  }
+
   // Removes all entries and resets the eviction counter.
   void Clear() noexcept {
     list_.clear();
