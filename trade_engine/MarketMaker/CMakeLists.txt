@@ -60,6 +60,7 @@ add_library(
     src/quote_manager.cc
     src/cancel_throttler.cc
     src/strategy_client.cc
+    src/fair_value.cc
 )
 add_library(mm::market_maker ALIAS market_maker)
 

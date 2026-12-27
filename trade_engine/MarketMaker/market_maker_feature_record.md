@@ -53,7 +53,7 @@
 
 ## Phase 2：相对量纲定价、库存与毒流检测
 
-### [ ] F2.1 `FairValueEstimator`（Mid/MicroPrice + $\sqrt{\Delta t}$ 归一化 σ）
+### [x] F2.1 `FairValueEstimator`（Mid/MicroPrice + $\sqrt{\Delta t}$ 归一化 σ）
 
 - **目标**：计算 `MidPrice`、`MicroPrice` 以及按时间间隔 $\Delta t$ 钳位归一化的单位时间对数收益率方差 EMA（$\text{s}^{-1}$），含冷启动预热保护。
 - **文件位置**：`include/mm/fair_value.h`、`src/fair_value.cc`
