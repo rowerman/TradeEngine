@@ -93,7 +93,7 @@
 - **文件位置**：`include/mm/multi_symbol_mm.h`、`src/multi_symbol_mm.cc`
 - **测试验收**：10 标的并发下总亏损触发全局熔断时全部 10 标的同步停报撤单。
 
-### [ ] F3.3 实时库存与扣除手续费的净 PnL 统计
+### [x] F3.3 实时库存与扣除手续费的净 PnL 统计
 
 - **目标**：精确核算开仓均价、已实现/未实现 PnL、**maker/taker 手续费**、净价差捕获与在市报价时间占比（Uptime）。
 - **文件位置**：`include/mm/pnl_tracker.h`、`src/pnl_tracker.cc`

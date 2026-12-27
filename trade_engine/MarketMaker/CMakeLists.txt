@@ -64,6 +64,7 @@ add_library(
     src/as_pricer.cc
     src/toxic_flow_detector.cc
     src/kill_switch.cc
+    src/pnl_tracker.cc
 )
 add_library(mm::market_maker ALIAS market_maker)
 
