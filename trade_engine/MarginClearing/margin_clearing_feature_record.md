@@ -15,7 +15,7 @@
 - **核心约束**：不修改现有 `PretradeRisk`、`OmsLedger` 源码。
 - **测试验收**：独立构建通过 `smoke_test`。
 
-### [ ] F0.2 多资产 `InstrumentSpec` 与冻结 `1e8` `__int128` 定点库
+### [x] F0.2 多资产 `InstrumentSpec` 与冻结 `1e8` `__int128` 定点库
 
 - **目标**：冻结 Linear 正向合约规范（`contract_multiplier`）、唯一账本 Scale **`kClearingScale = 1e8`**（与 `trading::kPriceScale = 1e4` 无损互转）以及定向舍入 `MulDivRoundUp`/`MulDivRoundDown`（平台保守方向）。
 - **文件位置**：`include/margin/types.h`、`include/margin/fixed_math.h`

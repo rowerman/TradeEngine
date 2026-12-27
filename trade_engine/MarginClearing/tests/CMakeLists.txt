@@ -21,3 +21,4 @@ function(add_margin_clearing_test target source)
 endfunction()
 
 add_margin_clearing_test(margin_clearing_smoke_test smoke_test.cc)
+add_margin_clearing_test(margin_clearing_fixed_math_test fixed_math_test.cc)
