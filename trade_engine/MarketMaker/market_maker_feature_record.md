@@ -109,7 +109,7 @@
 - **文件位置**：`trade_engine/MarketMaker/tests/sim_mm_test.cc`
 - **测试验收**：ASan+UBSan 零异常零越限。
 
-### [ ] F4.2 真实 `gateway::protocol` 端到端联调（含 `ResendRequest`）
+### [x] F4.2 真实 `gateway::protocol` 端到端联调（含 `ResendRequest`）
 
 - **目标**：实现 `LiveGatewayTransport` 对接回环网关，跑通登录、快照 CRC32 衔接、双边报价、`CancelReject` 映射与断线 `ResendRequest` 恢复。
 - **文件位置**：`trade_engine/MarketMaker/tests/integration/gateway_mm_e2e_test.cc`

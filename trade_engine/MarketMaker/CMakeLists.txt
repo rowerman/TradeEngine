@@ -66,6 +66,7 @@ add_library(
     src/kill_switch.cc
     src/pnl_tracker.cc
     src/multi_symbol_mm.cc
+    src/live_gateway_transport.cc
 )
 add_library(mm::market_maker ALIAS market_maker)
 
