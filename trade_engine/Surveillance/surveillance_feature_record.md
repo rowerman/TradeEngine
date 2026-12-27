@@ -8,7 +8,7 @@
 
 ## Phase 0：工程脚手架、契约与缺口感知适配器
 
-### [ ] F0.1 初始化 `trade_engine/Surveillance` CMake 工程
+### [x] F0.1 初始化 `trade_engine/Surveillance` CMake 工程
 
 - **目标**：搭建 `surveillance_engine`（`STATIC`，alias `surveillance::engine`），`target_compile_features(... PUBLIC cxx_std_20)`，核心仅单向链接 **`trading_common::trading_common`** 与 **`common_ds::common_ds`**（可选开关 `SURVEILLANCE_ENABLE_EVENT_BUS` 才引入 `event_bus` 以避免无条件传递依赖 `MatchEngine`）。
 - **文件位置**：`trade_engine/Surveillance/CMakeLists.txt`、`include/surveillance/`、`src/`、`tools/`、`tests/`
