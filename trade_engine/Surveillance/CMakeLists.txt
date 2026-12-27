@@ -50,6 +50,7 @@ add_library(
     src/detectors/wash_trade_detector.cc
     src/detectors/layering_detector.cc
     src/detectors/momentum_detector.cc
+    src/detectors/cancel_ratio_detector.cc
 )
 add_library(surveillance::engine ALIAS surveillance_engine)
 

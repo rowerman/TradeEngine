@@ -64,7 +64,7 @@
 - **文件位置**：`include/surveillance/detectors/momentum_detector.h`、`src/detectors/momentum_detector.cc`
 - **测试验收**：拉升 3% 后反手全平精准检出；缓慢单边机构建仓（无反转）零误报。
 
-### [ ] F2.2 `CancelRatioDetector`（ns 精度 + `min_samples` 保护）
+### [x] F2.2 `CancelRatioDetector`（ns 精度 + `min_samples` 保护）
 
 - **目标**：基于 `EventTimeWindow` 统计报撤比、下单脉冲速率与纳秒级撤单存活时长（如 < 10ms 闪电撤单），配置 **`min_samples` 下限保护**防止新账户 1 挂 1 撤误报。
 - **文件位置**：`include/surveillance/detectors/cancel_ratio_detector.h`、`src/detectors/cancel_ratio_detector.cc`
