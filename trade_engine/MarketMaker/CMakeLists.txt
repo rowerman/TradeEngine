@@ -61,6 +61,7 @@ add_library(
     src/cancel_throttler.cc
     src/strategy_client.cc
     src/fair_value.cc
+    src/as_pricer.cc
 )
 add_library(mm::market_maker ALIAS market_maker)
 

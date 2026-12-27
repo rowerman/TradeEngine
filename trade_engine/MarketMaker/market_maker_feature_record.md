@@ -59,7 +59,7 @@
 - **文件位置**：`include/mm/fair_value.h`、`src/fair_value.cc`
 - **测试验收**：不等间隔 tick（10ms vs 1000ms）下波动率估计量纲一致、买一厚时 `MicroPrice` 偏向卖一。
 
-### [ ] F2.2 `AvellanedaStoikovPricer`（相对/bps 模型 + 显式半价差 + 方向性舍入）
+### [x] F2.2 `AvellanedaStoikovPricer`（相对/bps 模型 + 显式半价差 + 方向性舍入）
 
 - **目标**：实现 §3 指数预约价（指数项钳位）与显式最优半价差 `δ_rel`（**冻结默认 `γ=1.0, κ_rel=1500.0`（`O(10^3)` 量级）**，`δ_rel` 钳位在 `[δ_min, min(δ_max, 0.5)]`，并用 `bid = r * exp(-δ_rel), ask = r * exp(+δ_rel)` 数学杜绝负价）；转换前检查 `std::isfinite && bid > 0.0 && ask < kMaxSafePrice`（防 `ToFixedPrice` 对有限大值抛 `overflow_error`），买价 `FloorPriceToTick`（且 `>= kPriceTick`）、卖价 `CeilPriceToTick`。
 - **文件位置**：`include/mm/as_pricer.h`、`src/as_pricer.cc`
