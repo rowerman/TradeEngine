@@ -94,11 +94,14 @@ class DoubleBuffer {
   DoubleBuffer(DoubleBuffer&&) = delete;
   DoubleBuffer& operator=(DoubleBuffer&&) = delete;
 
-  [[nodiscard]] ReadGuard AcquireRead() const {
+  [[nodiscard]] ReadGuard AcquireRead() const noexcept {
     for (;;) {
       const std::uint32_t slot_index = active_.load(std::memory_order_acquire);
-      slots_[slot_index].readers.fetch_add(1, std::memory_order_acquire);
-      if (active_.load(std::memory_order_acquire) == slot_index) {
+      // Dekker seq_cst: reader's fetch_add and validation load share a total
+      // order with writer's readers load and active_ store, preventing both
+      // from observing the stale/zero side for the same slot.
+      slots_[slot_index].readers.fetch_add(1, std::memory_order_seq_cst);
+      if (active_.load(std::memory_order_seq_cst) == slot_index) {
         return ReadGuard(this, slot_index);
       }
       slots_[slot_index].readers.fetch_sub(1, std::memory_order_release);
@@ -110,12 +113,14 @@ class DoubleBuffer {
     SpinWait wait;
     const std::uint32_t active_slot = active_.load(std::memory_order_acquire);
     const std::uint32_t inactive_slot = active_slot ^ 1U;
-    while (slots_[inactive_slot].readers.load(std::memory_order_acquire) != 0) {
+    // Dekker seq_cst prevents store-load reordering with AcquireRead() so a
+    // reader cannot validate the old slot after the writer sees readers == 0.
+    while (slots_[inactive_slot].readers.load(std::memory_order_seq_cst) != 0) {
       wait.Wait();
     }
 
     slots_[inactive_slot].value = new_value;
-    active_.store(inactive_slot, std::memory_order_release);
+    active_.store(inactive_slot, std::memory_order_seq_cst);
   }
 
  private:
