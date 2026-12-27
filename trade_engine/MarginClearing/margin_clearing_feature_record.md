@@ -115,7 +115,7 @@
 
 ## Phase 4：极端压测与性能基准
 
-### [ ] F4.1 极端 -35% 真实跳空与连环 ADL 混沌测试
+### [x] F4.1 极端 -35% 真实跳空与连环 ADL 混沌测试
 
 - **目标**：10,000 高杠杆多空账户模拟真实指数 -35% 跳空、撤单抢成交、保险基金耗尽与按 `bankruptcy_price` ADL。
 - **文件位置**：`trade_engine/MarginClearing/tests/gap_liquidation_chaos_test.cc`
