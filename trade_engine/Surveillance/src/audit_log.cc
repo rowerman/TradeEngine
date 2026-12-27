@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cerrno>
 #include <cstdio>
@@ -199,6 +200,7 @@ bool ReadAllAt(int fd, std::uint64_t offset, void* buffer,
       return false;
     }
     if (n == 0) {
+      errno = EIO;
       return false;
     }
     done += static_cast<std::size_t>(n);
@@ -259,6 +261,16 @@ bool FsyncFd(int fd) noexcept {
   return true;
 }
 
+bool FtruncateFd(int fd, off_t length) noexcept {
+  while (::ftruncate(fd, length) != 0) {
+    if (errno == EINTR) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 struct AnchorData {
   std::uint64_t record_count{0};
   Digest last_digest{};
@@ -275,6 +287,11 @@ bool ReadAnchorFile(const fs::path& path, AnchorData& out, std::string& error) {
     const int saved_errno = errno;
     ::close(fd);
     error = "cannot stat anchor file: " + std::string(std::strerror(saved_errno));
+    return false;
+  }
+  if (!S_ISREG(st.st_mode)) {
+    ::close(fd);
+    error = "anchor file is not a regular file";
     return false;
   }
   if (st.st_size != static_cast<off_t>(kAnchorSize)) {
@@ -316,8 +333,13 @@ bool WriteAnchorFile(const fs::path& anchor_path, std::uint64_t record_count,
                      const Digest& last_digest, std::string* error) {
   const std::vector<std::uint8_t> data =
       EncodeAnchor(record_count, last_digest);
-  const fs::path temp_path(anchor_path.string() + ".tmp." +
-                           std::to_string(static_cast<long long>(::getpid())));
+  static std::atomic<std::uint64_t> temp_counter{0};
+  const std::uint64_t suffix =
+      temp_counter.fetch_add(1, std::memory_order_relaxed);
+  const fs::path temp_path(
+      anchor_path.string() + ".tmp." +
+      std::to_string(static_cast<long long>(::getpid())) + "." +
+      std::to_string(suffix));
   const int fd = ::open(temp_path.c_str(),
                         O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   if (fd < 0) {
@@ -361,7 +383,7 @@ bool WriteAnchorFile(const fs::path& anchor_path, std::uint64_t record_count,
   const int dir_fd = ::open(parent_dir.c_str(),
                             O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (dir_fd >= 0) {
-    (void)::fsync(dir_fd);
+    (void)FsyncFd(dir_fd);
     ::close(dir_fd);
   }
   return true;
@@ -429,6 +451,12 @@ ScanOutcome ScanLog(const fs::path& log_path, bool decode_alerts,
     out.message = "cannot stat log file: " + std::string(std::strerror(saved_errno));
     return out;
   }
+  if (!S_ISREG(st.st_mode)) {
+    ::close(fd);
+    out.status = VerifyStatus::kIoError;
+    out.message = "log file is not a regular file";
+    return out;
+  }
   if (st.st_size < static_cast<off_t>(kLogHeaderSize)) {
     ::close(fd);
     out.status = VerifyStatus::kInvalidHeader;
@@ -475,6 +503,16 @@ ScanOutcome ScanLog(const fs::path& log_path, bool decode_alerts,
 
   Digest running = genesis;
   std::uint64_t count = 0;
+  AnchorData anchor;
+  bool anchor_ok = true;
+  std::string anchor_error;
+  if (require_anchor) {
+    const fs::path anchor_path =
+        anchor_path_arg.empty() ? DefaultAnchorPath(log_path) : anchor_path_arg;
+    anchor_ok = ReadAnchorFile(anchor_path, anchor, anchor_error);
+  }
+  Digest checkpoint_digest{};
+  bool have_checkpoint = false;
   std::array<std::uint8_t, kRecordSize> record{};
   for (std::uint64_t i = 0; i < full_count; ++i) {
     const std::uint64_t offset =
@@ -506,6 +544,10 @@ ScanOutcome ScanLog(const fs::path& log_path, bool decode_alerts,
     }
     running = stored_digest;
     ++count;
+    if (require_anchor && anchor_ok && i + 1 == anchor.record_count) {
+      checkpoint_digest = stored_digest;
+      have_checkpoint = true;
+    }
   }
 
   const Digest last_digest = count == 0 ? genesis : running;
@@ -522,11 +564,7 @@ ScanOutcome ScanLog(const fs::path& log_path, bool decode_alerts,
   }
 
   if (require_anchor) {
-    const fs::path anchor_path =
-        anchor_path_arg.empty() ? DefaultAnchorPath(log_path) : anchor_path_arg;
-    AnchorData anchor;
-    std::string anchor_error;
-    if (!ReadAnchorFile(anchor_path, anchor, anchor_error)) {
+    if (!anchor_ok) {
       ::close(fd);
       out.status = VerifyStatus::kInvalidAnchor;
       out.message = std::move(anchor_error);
@@ -554,21 +592,8 @@ ScanOutcome ScanLog(const fs::path& log_path, bool decode_alerts,
       if (anchor.record_count == 0) {
         checkpoint_ok = (anchor.last_digest == genesis);
       } else {
-        const std::uint64_t checkpoint_offset =
-            kLogHeaderSize +
-            (anchor.record_count - 1) * static_cast<std::uint64_t>(kRecordSize) +
-            kRecordDigestOffset;
-        Digest checkpoint{};
-        if (!ReadAllAt(fd, checkpoint_offset, checkpoint.data(),
-                       checkpoint.size())) {
-          const int saved_errno = errno;
-          ::close(fd);
-          out.status = VerifyStatus::kIoError;
-          out.message = "failed to read anchor checkpoint record: " +
-                        std::string(std::strerror(saved_errno));
-          return out;
-        }
-        checkpoint_ok = (checkpoint == anchor.last_digest);
+        checkpoint_ok =
+            have_checkpoint && checkpoint_digest == anchor.last_digest;
       }
       if (!checkpoint_ok) {
         ::close(fd);
@@ -641,48 +666,62 @@ bool AuditLogWriter::Open(const fs::path& log_path, std::string* error) {
     return Fail("audit log writer already open", error);
   }
   last_error_.clear();
-  log_path_ = log_path;
-  anchor_path_ = options_.anchor_path.empty() ? DefaultAnchorPath(log_path)
-                                              : options_.anchor_path;
-  genesis_digest_ = ComputeGenesisDigest();
+  const fs::path anchor_path = options_.anchor_path.empty()
+                                   ? DefaultAnchorPath(log_path)
+                                   : options_.anchor_path;
+  const sha256::Digest genesis_digest = ComputeGenesisDigest();
 
   std::error_code ec;
-  const bool existed = fs::exists(log_path_, ec);
-  if (ec) {
-    return Fail("cannot stat log file: " + ec.message(), error);
-  }
-  const bool anchor_exists = fs::exists(anchor_path_, ec);
+  const bool anchor_exists = fs::exists(anchor_path, ec);
   if (ec) {
     return Fail("cannot stat anchor file: " + ec.message(), error);
   }
 
-  const int fd = ::open(log_path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  int fd = ::open(log_path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
+                  0644);
+  bool created = true;
   if (fd < 0) {
-    return Fail("cannot open log file: " + std::string(std::strerror(errno)),
-                error);
+    if (errno != EEXIST) {
+      return Fail("cannot open log file: " + std::string(std::strerror(errno)),
+                  error);
+    }
+    created = false;
+    fd = ::open(log_path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+      return Fail("cannot open log file: " + std::string(std::strerror(errno)),
+                  error);
+    }
   }
-  const bool created = !existed;
   auto fail_open = [&](std::string message) -> bool {
     ::close(fd);
     if (created) {
-      ::unlink(log_path_.c_str());
+      ::unlink(log_path.c_str());
     }
     return Fail(std::move(message), error);
   };
 
-  if (!existed) {
+  struct stat st {};
+  if (::fstat(fd, &st) != 0) {
+    return fail_open("cannot stat log file: " +
+                     std::string(std::strerror(errno)));
+  }
+  if (!S_ISREG(st.st_mode)) {
+    return fail_open("log file is not a regular file");
+  }
+
+  if (created) {
     if (anchor_exists) {
       AnchorData anchor;
       std::string anchor_error;
-      if (!ReadAnchorFile(anchor_path_, anchor, anchor_error)) {
+      if (!ReadAnchorFile(anchor_path, anchor, anchor_error)) {
         return fail_open("anchor file exists but is invalid: " + anchor_error);
       }
-      if (anchor.record_count != 0 || anchor.last_digest != genesis_digest_) {
+      if (anchor.record_count != 0 || anchor.last_digest != genesis_digest) {
         return fail_open(
             "anchor reports existing records but log file is missing (tamper)");
       }
     }
-    const std::vector<std::uint8_t> header = EncodeHeader(genesis_digest_);
+    const std::vector<std::uint8_t> header = EncodeHeader(genesis_digest);
     if (!WriteAllAt(fd, 0, header.data(), header.size())) {
       return fail_open("failed to write log header: " +
                        std::string(std::strerror(errno)));
@@ -692,21 +731,19 @@ bool AuditLogWriter::Open(const fs::path& log_path, std::string* error) {
                        std::string(std::strerror(errno)));
     }
     std::string anchor_error;
-    if (!WriteAnchorFile(anchor_path_, 0, genesis_digest_, &anchor_error)) {
+    if (!WriteAnchorFile(anchor_path, 0, genesis_digest, &anchor_error)) {
       return fail_open("failed to write initial anchor: " + anchor_error);
     }
+    log_path_ = log_path;
+    anchor_path_ = anchor_path;
+    genesis_digest_ = genesis_digest;
     fd_ = fd;
     record_count_ = 0;
-    last_digest_ = genesis_digest_;
+    last_digest_ = genesis_digest;
     next_offset_ = kLogHeaderSize;
     return true;
   }
 
-  struct stat st {};
-  if (::fstat(fd, &st) != 0) {
-    return fail_open("cannot stat log file: " +
-                     std::string(std::strerror(errno)));
-  }
   if (st.st_size < static_cast<off_t>(kLogHeaderSize)) {
     return fail_open("invalid log header: file is shorter than header");
   }
@@ -727,7 +764,7 @@ bool AuditLogWriter::Open(const fs::path& log_path, std::string* error) {
   std::memcpy(stored_genesis.data(), header.data() + 16, 32);
   const Digest computed_genesis = sha256::Sha256Digest(header.data(), 16);
   if (stored_genesis != computed_genesis ||
-      stored_genesis != genesis_digest_) {
+      stored_genesis != genesis_digest) {
     return fail_open("invalid log header: genesis digest mismatch");
   }
 
@@ -736,7 +773,15 @@ bool AuditLogWriter::Open(const fs::path& log_path, std::string* error) {
   const std::uint64_t full_count = body_size / kRecordSize;
   const std::uint64_t partial_bytes = body_size % kRecordSize;
 
-  Digest running = genesis_digest_;
+  AnchorData anchor;
+  bool anchor_ok = true;
+  std::string anchor_error;
+  if (anchor_exists) {
+    anchor_ok = ReadAnchorFile(anchor_path, anchor, anchor_error);
+  }
+  Digest running = genesis_digest;
+  Digest checkpoint_digest{};
+  bool have_checkpoint = false;
   std::array<std::uint8_t, kRecordSize> record{};
   for (std::uint64_t i = 0; i < full_count; ++i) {
     const std::uint64_t offset =
@@ -752,13 +797,15 @@ bool AuditLogWriter::Open(const fs::path& log_path, std::string* error) {
       return fail_open("log tampered: " + message);
     }
     running = stored_digest;
+    if (anchor_exists && anchor_ok && i + 1 == anchor.record_count) {
+      checkpoint_digest = stored_digest;
+      have_checkpoint = true;
+    }
   }
-  const Digest last_digest = full_count == 0 ? genesis_digest_ : running;
+  const Digest last_digest = full_count == 0 ? genesis_digest : running;
 
   if (anchor_exists) {
-    AnchorData anchor;
-    std::string anchor_error;
-    if (!ReadAnchorFile(anchor_path_, anchor, anchor_error)) {
+    if (!anchor_ok) {
       return fail_open("anchor tampered or invalid: " + anchor_error);
     }
     if (full_count < anchor.record_count) {
@@ -775,19 +822,10 @@ bool AuditLogWriter::Open(const fs::path& log_path, std::string* error) {
     } else {
       bool checkpoint_ok = false;
       if (anchor.record_count == 0) {
-        checkpoint_ok = (anchor.last_digest == genesis_digest_);
+        checkpoint_ok = (anchor.last_digest == genesis_digest);
       } else {
-        const std::uint64_t checkpoint_offset =
-            kLogHeaderSize +
-            (anchor.record_count - 1) * static_cast<std::uint64_t>(kRecordSize) +
-            kRecordDigestOffset;
-        Digest checkpoint{};
-        if (!ReadAllAt(fd, checkpoint_offset, checkpoint.data(),
-                       checkpoint.size())) {
-          return fail_open("failed to read anchor checkpoint record: " +
-                           std::string(std::strerror(errno)));
-        }
-        checkpoint_ok = (checkpoint == anchor.last_digest);
+        checkpoint_ok =
+            have_checkpoint && checkpoint_digest == anchor.last_digest;
       }
       if (!checkpoint_ok) {
         return fail_open(
@@ -798,7 +836,7 @@ bool AuditLogWriter::Open(const fs::path& log_path, std::string* error) {
     if (partial_bytes > 0) {
       const std::uint64_t valid_size =
           kLogHeaderSize + full_count * static_cast<std::uint64_t>(kRecordSize);
-      if (::ftruncate(fd, static_cast<off_t>(valid_size)) != 0) {
+      if (!FtruncateFd(fd, static_cast<off_t>(valid_size))) {
         return fail_open("failed to truncate partial tail: " +
                          std::string(std::strerror(errno)));
       }
@@ -806,7 +844,7 @@ bool AuditLogWriter::Open(const fs::path& log_path, std::string* error) {
     }
     if (full_count > anchor.record_count) {
       std::string anchor_write_error;
-      if (!WriteAnchorFile(anchor_path_, full_count, last_digest,
+      if (!WriteAnchorFile(anchor_path, full_count, last_digest,
                            &anchor_write_error)) {
         return fail_open("failed to update anchor during recovery: " +
                          anchor_write_error);
@@ -821,21 +859,21 @@ bool AuditLogWriter::Open(const fs::path& log_path, std::string* error) {
         const std::uint64_t valid_size =
             kLogHeaderSize +
             full_count * static_cast<std::uint64_t>(kRecordSize);
-        if (::ftruncate(fd, static_cast<off_t>(valid_size)) != 0) {
+        if (!FtruncateFd(fd, static_cast<off_t>(valid_size))) {
           return fail_open("failed to truncate partial tail: " +
                            std::string(std::strerror(errno)));
         }
         (void)FsyncFd(fd);
       }
       std::string anchor_write_error;
-      if (!WriteAnchorFile(anchor_path_, full_count, last_digest,
+      if (!WriteAnchorFile(anchor_path, full_count, last_digest,
                            &anchor_write_error)) {
         return fail_open("failed to write anchor during recovery: " +
                          anchor_write_error);
       }
     } else {
       std::string anchor_write_error;
-      if (!WriteAnchorFile(anchor_path_, 0, genesis_digest_,
+      if (!WriteAnchorFile(anchor_path, 0, genesis_digest,
                            &anchor_write_error)) {
         return fail_open("failed to write initial anchor: " +
                          anchor_write_error);
@@ -843,6 +881,9 @@ bool AuditLogWriter::Open(const fs::path& log_path, std::string* error) {
     }
   }
 
+  log_path_ = log_path;
+  anchor_path_ = anchor_path;
+  genesis_digest_ = genesis_digest;
   fd_ = fd;
   record_count_ = full_count;
   last_digest_ = last_digest;

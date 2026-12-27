@@ -495,8 +495,7 @@ int main(int argc, char** argv) {
       PrintUsage(argv[0]);
       return 2;
     }
-    if (!matched && (arg == "--events" || arg == "--warmup" ||
-                     arg == "--min-eps")) {
+    if (!matched) {
       return 2;
     }
   }

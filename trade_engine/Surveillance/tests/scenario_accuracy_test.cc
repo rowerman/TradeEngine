@@ -75,9 +75,8 @@ constexpr AccountId kAuctionBuy2 = 90052;
 constexpr AccountId kAuctionSell1 = 90053;
 constexpr AccountId kAuctionSell2 = 90054;
 
-constexpr std::uint64_t kScenarioStartTs =
-    kNoiseBaseTs + 1'500'000'000'000ULL;
-constexpr std::uint64_t kScenarioStrideNs = 120 * kSec;
+constexpr std::uint64_t kScenarioStartTs = kNoiseBaseTs + 200 * kSec;
+constexpr std::uint64_t kScenarioStrideNs = 100 * kSec;
 
 constexpr std::uint32_t kNoiseSymbolCount = 8;
 constexpr std::uint64_t kNoiseMmCount = 16;
@@ -1216,9 +1215,18 @@ TEST(ScenarioAccuracyTest, SixManipulationScenariosAgainstHundredThousandNoise) 
 
   // Mixed run: all six scenarios interleaved into the same 100k noise stream.
   std::size_t scenario_event_count = 0;
+  std::uint64_t last_scenario_ts = 0;
   for (const ScenarioSpec& spec : specs) {
     scenario_event_count += spec.events.size();
+    for (const SurveillanceEvent& event : spec.events) {
+      last_scenario_ts = std::max(last_scenario_ts, event.event_ts_ns);
+    }
   }
+  std::uint64_t last_noise_ts = 0;
+  for (const SurveillanceEvent& event : noise_events) {
+    last_noise_ts = std::max(last_noise_ts, event.event_ts_ns);
+  }
+  EXPECT_LT(last_scenario_ts, last_noise_ts);
   std::vector<SurveillanceEvent> mixed_events = noise_events;
   mixed_events.reserve(noise_events.size() + scenario_event_count);
   for (const ScenarioSpec& spec : specs) {

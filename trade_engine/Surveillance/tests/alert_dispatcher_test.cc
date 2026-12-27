@@ -523,4 +523,117 @@ TEST(AlertDispatcherTest, NullDownstreamSinkIsSafe) {
   EXPECT_EQ(dispatcher.cooldown_entry_count(), 0u);
 }
 
+TEST(AlertDispatcherTest, LongBaseSummaryPreservesSuppressedSuffix) {
+  RecordingSink sink;
+  AlertDispatcherConfig config;
+  config.default_cooldown_ns = kSecond;
+  AlertDispatcher dispatcher(sink, config);
+
+  AlertEvent first = MakeAlert(RuleKind::kSpoofing, 1, 2, 3, 100);
+  CopySummary(first, std::string(127, 'x'));
+  dispatcher.OnAlert(first);
+  AlertEvent second = MakeAlert(RuleKind::kSpoofing, 1, 2, 3, 200);
+  CopySummary(second, std::string(127, 'x'));
+  dispatcher.OnAlert(second);
+  dispatcher.Flush();
+
+  ASSERT_EQ(sink.alerts.size(), 2u);
+  const std::string text(sink.alerts[1].summary);
+  EXPECT_EQ(text.size(), 127u);
+  EXPECT_EQ(text, std::string(112, 'x') + " [suppressed=1]");
+}
+
+TEST(AlertDispatcherTest, FlushThenAlertInsideCooldownDoesNotDoubleCount) {
+  RecordingSink sink;
+  AlertDispatcherConfig config;
+  config.default_cooldown_ns = kSecond;
+  AlertDispatcher dispatcher(sink, config);
+
+  dispatcher.OnAlert(MakeAlert(RuleKind::kSpoofing, 1, 2, 3, 0, 1, 1));
+  dispatcher.OnAlert(MakeAlert(RuleKind::kSpoofing, 1, 2, 3, 100, 2, 2));
+  dispatcher.Flush();
+  ASSERT_EQ(sink.alerts.size(), 2u);
+  EXPECT_EQ(sink.alerts[1].suppressed_count, 1u);
+  EXPECT_EQ(sink.alerts[1].evidence_seq_start, 2u);
+  EXPECT_EQ(sink.alerts[1].evidence_seq_end, 2u);
+
+  // Still inside the active cooldown window (t=200 < 1s); the flush reset the
+  // pending counter so this alert starts a fresh count of 1, not 2.
+  dispatcher.OnAlert(MakeAlert(RuleKind::kSpoofing, 1, 2, 3, 200, 3, 3));
+  ASSERT_EQ(sink.alerts.size(), 2u);
+  dispatcher.Flush();
+  ASSERT_EQ(sink.alerts.size(), 3u);
+  EXPECT_EQ(sink.alerts[2].suppressed_count, 1u);
+  EXPECT_EQ(sink.alerts[2].evidence_seq_start, 3u);
+  EXPECT_EQ(sink.alerts[2].evidence_seq_end, 3u);
+  EXPECT_EQ(sink.alerts[2].ts_ns, 200u);
+}
+
+TEST(AlertDispatcherTest, WashTradeReverseOrientationSummaryIsCanonical) {
+  RecordingSink sink;
+  AlertDispatcherConfig config;
+  config.default_cooldown_ns = kSecond;
+  AlertDispatcher dispatcher(sink, config);
+
+  constexpr trading::AccountId kA = 10;
+  constexpr trading::AccountId kB = 20;
+  static_assert(kB > kA);
+  constexpr trading::SymbolId kSym = 9;
+
+  // Start with the higher account as the primary, lower as counterparty.
+  dispatcher.OnAlert(MakeAlert(RuleKind::kWashTrade, kB, kA, kSym, 100, 1, 1));
+  ASSERT_EQ(sink.alerts.size(), 1u);
+  dispatcher.OnAlert(MakeAlert(RuleKind::kWashTrade, kA, kB, kSym, 150, 2, 2));
+  EXPECT_EQ(sink.alerts.size(), 1u);
+
+  dispatcher.Flush();
+  ASSERT_EQ(sink.alerts.size(), 2u);
+  const AlertEvent& summary = sink.alerts[1];
+  EXPECT_EQ(summary.rule, RuleKind::kWashTrade);
+  EXPECT_EQ(summary.account_id, kA);
+  EXPECT_EQ(summary.counterparty_id, kB);
+  EXPECT_EQ(summary.suppressed_count, 1u);
+}
+
+TEST(AlertDispatcherTest, SurveillanceGapIgnoresExplicitRuleCooldown) {
+  RecordingSink sink;
+  AlertDispatcherConfig config;
+  config.default_cooldown_ns = kSecond;
+  config.SetRuleCooldown(RuleKind::kSurveillanceGap, 5 * kSecond);
+  AlertDispatcher dispatcher(sink, config);
+
+  for (int i = 0; i < 4; ++i) {
+    AlertEvent gap =
+        MakeAlert(RuleKind::kSurveillanceGap, 0, 0, 0, 1000 + i, 10, 20);
+    dispatcher.OnAlert(gap);
+  }
+  ASSERT_EQ(sink.alerts.size(), 4u);
+  for (const auto& alert : sink.alerts) {
+    EXPECT_EQ(alert.rule, RuleKind::kSurveillanceGap);
+    EXPECT_EQ(alert.suppressed_count, 0u);
+  }
+  EXPECT_EQ(dispatcher.cooldown_entry_count(), 0u);
+  dispatcher.Flush();
+  EXPECT_EQ(sink.alerts.size(), 4u);
+}
+
+TEST(AlertDispatcherTest, ClearResetsEvictedPendingSuppressedCount) {
+  RecordingSink sink;
+  AlertDispatcherConfig config;
+  config.default_cooldown_ns = kSecond;
+  config.max_cooldown_entries = 1;
+  AlertDispatcher dispatcher(sink, config);
+
+  dispatcher.OnAlert(MakeAlert(RuleKind::kSpoofing, 1, 0, 1, 0));
+  dispatcher.OnAlert(MakeAlert(RuleKind::kSpoofing, 1, 0, 1, 1));
+  dispatcher.OnAlert(MakeAlert(RuleKind::kSpoofing, 2, 0, 1, 2));
+  ASSERT_EQ(dispatcher.evicted_pending_suppressed_count(), 1u);
+  EXPECT_EQ(dispatcher.evicted_entry_count(), 1u);
+
+  dispatcher.Clear();
+  EXPECT_EQ(dispatcher.evicted_pending_suppressed_count(), 0u);
+  EXPECT_EQ(dispatcher.evicted_entry_count(), 0u);
+  EXPECT_EQ(dispatcher.cooldown_entry_count(), 0u);
+}
+
 }  // namespace

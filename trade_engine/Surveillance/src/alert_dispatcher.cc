@@ -121,10 +121,16 @@ AlertEvent AlertDispatcher::BuildSummaryAlert(const AlertCooldownKey& key,
   const char* base = entry.last_alert.summary;
   const std::size_t base_len =
       BoundedSummaryLength(base, sizeof(entry.last_alert.summary));
-  std::string text(base, base_len);
-  text += " [suppressed=";
-  text += std::to_string(entry.suppressed_count);
-  text += "]";
+  std::string suffix = " [suppressed=";
+  suffix += std::to_string(entry.suppressed_count);
+  suffix += "]";
+  constexpr std::size_t kMaxChars = sizeof(summary.summary) - 1;
+  std::size_t keep = base_len;
+  if (suffix.size() < kMaxChars) {
+    keep = std::min(keep, kMaxChars - suffix.size());
+  }
+  std::string text(base, keep);
+  text += suffix;
   CopySummary(summary, text);
   return summary;
 }
@@ -159,7 +165,6 @@ void AlertDispatcher::OnAlert(const AlertEvent& alert) {
         evicted_summary =
             BuildSummaryAlert(oldest->first, oldest->second);
         has_evicted_summary = true;
-        ++evicted_pending_suppressed_;
       }
     }
 
@@ -169,6 +174,7 @@ void AlertDispatcher::OnAlert(const AlertEvent& alert) {
     AlertEvent out = alert;
     out.suppressed_count = 0;
     if (has_evicted_summary) {
+      ++evicted_pending_suppressed_;
       Emit(evicted_summary);
     }
     Emit(out);

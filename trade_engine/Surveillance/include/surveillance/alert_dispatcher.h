@@ -55,6 +55,9 @@ struct AlertDispatcherConfig {
   }
 };
 
+static_assert(static_cast<std::size_t>(RuleKind::kSurveillanceGap) + 1 ==
+              AlertDispatcherConfig::kRuleKindCount);
+
 // Strict cooldown identity: (rule, account_id, counterparty_id, symbol_id).
 // For RuleKind::kWashTrade the account pair is canonicalized via
 // CanonicalAccountPair so A<->B and B<->A share a bucket while A<->B and
@@ -96,12 +99,15 @@ struct AlertCooldownKeyHash {
 //     severity/score and last timestamp are accumulated.
 //   * Once alert.ts_ns reaches last_emit_ts_ns + cooldown_ns (overflow-safe),
 //     the new alert is emitted carrying the accumulated suppressed_count and
-//     the window resets.
+//     the window resets. Cooldown-expiry alerts are the new alert itself and
+//     do not merge max_severity/max_score or the suppressed evidence range.
 //   * RuleKind::kSurveillanceGap is a compliance audit signal and is always
 //     forwarded immediately; it never enters the cooldown table.
 //   * Flush() emits one summary alert for every bucket with pending
 //     suppressed_count > 0, then clears the pending counter so repeated
-//     Flush() calls are idempotent.
+//     Flush() calls are idempotent. Flush() and LRU-eviction summary alerts
+//     carry the merged max_severity, max_score and
+//     [suppressed_evidence_start, suppressed_evidence_end] evidence range.
 //   * When the global LRU cap is reached, an evicted bucket with pending
 //     suppressed_count >= 1 emits a summary alert before the new bucket is
 //     installed, so suppressed counts are never silently dropped.

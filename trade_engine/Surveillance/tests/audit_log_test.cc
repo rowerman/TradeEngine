@@ -743,4 +743,71 @@ TEST_F(AuditLogTest, VerifyMissingLogIsIoError) {
   EXPECT_FALSE(result.message.empty());
 }
 
+TEST_F(AuditLogTest, CrashAheadWithMismatchedCheckpointDigestIsRejected) {
+  const AlertEvent a1 = MakeAlert(1, 1.0, "one");
+  const AlertEvent a2 = MakeAlert(2, 2.0, "two");
+  const AlertEvent a3 = MakeAlert(3, 3.0, "three");
+  const fs::path forged_log = dir_ / "forged_checkpoint.log";
+  WriteLog(LogPath(), {a1, a2, a3});
+  // Anchor with record_count == 2 but last_digest of a forged record 2.
+  WriteLog(forged_log, {a1, MakeAlert(2, 99.0, "forged two")});
+  const std::vector<std::uint8_t> forged_anchor =
+      ReadFileBytes(surveillance::DefaultAnchorPath(forged_log));
+  WriteFileBytes(AnchorPath(), forged_anchor);
+
+  const VerifyResult result = VerifyAuditLog(LogPath());
+  EXPECT_EQ(result.status, VerifyStatus::kAnchorMismatch) << result.message;
+  EXPECT_EQ(result.record_count, 3u);
+
+  AuditLogWriter writer;
+  std::string error;
+  EXPECT_FALSE(writer.Open(LogPath(), &error));
+  EXPECT_FALSE(error.empty());
+  EXPECT_FALSE(writer.is_open());
+}
+
+TEST_F(AuditLogTest, OpenRefusesMissingLogWhenAnchorHasRecords) {
+  WriteLog(LogPath(), {MakeAlert(1, 1.0, "one")});
+  ASSERT_TRUE(fs::exists(AnchorPath()));
+  fs::remove(LogPath());
+  ASSERT_FALSE(fs::exists(LogPath()));
+
+  AuditLogWriter writer;
+  std::string error;
+  EXPECT_FALSE(writer.Open(LogPath(), &error));
+  EXPECT_FALSE(error.empty());
+  EXPECT_FALSE(writer.is_open());
+  EXPECT_FALSE(fs::exists(LogPath()));
+}
+
+TEST_F(AuditLogTest, OpenWhenAlreadyOpenFailsAndPreservesHandle) {
+  const AlertEvent a1 = MakeAlert(1, 1.0, "one");
+  const AlertEvent a2 = MakeAlert(2, 2.0, "two");
+  AuditLogWriter writer;
+  std::string error;
+  ASSERT_TRUE(writer.Open(LogPath(), &error)) << error;
+  ASSERT_TRUE(writer.Append(a1)) << writer.last_error();
+
+  std::string reopen_error;
+  EXPECT_FALSE(writer.Open(LogPath(), &reopen_error));
+  EXPECT_FALSE(reopen_error.empty());
+  EXPECT_TRUE(writer.is_open());
+  EXPECT_EQ(writer.record_count(), 1u);
+  EXPECT_EQ(writer.log_path(), LogPath());
+  EXPECT_EQ(writer.anchor_path(), AnchorPath());
+
+  ASSERT_TRUE(writer.Append(a2)) << writer.last_error();
+  ASSERT_TRUE(writer.Close(&error)) << error;
+  const VerifyResult result = VerifyAuditLog(LogPath());
+  ASSERT_EQ(result.status, VerifyStatus::kOk) << result.message;
+  EXPECT_EQ(result.record_count, 2u);
+}
+
+TEST_F(AuditLogTest, ReadAuditLogClearsOutputOnFailure) {
+  std::vector<AlertEvent> out{MakeAlert(1, 1.0, "stale")};
+  const VerifyResult result = ReadAuditLog(dir_ / "missing.log", out);
+  EXPECT_NE(result.status, VerifyStatus::kOk);
+  EXPECT_TRUE(out.empty());
+}
+
 }  // namespace

@@ -53,6 +53,7 @@ struct Options {
   std::string audit_log_path;
   std::string anchor_path;
   bool verify_only{false};
+  bool help{false};
   std::uint64_t cooldown_ns{1'000'000'000ULL};
   std::size_t max_cooldown_entries{AlertDispatcherConfig{}.max_cooldown_entries};
 };
@@ -196,6 +197,9 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
       options.anchor_path = std::string(value);
     } else if (arg == "--verify-only") {
       options.verify_only = true;
+    } else if (arg == "--help" || arg == "-h") {
+      options.help = true;
+      return true;
     } else if (arg == "--cooldown-ns") {
       std::string_view value;
       if (!take_value(i, arg, value)) {
@@ -380,20 +384,16 @@ int RunScan(const Options& options) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  for (int i = 1; i < argc; ++i) {
-    const std::string_view arg(argv[i]);
-    if (arg == "--help" || arg == "-h") {
-      PrintUsage(stdout);
-      return kExitOk;
-    }
-  }
-
   Options options;
   std::string parse_error;
   if (!ParseArgs(argc, argv, options, parse_error)) {
     std::fprintf(stderr, "error: %s\n", parse_error.c_str());
     PrintUsage(stderr);
     return kExitUsageError;
+  }
+  if (options.help) {
+    PrintUsage(stdout);
+    return kExitOk;
   }
 
   if (options.verify_only) {
