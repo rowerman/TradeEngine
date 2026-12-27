@@ -77,7 +77,7 @@
 - **文件位置**：`include/margin/liquidation_engine.h`、`src/liquidation_engine.cc`
 - **测试验收**：覆盖撤单期抢先成交恶化直跳接管、反弹回退健康态与幂等重复触发。
 
-### [ ] F2.4 `InsuranceFund` 与按需排序 `ADL`（按破产价结算）
+### [x] F2.4 `InsuranceFund` 与按需排序 `ADL`（按破产价结算）
 
 - **目标**：平时尚零堆维护开销；保险基金耗尽触发 ADL 时，按受影响合约盈利对手方临时排序 `pnl_pct * effective_leverage`（分母 `<= 0` 安全保护），**严格以破产仓位的 `bankruptcy_price` 结算平账**。
 - **文件位置**：`include/margin/insurance_adl.h`、`src/insurance_adl.cc`
