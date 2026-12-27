@@ -42,6 +42,7 @@ add_library(
     src/cash_ledger.cc
     src/position_ledger.cc
     src/mark_price_engine.cc
+    src/risk_tier.cc
 )
 add_library(margin::clearing ALIAS margin_clearing)
 

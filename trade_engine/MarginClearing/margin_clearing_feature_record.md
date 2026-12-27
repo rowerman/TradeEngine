@@ -43,7 +43,7 @@
 - **文件位置**：`include/margin/mark_price_engine.h`、`src/mark_price_engine.cc`
 - **测试验收**：单笔 -50% 异常 `last_price` 插针被过滤；真实 -35% `index_price` 跳空立即跟随。
 
-### [ ] F1.4 阶梯保证金档位校验（含 `IM > MM` 与连续性）
+### [x] F1.4 阶梯保证金档位校验（含 `IM > MM` 与连续性）
 
 - **目标**：加载 `RiskTierTable` 强校验 `max_notional` 严格递增、`max_leverage > 0`、**`(maint_margin_bps + close_fee_bps) * max_leverage < 10000`**、**`maint_margin_bps + close_fee_bps < 10000`**（防开仓即爆仓与分母除零/变号）及相邻边界连续性（容许 `±1` 定点误差）。
 - **文件位置**：`include/margin/risk_tier.h`、`src/risk_tier.cc`
