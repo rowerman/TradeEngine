@@ -46,6 +46,7 @@ add_library(
     src/version.cc
     src/event_feed_adapter.cc
     src/window_state.cc
+    src/detectors/spoofing_detector.cc
 )
 add_library(surveillance::engine ALIAS surveillance_engine)
 

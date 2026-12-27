@@ -36,7 +36,7 @@
 - **文件位置**：`include/surveillance/event_time_window.h`、`include/surveillance/window_state.h`、`src/window_state.cc`
 - **测试验收**：喂入 1,000,000 事件（10,000 随机账户）验证内存严格封顶且 O(1) 均摊吞吐达标。
 
-### [ ] F1.2 `SpoofingDetector`（幌骗检测，量化判据）
+### [x] F1.2 `SpoofingDetector`（幌骗检测，量化判据）
 
 - **目标**：量化大单倍数（相对盘口均量）、顶档价格朝有利方向变动、反向成交与撤单时差阈值及重复频次，降低对正常做市避险撤单的误报。
 - **文件位置**：`include/surveillance/detectors/spoofing_detector.h`、`src/detectors/spoofing_detector.cc`
