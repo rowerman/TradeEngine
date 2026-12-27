@@ -43,7 +43,7 @@
 - **文件位置**：`src/quote_manager.cc`
 - **测试验收**：模拟断连→`ResendRequest` 补发缺失回报→状态精确收敛无孤儿单。
 
-### [ ] F1.4 `StrategyClient` 线程解耦事件循环 SDK
+### [x] F1.4 `StrategyClient` 线程解耦事件循环 SDK
 
 - **目标**：明确 I/O 线程与单线程策略分片循环经无锁队列解耦，封装登录、订阅、心跳与优雅停机。
 - **文件位置**：`include/mm/strategy_client.h`、`src/strategy_client.cc`

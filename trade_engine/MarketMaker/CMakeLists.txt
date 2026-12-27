@@ -50,6 +50,8 @@ if(NOT TARGET gateway::protocol)
   endif()
 endif()
 
+find_package(Threads REQUIRED)
+
 add_library(
   market_maker
   STATIC
@@ -57,6 +59,7 @@ add_library(
     src/local_book_mirror.cc
     src/quote_manager.cc
     src/cancel_throttler.cc
+    src/strategy_client.cc
 )
 add_library(mm::market_maker ALIAS market_maker)
 
@@ -74,6 +77,8 @@ target_link_libraries(
   PUBLIC
     trading_common::trading_common
     gateway::protocol
+  PRIVATE
+    Threads::Threads
 )
 target_compile_options(
   market_maker
