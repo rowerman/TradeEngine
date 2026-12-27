@@ -229,7 +229,8 @@ int main() {
             : 0.0;
     full_avg_ms = avg_ms;
 
-    std::cout << "\n[All-symbol MTM refresh: 10 symbols, " << kAccountCount
+    std::cout << "\n[All-symbol MTM refresh: " << kSymbolCount
+              << " symbols, " << kAccountCount
               << " single-position accounts]\n";
     std::cout << "  ms/round: " << std::fixed << std::setprecision(3) << avg_ms
               << " ms\n";

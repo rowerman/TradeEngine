@@ -76,7 +76,7 @@ class MarginParamStore {
   MarginParamStore& operator=(MarginParamStore&&) = delete;
 
   [[nodiscard]] common_ds::DoubleBuffer<MarginParamSnapshot>::ReadGuard
-  AcquireRead() const {
+  AcquireRead() const noexcept {
     return buffer_.AcquireRead();
   }
 

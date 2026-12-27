@@ -351,13 +351,15 @@ TEST(ParamStoreTest, ConcurrentHotReloadStressTest) {
   std::atomic<bool> done{false};
   std::atomic<bool> reader_failed{false};
   std::atomic<std::size_t> readers_ready{0};
-  std::atomic<std::uint64_t> batches_read{0};
+  std::atomic<std::uint64_t> items_read{0};
   std::atomic<std::uint64_t> version_transitions{0};
 
   auto reader = [&] {
     readers_ready.fetch_add(1, std::memory_order_release);
     bool failed = false;
     std::uint64_t last_version = 0;
+    std::uint64_t local_items = 0;
+    std::uint64_t local_transitions = 0;
     while (!done.load(std::memory_order_acquire) && !failed) {
       store.ForEachInBatches(
           std::span<const AccountEntry>(entries),
@@ -370,14 +372,17 @@ TEST(ParamStoreTest, ConcurrentHotReloadStressTest) {
               failed = true;
               return;
             }
-            batches_read.fetch_add(1, std::memory_order_relaxed);
+            ++local_items;
             if (snapshot.version != last_version) {
-              version_transitions.fetch_add(1, std::memory_order_relaxed);
+              ++local_transitions;
             }
             last_version = snapshot.version;
           },
           kBatchSize);
     }
+    items_read.fetch_add(local_items, std::memory_order_relaxed);
+    version_transitions.fetch_add(local_transitions,
+                                  std::memory_order_relaxed);
     if (failed) {
       reader_failed.store(true, std::memory_order_release);
     }
@@ -409,7 +414,7 @@ TEST(ParamStoreTest, ConcurrentHotReloadStressTest) {
 
   EXPECT_TRUE(writer_ok);
   EXPECT_FALSE(reader_failed.load(std::memory_order_acquire));
-  EXPECT_GT(batches_read.load(std::memory_order_acquire), 0U);
+  EXPECT_GT(items_read.load(std::memory_order_acquire), 0U);
   EXPECT_GT(version_transitions.load(std::memory_order_acquire), 1U);
   EXPECT_EQ(store.CurrentVersion(), kUpdateCount);
   EXPECT_TRUE(IsConsistent(store.SnapshotCopy(), kSym));

@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **23 个演进批次**（合计 **382 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34`、Batch 21 之后的文档提交 `87a587d` 以及 Batch 22 之后的文档提交 `7de09ca`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）、事件驱动量化回测引擎（`trade_engine/BacktestEngine`）以及策略 SDK 与 Avellaneda-Stoikov 做市引擎（`trade_engine/MarketMaker`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **24 个演进批次**（合计 **399 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34`、Batch 21 之后的文档提交 `87a587d`、Batch 22 之后的文档提交 `7de09ca` 以及 Batch 23 与 Batch 24 之间的 `common_ds::DoubleBuffer` 内存序修复提交 `60af07b`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）、事件驱动量化回测引擎（`trade_engine/BacktestEngine`）、策略 SDK 与 Avellaneda-Stoikov 做市引擎（`trade_engine/MarketMaker`）以及保证金、实时风险度与多资产清算引擎（`trade_engine/MarginClearing`）的完整历程。
 
 ## 演进路线总览
 
@@ -28,6 +28,7 @@ flowchart LR
     B20 --> B21["Batch 21: trade_engine/AlgoEngine\n算法交易与拆单引擎 (18)"]
     B21 --> B22["Batch 22: trade_engine/BacktestEngine\n事件驱动量化回测引擎 (18)"]
     B22 --> B23["Batch 23: trade_engine/MarketMaker\n策略 SDK 与做市引擎 (17)"]
+    B23 --> B24["Batch 24: trade_engine/MarginClearing\n保证金与多资产清算引擎 (17)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -55,7 +56,8 @@ flowchart LR
 | **Batch 21** | `trade_engine/AlgoEngine`（算法交易与智能拆单引擎，F0.1–F4.4） | 2026-12-26 | 18 | `8ba4dd4` → `baf1f5c` |
 | **Batch 22** | `trade_engine/BacktestEngine`（事件驱动量化回测引擎，F0.1–F4.3 + P2 清理） | 2026-12-26 | 18 | `01079ad` → `a2b966a` |
 | **Batch 23** | `trade_engine/MarketMaker`（策略 SDK 与 Avellaneda-Stoikov 做市引擎，F0.1–F4.3 + P2 收尾） | 2026-12-27 | 17 | `e58b9a9` → `a535ce0` |
-| **合计** | — | 2026-11-24 ~ 2026-12-27 | **382** | `a26864d` → `a535ce0` |
+| **Batch 24** | `trade_engine/MarginClearing`（保证金、实时风险度与多资产清算引擎，F0.1–F4.3） | 2026-12-27 | 17 | `f9a6c60` → `a2bf0eb` |
+| **合计** | — | 2026-11-24 ~ 2026-12-27 | **399** | `a26864d` → `a2bf0eb` |
 
 ---
 
@@ -831,3 +833,45 @@ flowchart LR
 
 - **全量测试**：`trade_engine/MarketMaker/build/asan-ubsan`（`-Wall -Wextra -Wpedantic -Werror`）**206/206 测试通过**（5.49s），覆盖 10,000+ 笔回环 `gateway::protocol` 交互零自成交、零协议解码错误、零崩溃；断线 `ResendRequest` 恢复精确收敛；EOF 前最后一帧有效数据完整交付。
 - **参数敏感性对比（5,000 ticks/组，零 NaN/inf、零自成交）**：开启 OFI/TFI 毒流防御后，`max_drawdown` 从 `~32.87` 降至 `~23.88–24.20`，`gamma = 1.0, toxic_flow = ON` 取得最优 `net_pnl = 1068.0415`（OFF 时 `1015.0864`）。
+
+---
+
+## Batch 24：`trade_engine/MarginClearing` — 保证金、实时风险度与多资产清算引擎（17 commits）
+
+基于 **C++20**、仅单向链接 `trading_common::trading_common` 与 `common_ds::common_ds`（`Threads::Threads` 为 `PRIVATE`，不反向修改 `PretradeRisk`/`OmsLedger`），严格遵守冻结 **`kClearingScale = 1e8`** 定点精度与 **`__int128`** 精确运算、平台保守舍入、`wallet_balance` 与 `isolated_margin` 严格分账、衍生品零和仓位守恒与按破产价 ADL 结算，完成 Phase 0–4 全部 19 个特性（详见 [margin_clearing_technical_design.md](trade_engine/MarginClearing/margin_clearing_technical_design.md) 与 [margin_clearing_feature_record.md](trade_engine/MarginClearing/margin_clearing_feature_record.md)）；期间同步修复了依赖库 `common_ds::DoubleBuffer` 的 `seq_cst` Dekker 内存序隐患（`60af07b`）。
+
+### Phase 0 — 工程脚手架、定点工具与合约规范（2 commits）
+- `f9a6c60` (2026-12-27) `feat(margin): initialize F0.1 MarginClearing CMake scaffold and smoke test`
+- `dd42d33` (2026-12-27) `feat(margin): implement F0.2 InstrumentSpec and 1e8 __int128 fixed-point math`
+
+### Phase 1 — 出入金/手续费、持仓账本、标记价与保证金计算（5 commits）
+- `f85e33c` (2026-12-27) `feat(margin): implement F1.1 AccountCashLedger and FeeCalculator`
+- `dc887e6` (2026-12-27) `feat(margin): implement F1.2 PositionLedger and symbol inverted index`
+- `b2bd1a7` (2026-12-27) `feat(margin): implement F1.3 spike-resistant MarkPriceEngine`
+- `a7112b9` (2026-12-27) `feat(margin): implement F1.4 RiskTierTable with strict validation`
+- `9df7905` (2026-12-27) `feat(margin): implement F1.5 MarginCalculator with fixed-point tier iteration`
+
+### Phase 2 — 资金费率、强平状态机与按需 ADL（3 commits）
+- `13a3a55` (2026-12-27) `feat(margin): implement F2.1 FundingAndInterestSettler and dust_pool batch settlement`
+- `f1e0549` (2026-12-27) `feat(margin): implement F2.2/F2.3 LiquidationEngine with reverse index and portfolio cross risk`
+- `ea23d1d` (2026-12-27) `feat(margin): implement F2.4 InsuranceFund and on-demand bankruptcy-price ADL`
+
+### Phase 3 — 双重审计、结算周期、快照持久化与短持锁热更新（4 commits，独立 `qoderclicn` + `Gemini Helium (High)` 双重审查）
+- `8b14f75` (2026-12-27) `feat(margin): implement F3.1 ClearingAuditor with dual conservation checks`
+- `da1cb1e` (2026-12-27) `feat(margin): implement F3.2 ISettlementCycle for T+0 MTM and T+1 equity`
+- `5936229` (2026-12-27) `feat(margin): implement F3.3 ClearingSnapshot binary persistence and recovery`
+- `f353498` (2026-12-27) `feat(margin): implement F3.4 MarginParamStore with short-hold DoubleBuffer`
+
+### 公共基础库并发修复（独立提交，1 commit）
+- `60af07b` (2026-12-27) `fix(common_ds): enforce seq_cst Dekker ordering in DoubleBuffer`
+
+### Phase 4 — 极端压测、吞吐基准与全量 Sanitizer 验收（3 commits）
+- `8b5f0a8` (2026-12-27) `test(margin): implement F4.1 -35% gap liquidation and cascading ADL chaos test`
+- `f28d418` (2026-12-27) `bench(margin): implement F4.2 100k-account MTM throughput benchmark`
+- `a2bf0eb` (2026-12-27) `chore(margin): mark F4.3 full Debug/ASan+UBSan/TSan verification complete`
+
+### 验证与基准摘要（`margin_clearing_mtm_bench`，Release `-O3`）
+
+- **全量单元测试**：`debug`（1.35s）、`asan-ubsan`（5.94s）、`tsan`（6.61s）三套预设均 **229/229 测试通过**（`-Wall -Wextra -Wpedantic -Werror` 零警告）；`common_ds` Debug/TSan **11/11 通过**。
+- **10,000 账户 -35% 真实跳空混沌测试（F4.1）**：真实恶化成交触发 `kCancellingOrders -> kBankruptcyTakeover` 恶性跃迁，保险基金边界精确结算，ADL 严格按 `MarginCalculator::Calculate` 真实 `bankruptcy_price` 分组执行，结束后 `cash.delta == 0`、`dust_drift` 与 `pnl_sum` 均在 `±5,000` 个 `1e-8` 舍入残差界内、零负余额、零死锁中间态。
+- **十万账户级 MTM 吞吐（F4.2，10 合约、20 轮计时）**：全量刷新 **52.410 ms/round（1.91M accounts/sec）**；热点合约倒排索引局部刷新（5k 账户，5% 子集）**1.262 ms/round（3.96M accounts/sec，41.55×）**；`VmRSS / VmHWM` **45.81 MiB**。
