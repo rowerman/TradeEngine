@@ -25,7 +25,7 @@
 
 ## Phase 1：出入金/手续费、持仓账本、标记价与保证金计算
 
-### [ ] F1.1 `AccountCashLedger`（Deposit / Withdraw / FeeCalculator）
+### [x] F1.1 `AccountCashLedger`（Deposit / Withdraw / FeeCalculator）
 
 - **目标**：独立建模出入金流水（更新 `total_deposits`/`total_withdrawals`）、maker/taker 手续费计算（归入 `fee_pool`）以及 `dust_pool`/`interest_pool` 账户。
 - **文件位置**：`include/margin/cash_ledger.h`、`src/cash_ledger.cc`
