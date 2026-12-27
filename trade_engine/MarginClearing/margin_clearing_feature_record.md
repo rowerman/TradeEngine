@@ -87,7 +87,7 @@
 
 ## Phase 3：双重审计、结算周期与短持锁热更新
 
-### [ ] F3.1 `ClearingAuditor`（钱包守恒 + 独立仓位零和守恒）
+### [x] F3.1 `ClearingAuditor`（钱包守恒 + 独立仓位零和守恒）
 
 - **目标**：严格校验 §3.1 两套权威方程：`sum(wallet_balance) + sum(isolated_margins) + insurance + fee + interest + dust == deposits - withdrawals` 以及衍生品合约下 `sum(users.signed_qty) + insurance.signed_qty == 0`（`wallet_balance` 与 `isolated_margins` 严格分账）。
 - **文件位置**：`include/margin/clearing_auditor.h`、`src/clearing_auditor.cc`
