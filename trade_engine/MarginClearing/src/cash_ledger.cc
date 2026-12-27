@@ -241,6 +241,56 @@ LedgerStatus AccountCashLedger::AdjustDustPool(Amount delta) {
   return LedgerStatus::kOk;
 }
 
+LedgerStatus AccountCashLedger::ApplyFundingBatch(
+    const std::vector<std::pair<AccountId, Amount>>& user_deltas,
+    Amount dust_delta) {
+  Int128 delta_sum = 0;
+  for (const auto& entry : user_deltas) {
+    delta_sum += static_cast<Int128>(entry.second);
+  }
+  if (delta_sum + static_cast<Int128>(dust_delta) != 0) {
+    return LedgerStatus::kInvalidAmount;
+  }
+
+  const Int128 next_dust =
+      static_cast<Int128>(dust_pool_) + static_cast<Int128>(dust_delta);
+  Amount narrowed_dust = 0;
+  if (!CheckedNarrowToInt64(next_dust, narrowed_dust)) {
+    return LedgerStatus::kOverflow;
+  }
+
+  std::unordered_map<AccountId, std::pair<Amount*, Int128>> pending;
+  pending.reserve(user_deltas.size());
+  for (const auto& entry : user_deltas) {
+    const auto account_it = accounts_.find(entry.first);
+    if (account_it == accounts_.end()) {
+      return LedgerStatus::kAccountNotFound;
+    }
+    auto& slot =
+        pending
+            .try_emplace(entry.first, &account_it->second,
+                         static_cast<Int128>(account_it->second))
+            .first->second;
+    slot.second += static_cast<Int128>(entry.second);
+  }
+
+  for (const auto& entry : pending) {
+    const Int128 next_balance = entry.second.second;
+    if (next_balance < 0) {
+      return LedgerStatus::kInsufficientBalance;
+    }
+    if (next_balance > static_cast<Int128>(Limits64::max())) {
+      return LedgerStatus::kOverflow;
+    }
+  }
+
+  for (const auto& entry : pending) {
+    *entry.second.first = static_cast<Amount>(entry.second.second);
+  }
+  dust_pool_ = narrowed_dust;
+  return LedgerStatus::kOk;
+}
+
 Int128 AccountCashLedger::SumWalletBalances() const noexcept {
   Int128 total = 0;
   for (const auto& entry : accounts_) {

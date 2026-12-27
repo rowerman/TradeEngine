@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "margin/types.h"
 
@@ -84,6 +86,16 @@ class AccountCashLedger {
   // paired with an offsetting debit/credit (e.g. isolated margin, insurance
   // fund, or funding settlement).
   LedgerStatus AdjustDustPool(Amount delta);
+
+  // Atomically applies signed wallet deltas and the offsetting dust_pool
+  // adjustment as a self-balancing batch. Rejects batches whose deltas do
+  // not sum to -dust_delta with kInvalidAmount. Validates every account,
+  // balance, and overflow boundary before mutating anything, so a failure
+  // leaves balances and dust_pool untouched. Duplicate account entries are
+  // accumulated before validation.
+  LedgerStatus ApplyFundingBatch(
+      const std::vector<std::pair<AccountId, Amount>>& user_deltas,
+      Amount dust_delta);
 
   [[nodiscard]] Amount fee_pool() const noexcept { return fee_pool_; }
   [[nodiscard]] Amount interest_pool() const noexcept { return interest_pool_; }

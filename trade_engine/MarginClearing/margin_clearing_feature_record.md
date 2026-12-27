@@ -59,7 +59,7 @@
 
 ## Phase 2：资金费率、强平状态机与按需 ADL
 
-### [ ] F2.1 资金费率与两融利息结算（含 `dust_pool` 残差池）
+### [x] F2.1 资金费率与两融利息结算（含 `dust_pool` 残差池）
 
 - **目标**：资金费舍入方向按 §1.1 执行，所有 `±1` 定点舍入残差严格记入 `dust_pool`；两融利息记入 `interest_pool`。
 - **文件位置**：`include/margin/funding_settler.h`、`src/funding_settler.cc`
