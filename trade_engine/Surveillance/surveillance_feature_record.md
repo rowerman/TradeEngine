@@ -76,7 +76,7 @@
 - **文件位置**：`include/surveillance/detectors/auction_detector.h`、`src/detectors/auction_detector.cc`
 - **测试验收**：精准检出收盘竞价末段大单撤单导致参考价跳水剧本。
 
-### [ ] F2.4 动态规则配置与 `DoubleBuffer` 热更新
+### [x] F2.4 动态规则配置与 `DoubleBuffer` 热更新
 
 - **目标**：白名单豁免与各规则阈值打包进单一配置快照，复用 `common_ds::DoubleBuffer` 零停机切换（短持锁）。
 - **文件位置**：`include/surveillance/config.h`、`src/config.cc`
