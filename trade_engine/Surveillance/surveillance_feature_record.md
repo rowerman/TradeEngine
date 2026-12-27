@@ -86,7 +86,7 @@
 
 ## Phase 3：告警治理、SHA-256 防篡改审计与离线重扫
 
-### [ ] F3.1 `AlertDispatcher`（完整冷却键 + `suppressed_count` 输出 + 全局上限）
+### [x] F3.1 `AlertDispatcher`（完整冷却键 + `suppressed_count` 输出 + 全局上限）
 
 - **目标**：冷却键严格区分 `(rule, account_id, counterparty_id, symbol_id)`（对倒按规范化账户对隔离）；冷却表设全局上限；明确冷却期满/触发 `Flush()` 时输出准确 `suppressed_count`。
 - **文件位置**：`include/surveillance/alert_dispatcher.h`、`src/alert_dispatcher.cc`
