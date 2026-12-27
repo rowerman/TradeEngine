@@ -470,4 +470,281 @@ TEST(AsPricerTest, ExtremePositionValuesStaySafe) {
   }
 }
 
+TEST(AsPricerTest, SoftLimitTapersIncreasingSideLinearly) {
+  AsPricerConfig cfg;
+  cfg.max_abs_inventory = 1000;
+  cfg.soft_inventory_limit = 700;
+  cfg.base_quote_qty = 100;
+  AvellanedaStoikovPricer pricer(cfg);
+
+  // Inside soft limit: full base qty on both sides.
+  const AsQuoteOutput inside = pricer.ComputeQuote(100.0, 0.0, 700);
+  ASSERT_TRUE(inside.valid);
+  EXPECT_EQ(inside.bid_qty, 100);
+  EXPECT_EQ(inside.ask_qty, 100);
+
+  // Halfway between soft and hard: increasing (bid) side tapers to 50 while
+  // inventory-reducing (ask) side stays full.
+  const AsQuoteOutput mid = pricer.ComputeQuote(100.0, 0.0, 850);
+  ASSERT_TRUE(mid.valid);
+  EXPECT_EQ(mid.bid_qty, 50);
+  EXPECT_EQ(mid.ask_qty, 100);
+
+  // At hard limit: increasing side zero, reducing side full.
+  const AsQuoteOutput at_hard = pricer.ComputeQuote(100.0, 0.0, 1000);
+  ASSERT_TRUE(at_hard.valid);
+  EXPECT_EQ(at_hard.bid_qty, 0);
+  EXPECT_EQ(at_hard.ask_qty, 100);
+
+  // Beyond hard limit stays zero.
+  const AsQuoteOutput beyond = pricer.ComputeQuote(100.0, 0.0, 1500);
+  EXPECT_EQ(beyond.bid_qty, 0);
+  EXPECT_EQ(beyond.ask_qty, 100);
+
+  // Symmetric short side.
+  const AsQuoteOutput short_mid = pricer.ComputeQuote(100.0, 0.0, -850);
+  EXPECT_EQ(short_mid.bid_qty, 100);
+  EXPECT_EQ(short_mid.ask_qty, 50);
+  const AsQuoteOutput short_hard = pricer.ComputeQuote(100.0, 0.0, -1000);
+  EXPECT_EQ(short_hard.bid_qty, 100);
+  EXPECT_EQ(short_hard.ask_qty, 0);
+}
+
+TEST(AsPricerTest, TaperRespectsMinQuoteQtyAndHeadroom) {
+  AsPricerConfig cfg;
+  cfg.max_abs_inventory = 1000;
+  cfg.soft_inventory_limit = 700;
+  cfg.base_quote_qty = 100;
+  cfg.min_quote_qty = 20;
+  AvellanedaStoikovPricer pricer(cfg);
+
+  // span=300; excess=251 -> floor(100*49/300)=16, bumped to min 20.
+  const AsQuoteOutput bumped = pricer.ComputeQuote(100.0, 0.0, 951);
+  EXPECT_EQ(bumped.bid_qty, 20);
+  EXPECT_EQ(bumped.ask_qty, 100);
+
+  // excess=270 -> floor(100*30/300)=10, bumped to min 20.
+  const AsQuoteOutput near_hard = pricer.ComputeQuote(100.0, 0.0, 970);
+  EXPECT_EQ(near_hard.bid_qty, 20);
+
+  // excess=299 -> floor(100*1/300)=0 stays 0 (zero is not bumped).
+  const AsQuoteOutput tiny = pricer.ComputeQuote(100.0, 0.0, 999);
+  EXPECT_EQ(tiny.bid_qty, 0);
+
+  // Min bump never exceeds hard headroom: 970 + 29 nt = 999 -> headroom 1.
+  const AsQuoteOutput clamped =
+      pricer.ComputeQuote(100.0, 0.0, 970, 0.0, 29, 0);
+  EXPECT_EQ(clamped.bid_qty, 1);
+  EXPECT_EQ(clamped.ask_qty, 100);
+}
+
+TEST(AsPricerTest, HardLimitHeadroomIncludesNonTerminalQty) {
+  AsPricerConfig cfg;
+  cfg.max_abs_inventory = 1000;
+  cfg.soft_inventory_limit = 700;
+  cfg.base_quote_qty = 100;
+  AvellanedaStoikovPricer pricer(cfg);
+
+  // position 0 + nt_bid 950 -> buy headroom 50 clamps bid qty.
+  const AsQuoteOutput partial_buy =
+      pricer.ComputeQuote(100.0, 0.0, 0, 0.0, 950, 0);
+  ASSERT_TRUE(partial_buy.valid);
+  EXPECT_EQ(partial_buy.bid_qty, 50);
+  EXPECT_EQ(partial_buy.ask_qty, 100);
+
+  // position + nt_bid == max -> bid qty 0.
+  const AsQuoteOutput full_buy =
+      pricer.ComputeQuote(100.0, 0.0, 600, 0.0, 400, 0);
+  EXPECT_EQ(full_buy.bid_qty, 0);
+  EXPECT_EQ(full_buy.ask_qty, 100);
+
+  // Symmetric sell side.
+  const AsQuoteOutput partial_sell =
+      pricer.ComputeQuote(100.0, 0.0, 0, 0.0, 0, 950);
+  EXPECT_EQ(partial_sell.bid_qty, 100);
+  EXPECT_EQ(partial_sell.ask_qty, 50);
+
+  const AsQuoteOutput full_sell =
+      pricer.ComputeQuote(100.0, 0.0, -600, 0.0, 0, 400);
+  EXPECT_EQ(full_sell.bid_qty, 100);
+  EXPECT_EQ(full_sell.ask_qty, 0);
+
+  // Negative non-terminal qty is treated as zero.
+  const AsQuoteOutput neg_nt =
+      pricer.ComputeQuote(100.0, 0.0, 0, 0.0, -500, -500);
+  EXPECT_EQ(neg_nt.bid_qty, 100);
+  EXPECT_EQ(neg_nt.ask_qty, 100);
+
+  // max_abs_inventory == 0 disables quoting entirely.
+  AsPricerConfig zero;
+  zero.max_abs_inventory = 0;
+  AvellanedaStoikovPricer disabled(zero);
+  const AsQuoteOutput no_quotes = disabled.ComputeQuote(100.0, 0.0, 0);
+  ASSERT_TRUE(no_quotes.valid);
+  EXPECT_EQ(no_quotes.bid_qty, 0);
+  EXPECT_EQ(no_quotes.ask_qty, 0);
+}
+
+TEST(AsPricerTest, SoftLimitAndMinQtySanitization) {
+  AsPricerConfig negative;
+  negative.max_abs_inventory = 500;
+  negative.soft_inventory_limit = -10;
+  negative.min_quote_qty = -5;
+  AvellanedaStoikovPricer p1(negative);
+  EXPECT_EQ(p1.config().soft_inventory_limit, 0);
+  EXPECT_EQ(p1.config().min_quote_qty, 0);
+
+  AsPricerConfig overshoot;
+  overshoot.max_abs_inventory = 500;
+  overshoot.soft_inventory_limit = 900;
+  AvellanedaStoikovPricer p2(overshoot);
+  EXPECT_EQ(p2.config().soft_inventory_limit, 500);
+  // soft == max means span 0: any long position tapers increasing side to 0.
+  const AsQuoteOutput q = p2.ComputeQuote(100.0, 0.0, 501);
+  EXPECT_EQ(q.bid_qty, 0);
+  EXPECT_EQ(q.ask_qty, 100);
+
+  // soft == 0 starts tapering immediately above flat inventory.
+  AsPricerConfig zero_soft;
+  zero_soft.max_abs_inventory = 1000;
+  zero_soft.soft_inventory_limit = 0;
+  zero_soft.base_quote_qty = 100;
+  AvellanedaStoikovPricer p3(zero_soft);
+  const AsQuoteOutput at_zero = p3.ComputeQuote(100.0, 0.0, 0);
+  EXPECT_EQ(at_zero.bid_qty, 100);
+  const AsQuoteOutput just_over = p3.ComputeQuote(100.0, 0.0, 1);
+  EXPECT_EQ(just_over.bid_qty, 99);  // floor(100 * 999 / 1000)
+  const AsQuoteOutput short_over = p3.ComputeQuote(100.0, 0.0, -1);
+  EXPECT_EQ(short_over.bid_qty, 100);
+  EXPECT_EQ(short_over.ask_qty, 99);
+}
+
+TEST(AsPricerTest, MinQuoteQtyClampedToBaseQuoteQty) {
+  AsPricerConfig cfg;
+  cfg.max_abs_inventory = 1000;
+  cfg.soft_inventory_limit = 500;
+  cfg.base_quote_qty = 50;
+  cfg.min_quote_qty = 200;
+  AvellanedaStoikovPricer pricer(cfg);
+  EXPECT_EQ(pricer.config().min_quote_qty, 50);
+  EXPECT_EQ(pricer.config().base_quote_qty, 50);
+
+  trading::Qty prev_bid = 50;
+  for (trading::Qty pos = 500; pos <= 1000; pos += 10) {
+    const AsQuoteOutput quote = pricer.ComputeQuote(100.0, 0.0, pos);
+    ASSERT_TRUE(quote.valid);
+    EXPECT_LE(quote.bid_qty, pricer.config().base_quote_qty);
+    EXPECT_LE(quote.bid_qty, prev_bid);  // monotone non-increasing taper
+    EXPECT_EQ(quote.ask_qty, 50);
+    prev_bid = quote.bid_qty;
+  }
+  EXPECT_EQ(prev_bid, 0);
+}
+
+TEST(AsPricerTest, ExtremeInventoryConfigOverflowSafe) {
+  constexpr trading::Qty kQtyMax = std::numeric_limits<trading::Qty>::max();
+  constexpr trading::Qty kQtyMin = std::numeric_limits<trading::Qty>::min();
+  AsPricerConfig cfg;
+  cfg.max_abs_inventory = kQtyMax;
+  cfg.soft_inventory_limit = 0;
+  cfg.base_quote_qty = kQtyMax;
+  cfg.min_quote_qty = kQtyMax;
+  AvellanedaStoikovPricer pricer(cfg);
+  EXPECT_EQ(pricer.config().max_abs_inventory, kQtyMax);
+  EXPECT_EQ(pricer.config().soft_inventory_limit, 0);
+  EXPECT_EQ(pricer.config().base_quote_qty, kQtyMax);
+  EXPECT_EQ(pricer.config().min_quote_qty, kQtyMax);
+
+  for (const trading::Qty pos : {kQtyMax, kQtyMin, kQtyMax / 2,
+                                 trading::Qty{0}, trading::Qty{1},
+                                 trading::Qty{-1}}) {
+    for (const trading::Qty nt_bid : {trading::Qty{0}, kQtyMax}) {
+      for (const trading::Qty nt_ask : {trading::Qty{0}, kQtyMax}) {
+        AsQuoteOutput quote;
+        ASSERT_NO_THROW({
+          quote = pricer.ComputeQuote(100.0, 0.0, pos, 0.0, nt_bid, nt_ask);
+        });
+        ASSERT_TRUE(quote.valid);
+        ExpectWellFormed(quote, pricer.config().tick_size);
+        EXPECT_GE(quote.bid_qty, 0);
+        EXPECT_GE(quote.ask_qty, 0);
+        EXPECT_LE(quote.bid_qty, kQtyMax);
+        EXPECT_LE(quote.ask_qty, kQtyMax);
+        EXPECT_LT(quote.bid_price, quote.ask_price);
+      }
+    }
+  }
+}
+
+TEST(AsPricerTest, SoftLimitEqualToHardLimitSpanZeroBoundary) {
+  AsPricerConfig cfg;
+  cfg.max_abs_inventory = 1000;
+  cfg.soft_inventory_limit = 1000;
+  cfg.base_quote_qty = 100;
+  cfg.min_quote_qty = 10;
+  AvellanedaStoikovPricer pricer(cfg);
+  EXPECT_EQ(pricer.config().soft_inventory_limit, 1000);
+
+  const AsQuoteOutput flat = pricer.ComputeQuote(100.0, 0.0, 0);
+  EXPECT_EQ(flat.bid_qty, 100);
+  EXPECT_EQ(flat.ask_qty, 100);
+
+  // Inside the hard limit the bid is clamped by remaining headroom.
+  const AsQuoteOutput inside = pricer.ComputeQuote(100.0, 0.0, 999);
+  EXPECT_EQ(inside.bid_qty, 1);
+  EXPECT_EQ(inside.ask_qty, 100);
+
+  const AsQuoteOutput at_hard = pricer.ComputeQuote(100.0, 0.0, 1000);
+  EXPECT_EQ(at_hard.bid_qty, 0);
+  EXPECT_EQ(at_hard.ask_qty, 100);
+
+  // Beyond the hard limit: zero span taper returns 0 without min_quote_qty
+  // bump while the reducing side stays full.
+  const AsQuoteOutput over = pricer.ComputeQuote(100.0, 0.0, 1001);
+  EXPECT_EQ(over.bid_qty, 0);
+  EXPECT_EQ(over.ask_qty, 100);
+
+  const AsQuoteOutput short_over = pricer.ComputeQuote(100.0, 0.0, -1001);
+  EXPECT_EQ(short_over.bid_qty, 100);
+  EXPECT_EQ(short_over.ask_qty, 0);
+}
+
+TEST(AsPricerTest, ExtremeInventoryAndNonTerminalQtyOverflowSafe) {
+  AvellanedaStoikovPricer pricer;
+  constexpr trading::Qty kQtyMax = std::numeric_limits<trading::Qty>::max();
+  constexpr trading::Qty kQtyMin = std::numeric_limits<trading::Qty>::min();
+  __extension__ typedef __int128 WideInt;
+  const WideInt max_inv = pricer.config().max_abs_inventory;
+
+  const trading::Qty positions[] = {kQtyMax, kQtyMin, kQtyMax / 2,
+                                    kQtyMin / 2, 0};
+  const trading::Qty nts[] = {0, kQtyMax, kQtyMin, kQtyMax / 2};
+  for (const trading::Qty pos : positions) {
+    for (const trading::Qty nt_bid : nts) {
+      for (const trading::Qty nt_ask : nts) {
+        AsQuoteOutput quote;
+        ASSERT_NO_THROW({
+          quote = pricer.ComputeQuote(100.0, 1e-3, pos, 0.0, nt_bid, nt_ask);
+        });
+        ASSERT_TRUE(quote.valid);
+        ExpectWellFormed(quote, pricer.config().tick_size);
+        EXPECT_GE(quote.bid_qty, 0);
+        EXPECT_GE(quote.ask_qty, 0);
+        EXPECT_LE(quote.bid_qty, pricer.config().base_quote_qty);
+        EXPECT_LE(quote.ask_qty, pricer.config().base_quote_qty);
+
+        const WideInt p = pos;
+        const WideInt ntb = nt_bid > 0 ? static_cast<WideInt>(nt_bid) : 0;
+        const WideInt nta = nt_ask > 0 ? static_cast<WideInt>(nt_ask) : 0;
+        if (p + ntb >= max_inv) {
+          EXPECT_EQ(quote.bid_qty, 0);
+        }
+        if (-p + nta >= max_inv) {
+          EXPECT_EQ(quote.ask_qty, 0);
+        }
+      }
+    }
+  }
+}
+
 }  // namespace

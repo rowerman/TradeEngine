@@ -11,6 +11,8 @@ constexpr double kMaxSafePriceCap = 1e14;
 constexpr double kMaxDeltaBpsCap = 5000.0;
 constexpr double kMaxReservationExponentCap = 50.0;
 
+__extension__ typedef __int128 WideInt;
+
 AsPricerConfig SanitizeConfig(AsPricerConfig config) noexcept {
   const AsPricerConfig defaults;
   if (!std::isfinite(config.gamma) || config.gamma <= 0.0) {
@@ -46,6 +48,16 @@ AsPricerConfig SanitizeConfig(AsPricerConfig config) noexcept {
   if (config.base_quote_qty < 0) {
     config.base_quote_qty = 0;
   }
+  if (config.soft_inventory_limit < 0) {
+    config.soft_inventory_limit = 0;
+  }
+  if (config.soft_inventory_limit > config.max_abs_inventory) {
+    config.soft_inventory_limit = config.max_abs_inventory;
+  }
+  if (config.min_quote_qty < 0) {
+    config.min_quote_qty = 0;
+  }
+  config.min_quote_qty = std::min(config.min_quote_qty, config.base_quote_qty);
   if (config.tick_size <= 0) {
     config.tick_size = defaults.tick_size;
   }
@@ -96,7 +108,8 @@ AvellanedaStoikovPricer::AvellanedaStoikovPricer(AsPricerConfig config) noexcept
 
 AsQuoteOutput AvellanedaStoikovPricer::ComputeQuote(
     double fair_value_price, double variance_per_sec, trading::Qty position,
-    double extra_spread_bps) const noexcept {
+    double extra_spread_bps, trading::Qty non_terminal_bid_qty,
+    trading::Qty non_terminal_ask_qty) const noexcept {
   AsQuoteOutput out;
   if (!std::isfinite(fair_value_price) || fair_value_price <= 0.0 ||
       !std::isfinite(variance_per_sec) || variance_per_sec < 0.0) {
@@ -171,6 +184,57 @@ AsQuoteOutput AvellanedaStoikovPricer::ComputeQuote(
     return out;
   }
 
+  trading::Qty bid_qty = config_.base_quote_qty;
+  trading::Qty ask_qty = config_.base_quote_qty;
+  if (config_.max_abs_inventory > 0) {
+    const WideInt max_inv = static_cast<WideInt>(config_.max_abs_inventory);
+    const WideInt pos = static_cast<WideInt>(position);
+    const WideInt nt_bid =
+        static_cast<WideInt>(std::max<trading::Qty>(0, non_terminal_bid_qty));
+    const WideInt nt_ask =
+        static_cast<WideInt>(std::max<trading::Qty>(0, non_terminal_ask_qty));
+    WideInt buy_headroom = max_inv - (pos + nt_bid);
+    if (buy_headroom < 0) {
+      buy_headroom = 0;
+    }
+    WideInt sell_headroom = max_inv - (-pos + nt_ask);
+    if (sell_headroom < 0) {
+      sell_headroom = 0;
+    }
+
+    const WideInt soft = static_cast<WideInt>(config_.soft_inventory_limit);
+    const WideInt span = max_inv - soft;
+    const auto taper = [&](WideInt abs_excess) -> trading::Qty {
+      if (span <= 0) {
+        return 0;
+      }
+      const WideInt excess = std::min(abs_excess, span);
+      trading::Qty scaled = static_cast<trading::Qty>(
+          (static_cast<WideInt>(config_.base_quote_qty) * (span - excess)) /
+          span);
+      if (excess < span && scaled > 0 && scaled < config_.min_quote_qty) {
+        scaled = config_.min_quote_qty;
+      }
+      return scaled;
+    };
+
+    if (pos > soft) {
+      bid_qty = taper(pos - soft);
+    } else if (-pos > soft) {
+      ask_qty = taper(-pos - soft);
+    }
+
+    if (static_cast<WideInt>(bid_qty) > buy_headroom) {
+      bid_qty = static_cast<trading::Qty>(buy_headroom);
+    }
+    if (static_cast<WideInt>(ask_qty) > sell_headroom) {
+      ask_qty = static_cast<trading::Qty>(sell_headroom);
+    }
+  } else {
+    bid_qty = 0;
+    ask_qty = 0;
+  }
+
   out.reservation_price = reservation_price;
   out.half_spread_rel = delta_rel;
   out.half_spread_bps = delta_rel * 1e4;
@@ -178,8 +242,8 @@ AsQuoteOutput AvellanedaStoikovPricer::ComputeQuote(
   out.raw_ask = raw_ask;
   out.bid_price = bid_price;
   out.ask_price = ask_price;
-  out.bid_qty = config_.base_quote_qty;
-  out.ask_qty = config_.base_quote_qty;
+  out.bid_qty = bid_qty;
+  out.ask_qty = ask_qty;
   out.valid = true;
   return out;
 }

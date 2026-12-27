@@ -26,6 +26,11 @@ struct AsPricerConfig {
   double max_reservation_exponent{0.5};  // clamp |q_norm * gamma * sigma_ret^2 * tau| before exp()
   trading::Qty max_abs_inventory{1000};  // Q_max for q_norm = clamp(q / Q_max, -1, 1)
   trading::Qty base_quote_qty{100};      // default per-side quote qty
+  // Linearly taper the inventory-increasing side once |position| exceeds this
+  // soft limit; clamped to [0, max_abs_inventory].
+  trading::Qty soft_inventory_limit{700};
+  // Minimum non-zero lot when tapering inside the hard limit (0 disables).
+  trading::Qty min_quote_qty{1};
   trading::Price tick_size{trading::kPriceTick}; // default 100 (0.01 yuan)
   double max_safe_price{1e12};           // well below INT64_MAX / kPriceScale (~9.22e14)
 };
@@ -51,7 +56,9 @@ class AvellanedaStoikovPricer {
 
   AsQuoteOutput ComputeQuote(double fair_value_price, double variance_per_sec,
                              trading::Qty position,
-                             double extra_spread_bps = 0.0) const noexcept;
+                             double extra_spread_bps = 0.0,
+                             trading::Qty non_terminal_bid_qty = 0,
+                             trading::Qty non_terminal_ask_qty = 0) const noexcept;
 
   [[nodiscard]] const AsPricerConfig& config() const noexcept {
     return config_;

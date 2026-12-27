@@ -65,7 +65,7 @@
 - **文件位置**：`include/mm/as_pricer.h`、`src/as_pricer.cc`
 - **测试验收**：分别在 1 元、100 元、1,000 元股价验证 bps 半价差一致性；显式验算 `γ=1.0, κ_rel=1500, σ=0` 下无库存基线半价差 `≈ 6.66 bps`；极端高波动/大 `γ` 注入下仍严格满足 `0 < bid < ask`、无 `NaN`/`inf`。
 
-### [ ] F2.3 库存偏斜与计入在途量的硬上限控制
+### [x] F2.3 库存偏斜与计入在途量的硬上限控制
 
 - **目标**：软上限内线性缩减增仓侧报价量；硬上限校验严格计入 **`position + non_terminal_bid_qty <= max_abs_inventory`**（卖侧对称）。
 - **文件位置**：`src/as_pricer.cc`、`src/quote_manager.cc`

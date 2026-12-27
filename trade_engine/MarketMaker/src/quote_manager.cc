@@ -30,11 +30,76 @@ void SetBlockedSelfTrade(trading::Side side,
   }
 }
 
+void SetBlockedInventoryLimit(trading::Side side,
+                              QuoteUpdateResult& result) noexcept {
+  if (side == trading::Side::kBuy) {
+    result.blocked_inventory_limit_bid = true;
+  } else {
+    result.blocked_inventory_limit_ask = true;
+  }
+}
+
+__extension__ typedef __int128 WideInt;
+
+void ApplyFillToPosition(trading::Qty& position, trading::Side side,
+                         trading::Qty exec_qty) noexcept {
+  if (exec_qty <= 0) {
+    return;
+  }
+  const WideInt delta = side == trading::Side::kBuy
+                            ? static_cast<WideInt>(exec_qty)
+                            : -static_cast<WideInt>(exec_qty);
+  const WideInt next = static_cast<WideInt>(position) + delta;
+  constexpr WideInt kMin = std::numeric_limits<trading::Qty>::min();
+  constexpr WideInt kMax = std::numeric_limits<trading::Qty>::max();
+  position = static_cast<trading::Qty>(std::clamp(next, kMin, kMax));
+}
+
 }  // namespace
 
 QuoteManager::QuoteManager(QuoteManagerConfig config,
                            IStrategyTransport& transport) noexcept
-    : config_(config), transport_(transport) {}
+    : config_(config), transport_(transport) {
+  if (config_.max_abs_inventory.has_value() &&
+      *config_.max_abs_inventory < 0) {
+    config_.max_abs_inventory = 0;
+  }
+}
+
+void QuoteManager::ResetSlot(trading::Side side) noexcept {
+  const std::size_t idx = SideIndex(side);
+  slots_[idx] = QuoteSlotSnapshot{};
+  recent_trade_ids_[idx].fill(0);
+  recent_trade_id_pos_[idx] = 0;
+  recent_trade_id_count_[idx] = 0;
+}
+
+bool QuoteManager::HasRecentTradeId(trading::Side side,
+                                    std::uint64_t trade_id) const noexcept {
+  const std::size_t idx = SideIndex(side);
+  for (std::size_t i = 0; i < recent_trade_id_count_[idx]; ++i) {
+    if (recent_trade_ids_[idx][i] == trade_id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void QuoteManager::RecordTradeId(trading::Side side,
+                                 std::uint64_t trade_id) noexcept {
+  if (trade_id == 0) {
+    return;
+  }
+  const std::size_t idx = SideIndex(side);
+  if (recent_trade_id_count_[idx] < kRecentTradeIdCapacity) {
+    recent_trade_ids_[idx][recent_trade_id_count_[idx]] = trade_id;
+    ++recent_trade_id_count_[idx];
+    return;
+  }
+  recent_trade_ids_[idx][recent_trade_id_pos_[idx]] = trade_id;
+  recent_trade_id_pos_[idx] =
+      (recent_trade_id_pos_[idx] + 1) % kRecentTradeIdCapacity;
+}
 
 std::array<char, gateway::wire::kClientOrderIdBytes>
 QuoteManager::MakeClientOrderId(std::uint64_t request_id) noexcept {
@@ -146,12 +211,38 @@ void QuoteManager::SyncSide(trading::Side side, bool target_active,
         return;
       }
     }
+    if (config_.max_abs_inventory.has_value()) {
+      const WideInt limit = static_cast<WideInt>(*config_.max_abs_inventory);
+      const WideInt pos = static_cast<WideInt>(position_);
+      const WideInt nt = static_cast<WideInt>(non_terminal_qty(side));
+      const WideInt used =
+          side == trading::Side::kBuy ? (pos + nt) : (-pos + nt);
+      const WideInt allowed = limit - used;
+      if (allowed <= 0) {
+        SetBlockedInventoryLimit(side, result);
+        return;
+      }
+      if (allowed < static_cast<WideInt>(target_qty)) {
+        target_qty = static_cast<trading::Qty>(allowed);
+      }
+    }
     (void)TrySendNewOrder(side, target_price, target_qty, now_ns, result);
     return;
   }
 
-  const bool matches = target_active && target_price == slot.price &&
-                       target_qty == slot.qty;
+  bool matches = target_active && target_price == slot.price &&
+                 target_qty == slot.qty;
+  if (!matches && target_active && target_price == slot.price &&
+      target_qty != slot.qty && config_.max_abs_inventory.has_value()) {
+    const WideInt limit = static_cast<WideInt>(*config_.max_abs_inventory);
+    const WideInt pos = static_cast<WideInt>(position_);
+    const WideInt max_from_pos =
+        side == trading::Side::kBuy ? (limit - pos) : (limit + pos);
+    if (target_qty > slot.qty && slot.leaves_qty > 0 &&
+        static_cast<WideInt>(slot.leaves_qty) == max_from_pos) {
+      matches = true;
+    }
+  }
   switch (slot.state) {
     case QuoteSlotState::kPendingNew:
       if (!matches) {
@@ -235,11 +326,21 @@ bool QuoteManager::OnExecReport(const gateway::wire::ExecReportMessage& report,
       return true;
 
     case gateway::wire::ExecType::kFill:
+      if (report.trade_id != 0) {
+        if (HasRecentTradeId(report.side, report.trade_id)) {
+          return true;
+        }
+        RecordTradeId(report.side, report.trade_id);
+      } else if (report.leaves_qty > 0 && slot.leaves_qty > 0 &&
+                 report.leaves_qty >= slot.leaves_qty) {
+        return true;
+      }
+      ApplyFillToPosition(position_, report.side, report.exec_qty);
       if (slot.order_id == 0 && report.order_id != 0) {
         slot.order_id = report.order_id;
       }
       if (report.leaves_qty <= 0) {
-        slot = QuoteSlotSnapshot{};
+        ResetSlot(report.side);
         return true;
       }
       slot.leaves_qty =
@@ -256,7 +357,7 @@ bool QuoteManager::OnExecReport(const gateway::wire::ExecReportMessage& report,
       return true;
 
     case gateway::wire::ExecType::kCanceled:
-      slot = QuoteSlotSnapshot{};
+      ResetSlot(report.side);
       return true;
   }
   return false;
@@ -277,7 +378,7 @@ bool QuoteManager::OnReject(const gateway::wire::RejectMessage& reject,
         slot.request_id != reject.request_id) {
       return false;
     }
-    slot = QuoteSlotSnapshot{};
+    ResetSlot(reject.side);
     return true;
   }
 
@@ -500,6 +601,8 @@ QuoteUpdateResult QuoteManager::CancelAll(std::uint64_t now_ns) {
   result.sent_ask_new = ask.sent_ask_new;
   result.blocked_self_trade_bid = bid.blocked_self_trade_bid;
   result.blocked_self_trade_ask = ask.blocked_self_trade_ask;
+  result.blocked_inventory_limit_bid = bid.blocked_inventory_limit_bid;
+  result.blocked_inventory_limit_ask = ask.blocked_inventory_limit_ask;
   return result;
 }
 
@@ -519,6 +622,42 @@ std::optional<trading::Price> QuoteManager::non_terminal_price(
     return std::nullopt;
   }
   return current.price;
+}
+
+trading::Qty QuoteManager::RemainingBuyCapacity() const noexcept {
+  if (!config_.max_abs_inventory.has_value()) {
+    return std::numeric_limits<trading::Qty>::max();
+  }
+  const WideInt cap =
+      static_cast<WideInt>(*config_.max_abs_inventory) -
+      (static_cast<WideInt>(position_) +
+       static_cast<WideInt>(non_terminal_qty(trading::Side::kBuy)));
+  if (cap <= 0) {
+    return 0;
+  }
+  constexpr WideInt kMax = std::numeric_limits<trading::Qty>::max();
+  if (cap > kMax) {
+    return std::numeric_limits<trading::Qty>::max();
+  }
+  return static_cast<trading::Qty>(cap);
+}
+
+trading::Qty QuoteManager::RemainingSellCapacity() const noexcept {
+  if (!config_.max_abs_inventory.has_value()) {
+    return std::numeric_limits<trading::Qty>::max();
+  }
+  const WideInt cap =
+      static_cast<WideInt>(*config_.max_abs_inventory) -
+      (-static_cast<WideInt>(position_) +
+       static_cast<WideInt>(non_terminal_qty(trading::Side::kSell)));
+  if (cap <= 0) {
+    return 0;
+  }
+  constexpr WideInt kMax = std::numeric_limits<trading::Qty>::max();
+  if (cap > kMax) {
+    return std::numeric_limits<trading::Qty>::max();
+  }
+  return static_cast<trading::Qty>(cap);
 }
 
 }  // namespace mm

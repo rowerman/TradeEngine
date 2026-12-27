@@ -50,6 +50,9 @@ struct QuoteManagerConfig {
   // When true, CompleteResend() issues CancelAll() to defensively clear any
   // still-open orders after an open-ended post-reconnect replay.
   bool cancel_open_on_complete{false};
+  // Hard absolute inventory cap including non-terminal resting qty. Unset
+  // disables inventory-limit enforcement.
+  std::optional<trading::Qty> max_abs_inventory = std::nullopt;
 };
 
 enum class RecoveryState : std::uint8_t {
@@ -73,6 +76,8 @@ struct QuoteUpdateResult {
   bool sent_ask_cancel{false};
   bool blocked_self_trade_bid{false};
   bool blocked_self_trade_ask{false};
+  bool blocked_inventory_limit_bid{false};
+  bool blocked_inventory_limit_ask{false};
 };
 
 // Single-slot-per-side quote state machine for one symbol/account.
@@ -181,6 +186,16 @@ class QuoteManager {
   [[nodiscard]] std::optional<trading::Price> non_terminal_price(
       trading::Side side) const noexcept;
 
+  // Current signed position. Auto-updated on ExecReportMessage::kFill when
+  // exec_qty > 0; SetPosition() allows explicit reconciliation.
+  void SetPosition(trading::Qty position) noexcept { position_ = position; }
+  [[nodiscard]] trading::Qty position() const noexcept { return position_; }
+
+  // Remaining hard-limit capacity including non-terminal resting qty, clamped
+  // to >= 0. Returns INT64_MAX when max_abs_inventory is unset (disabled).
+  [[nodiscard]] trading::Qty RemainingBuyCapacity() const noexcept;
+  [[nodiscard]] trading::Qty RemainingSellCapacity() const noexcept;
+
   [[nodiscard]] trading::SymbolId symbol_id() const noexcept {
     return config_.symbol_id;
   }
@@ -214,11 +229,22 @@ class QuoteManager {
                                                     std::uint64_t now_ns);
   bool RequestResend(std::uint64_t begin_sequence,
                      std::uint64_t end_sequence, std::uint64_t now_ns);
+  void ResetSlot(trading::Side side) noexcept;
+  [[nodiscard]] bool HasRecentTradeId(trading::Side side,
+                                      std::uint64_t trade_id) const noexcept;
+  void RecordTradeId(trading::Side side, std::uint64_t trade_id) noexcept;
+
+  static constexpr std::size_t kRecentTradeIdCapacity = 8;
 
   QuoteManagerConfig config_;
   IStrategyTransport& transport_;
   std::uint64_t last_request_id_{0};
   std::array<QuoteSlotSnapshot, 2> slots_{};
+  trading::Qty position_{0};
+  std::array<std::array<std::uint64_t, kRecentTradeIdCapacity>, 2>
+      recent_trade_ids_{};
+  std::array<std::size_t, 2> recent_trade_id_pos_{};
+  std::array<std::size_t, 2> recent_trade_id_count_{};
 
   std::uint64_t last_inbound_sequence_{0};
   bool resend_in_flight_{false};

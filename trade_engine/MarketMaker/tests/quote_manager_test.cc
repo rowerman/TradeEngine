@@ -1976,4 +1976,406 @@ TEST_F(QuoteManagerRecoveryTest,
   EXPECT_TRUE(manager_.IsReadyToQuote());
 }
 
+ExecReportMessage MakePartialFill(Side side, std::uint64_t order_id,
+                                  std::uint64_t request_id, Price price,
+                                  Qty order_qty, Qty exec_qty, Qty leaves_qty,
+                                  std::uint64_t timestamp_ns = 0) {
+  return ExecReportMessage{
+      .order_id = order_id,
+      .request_id = request_id,
+      .trade_id = 0,
+      .timestamp_ns = timestamp_ns,
+      .account_id = kAccount,
+      .price = price,
+      .qty = order_qty,
+      .exec_price = price,
+      .exec_qty = exec_qty,
+      .leaves_qty = leaves_qty,
+      .symbol_id = kSymbol,
+      .side = side,
+      .order_type = trading::OrderType::kLimit,
+      .exec_type = ExecType::kFill,
+  };
+}
+
+ExecReportMessage WithTradeId(ExecReportMessage report,
+                              std::uint64_t trade_id) {
+  report.trade_id = trade_id;
+  return report;
+}
+
+class QuoteManagerInventoryTest : public ::testing::Test {
+ protected:
+  QuoteManagerInventoryTest()
+      : cfg_(MakeConfig()), manager_(cfg_, transport_) {}
+
+  static mm::QuoteManagerConfig MakeConfig() {
+    mm::QuoteManagerConfig cfg;
+    cfg.symbol_id = kSymbol;
+    cfg.account_id = kAccount;
+    cfg.max_abs_inventory = 100;
+    return cfg;
+  }
+
+  StubTransport transport_;
+  mm::QuoteManagerConfig cfg_;
+  mm::QuoteManager manager_;
+};
+
+TEST_F(QuoteManagerInventoryTest, ContinuousBuyFillsNeverBreachHardLimit) {
+  constexpr Qty kMax = 100;
+  manager_.SetPosition(0);
+  EXPECT_EQ(manager_.position(), 0);
+  EXPECT_EQ(manager_.RemainingBuyCapacity(), 100);
+  EXPECT_EQ(manager_.RemainingSellCapacity(), 100);
+
+  // First quote 60, acknowledged and still resting (non-terminal).
+  auto result = manager_.UpdateQuotes(BidTarget(9990, 60), 10);
+  EXPECT_TRUE(result.sent_bid_new);
+  EXPECT_FALSE(result.blocked_inventory_limit_bid);
+  ASSERT_EQ(transport_.new_orders.size(), 1U);
+  const std::uint64_t req1 = transport_.new_orders.back().request_id;
+  EXPECT_EQ(transport_.new_orders.back().qty, 60);
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakeAck(Side::kBuy, 1, req1, 9990, 60, 60, 10), 10));
+  EXPECT_EQ(manager_.RemainingBuyCapacity(), 40);
+
+  // Full fill: position 60, slot idle.
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kBuy, 1, req1, 9990, 60, 60, 0, 11), 11));
+  EXPECT_EQ(manager_.position(), 60);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kIdle);
+  EXPECT_EQ(manager_.RemainingBuyCapacity(), 40);
+
+  // Next target asks for 60 but only 40 headroom remains -> clamped.
+  result = manager_.UpdateQuotes(BidTarget(9990, 60), 20);
+  EXPECT_TRUE(result.sent_bid_new);
+  EXPECT_FALSE(result.blocked_inventory_limit_bid);
+  ASSERT_EQ(transport_.new_orders.size(), 2U);
+  const std::uint64_t req2 = transport_.new_orders.back().request_id;
+  EXPECT_EQ(transport_.new_orders.back().qty, 40);
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakeAck(Side::kBuy, 2, req2, 9990, 40, 40, 20), 20));
+  EXPECT_EQ(manager_.RemainingBuyCapacity(), 0);
+  EXPECT_LE(manager_.position() + manager_.non_terminal_qty(Side::kBuy), kMax);
+
+  // Partial fill 20 of 40: position 80, non-terminal 20, still exactly 100.
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kBuy, 2, req2, 9990, 40, 20, 20, 21), 21));
+  EXPECT_EQ(manager_.position(), 80);
+  EXPECT_EQ(manager_.non_terminal_qty(Side::kBuy), 20);
+  EXPECT_EQ(manager_.RemainingBuyCapacity(), 0);
+  EXPECT_LE(manager_.position() + manager_.non_terminal_qty(Side::kBuy), kMax);
+
+  // Remaining 20 fills: position 100, capacity 0.
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kBuy, 2, req2, 9990, 40, 20, 0, 22), 22));
+  EXPECT_EQ(manager_.position(), 100);
+  EXPECT_EQ(manager_.non_terminal_qty(Side::kBuy), 0);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kIdle);
+  EXPECT_EQ(manager_.RemainingBuyCapacity(), 0);
+
+  // New buy order is blocked: no NewOrder emitted, flag set.
+  const std::size_t orders_before = transport_.new_orders.size();
+  const auto blocked = manager_.UpdateQuotes(BidTarget(9990, 10), 30);
+  EXPECT_FALSE(blocked.sent_bid_new);
+  EXPECT_TRUE(blocked.blocked_inventory_limit_bid);
+  EXPECT_EQ(transport_.new_orders.size(), orders_before);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kIdle);
+}
+
+TEST_F(QuoteManagerInventoryTest, TargetQtyClampedToHeadroomAndBlocked) {
+  manager_.SetPosition(95);
+  EXPECT_EQ(manager_.RemainingBuyCapacity(), 5);
+
+  const auto clamped = manager_.UpdateQuotes(BidTarget(9990, 25), 10);
+  EXPECT_TRUE(clamped.sent_bid_new);
+  EXPECT_FALSE(clamped.blocked_inventory_limit_bid);
+  ASSERT_EQ(transport_.new_orders.size(), 1U);
+  const NewOrderMessage& order = transport_.new_orders[0];
+  EXPECT_EQ(order.qty, 5);
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakeAck(Side::kBuy, 1, order.request_id, 9990, 5, 5, 10), 10));
+
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kBuy, 1, order.request_id, 9990, 5, 5, 0, 11), 11));
+  EXPECT_EQ(manager_.position(), 100);
+  EXPECT_EQ(manager_.RemainingBuyCapacity(), 0);
+
+  const auto blocked = manager_.UpdateQuotes(BidTarget(9990, 10), 20);
+  EXPECT_FALSE(blocked.sent_bid_new);
+  EXPECT_TRUE(blocked.blocked_inventory_limit_bid);
+  EXPECT_FALSE(blocked.sent_ask_new);
+  EXPECT_EQ(transport_.new_orders.size(), 1U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kIdle);
+}
+
+TEST_F(QuoteManagerInventoryTest, SymmetricSellStressNeverBreachHardLimit) {
+  constexpr Qty kMax = 100;
+  manager_.SetPosition(0);
+  EXPECT_EQ(manager_.RemainingSellCapacity(), 100);
+
+  // Sell target 70 sends as-is.
+  auto result = manager_.UpdateQuotes(AskTarget(10010, 70), 10);
+  EXPECT_TRUE(result.sent_ask_new);
+  ASSERT_EQ(transport_.new_orders.size(), 1U);
+  const std::uint64_t req1 = transport_.new_orders.back().request_id;
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakeAck(Side::kSell, 1, req1, 10010, 70, 70, 10), 10));
+  EXPECT_EQ(manager_.RemainingSellCapacity(), 30);
+
+  // Full fill -> position -70.
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kSell, 1, req1, 10010, 70, 70, 0, 11), 11));
+  EXPECT_EQ(manager_.position(), -70);
+  EXPECT_EQ(manager_.RemainingSellCapacity(), 30);
+
+  // Sell target 70 clamps to remaining 30.
+  result = manager_.UpdateQuotes(AskTarget(10010, 70), 20);
+  EXPECT_TRUE(result.sent_ask_new);
+  EXPECT_FALSE(result.blocked_inventory_limit_ask);
+  ASSERT_EQ(transport_.new_orders.size(), 2U);
+  EXPECT_EQ(transport_.new_orders.back().qty, 30);
+  const std::uint64_t req2 = transport_.new_orders.back().request_id;
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakeAck(Side::kSell, 2, req2, 10010, 30, 30, 20), 20));
+  EXPECT_EQ(manager_.RemainingSellCapacity(), 0);
+  EXPECT_LE(-manager_.position() + manager_.non_terminal_qty(Side::kSell), kMax);
+
+  // Partial fill 10 of 30.
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kSell, 2, req2, 10010, 30, 10, 20, 21), 21));
+  EXPECT_EQ(manager_.position(), -80);
+  EXPECT_EQ(manager_.non_terminal_qty(Side::kSell), 20);
+  EXPECT_LE(-manager_.position() + manager_.non_terminal_qty(Side::kSell), kMax);
+
+  // Remaining 20 fills -> position -100.
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kSell, 2, req2, 10010, 30, 20, 0, 22), 22));
+  EXPECT_EQ(manager_.position(), -100);
+  EXPECT_EQ(manager_.RemainingSellCapacity(), 0);
+
+  const std::size_t before = transport_.new_orders.size();
+  const auto blocked = manager_.UpdateQuotes(AskTarget(10010, 10), 30);
+  EXPECT_FALSE(blocked.sent_ask_new);
+  EXPECT_TRUE(blocked.blocked_inventory_limit_ask);
+  EXPECT_EQ(transport_.new_orders.size(), before);
+}
+
+TEST_F(QuoteManagerInventoryTest, PositionTracksPartialAndFullFills) {
+  manager_.SetPosition(25);
+  EXPECT_EQ(manager_.position(), 25);
+  manager_.SetPosition(-10);
+  EXPECT_EQ(manager_.position(), -10);
+  manager_.SetPosition(0);
+
+  // Buy order qty 100.
+  const auto bid_result = manager_.UpdateQuotes(BidTarget(9990, 100), 10);
+  ASSERT_TRUE(bid_result.sent_bid_new);
+  const std::uint64_t bid_req = transport_.new_orders.back().request_id;
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakeAck(Side::kBuy, 1, bid_req, 9990, 100, 100, 10), 10));
+
+  // Incremental partial fills accumulate.
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kBuy, 1, bid_req, 9990, 100, 30, 70, 11), 11));
+  EXPECT_EQ(manager_.position(), 30);
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kBuy, 1, bid_req, 9990, 100, 20, 50, 12), 12));
+  EXPECT_EQ(manager_.position(), 50);
+  // Full remaining fill updates position before terminal slot reset.
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kBuy, 1, bid_req, 9990, 100, 50, 0, 13), 13));
+  EXPECT_EQ(manager_.position(), 100);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kIdle);
+
+  // Sell fills decrement position.
+  const auto ask_result = manager_.UpdateQuotes(AskTarget(10010, 100), 20);
+  ASSERT_TRUE(ask_result.sent_ask_new);
+  const std::uint64_t ask_req = transport_.new_orders.back().request_id;
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakeAck(Side::kSell, 2, ask_req, 10010, 100, 100, 20), 20));
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kSell, 2, ask_req, 10010, 100, 40, 60, 21), 21));
+  EXPECT_EQ(manager_.position(), 60);
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakePartialFill(Side::kSell, 2, ask_req, 10010, 100, 60, 0, 22), 22));
+  EXPECT_EQ(manager_.position(), 0);
+  EXPECT_EQ(manager_.slot(Side::kSell).state, SlotState::kIdle);
+}
+
+TEST_F(QuoteManagerInventoryTest, DuplicateSequencedFillNotDoubleCounted) {
+  const auto result = manager_.UpdateQuotes(BidTarget(9990, 100), 10);
+  ASSERT_TRUE(result.sent_bid_new);
+  const std::uint64_t req = transport_.new_orders.back().request_id;
+  const ExecReportMessage ack =
+      MakeAck(Side::kBuy, 500, req, 9990, 100, 100, 10);
+  EXPECT_EQ(manager_.OnExecReport(ack, 1, 10),
+            mm::SequencedReportStatus::kApplied);
+
+  const ExecReportMessage fill =
+      MakePartialFill(Side::kBuy, 500, req, 9990, 100, 30, 70, 20);
+  EXPECT_EQ(manager_.OnExecReport(fill, 2, 20),
+            mm::SequencedReportStatus::kApplied);
+  EXPECT_EQ(manager_.position(), 30);
+
+  // Duplicate sequence is filtered before position tracking.
+  EXPECT_EQ(manager_.OnExecReport(fill, 2, 21),
+            mm::SequencedReportStatus::kDuplicate);
+  EXPECT_EQ(manager_.position(), 30);
+
+  const ExecReportMessage fill2 =
+      MakePartialFill(Side::kBuy, 500, req, 9990, 100, 70, 0, 22);
+  EXPECT_EQ(manager_.OnExecReport(fill2, 3, 22),
+            mm::SequencedReportStatus::kApplied);
+  EXPECT_EQ(manager_.position(), 100);
+}
+
+TEST_F(QuoteManagerInventoryTest, DuplicateTradeIdFillNotDoubleCounted) {
+  const auto quote = manager_.UpdateQuotes(BidTarget(9990, 100), 10);
+  ASSERT_TRUE(quote.sent_bid_new);
+  const std::uint64_t req = transport_.new_orders.back().request_id;
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakeAck(Side::kBuy, 500, req, 9990, 100, 100, 10), 10));
+
+  const ExecReportMessage fill = WithTradeId(
+      MakePartialFill(Side::kBuy, 500, req, 9990, 100, 30, 70, 20), 9001);
+  ASSERT_TRUE(manager_.OnExecReport(fill, 20));
+  EXPECT_EQ(manager_.position(), 30);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 70);
+
+  // A replayed non-sequenced report with the same trade_id is ignored.
+  EXPECT_TRUE(manager_.OnExecReport(fill, 21));
+  EXPECT_EQ(manager_.position(), 30);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 70);
+
+  // A distinct trade_id still updates the position.
+  const ExecReportMessage fill2 = WithTradeId(
+      MakePartialFill(Side::kBuy, 500, req, 9990, 100, 20, 50, 22), 9002);
+  ASSERT_TRUE(manager_.OnExecReport(fill2, 22));
+  EXPECT_EQ(manager_.position(), 50);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 50);
+}
+
+TEST_F(QuoteManagerInventoryTest,
+       DuplicateZeroTradeIdPartialFillNotDoubleCounted) {
+  const auto quote = manager_.UpdateQuotes(BidTarget(9990, 100), 10);
+  ASSERT_TRUE(quote.sent_bid_new);
+  const std::uint64_t req = transport_.new_orders.back().request_id;
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakeAck(Side::kBuy, 500, req, 9990, 100, 100, 10), 10));
+
+  const ExecReportMessage fill =
+      MakePartialFill(Side::kBuy, 500, req, 9990, 100, 30, 70, 20);
+  ASSERT_TRUE(manager_.OnExecReport(fill, 20));
+  EXPECT_EQ(manager_.position(), 30);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 70);
+
+  // Replayed partial fill with trade_id 0 and the same leaves is ignored.
+  EXPECT_TRUE(manager_.OnExecReport(fill, 21));
+  EXPECT_EQ(manager_.position(), 30);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 70);
+
+  // Replayed partial fill with trade_id 0 and larger leaves is ignored too.
+  const ExecReportMessage stale =
+      MakePartialFill(Side::kBuy, 500, req, 9990, 100, 10, 80, 22);
+  EXPECT_TRUE(manager_.OnExecReport(stale, 22));
+  EXPECT_EQ(manager_.position(), 30);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 70);
+
+  // A genuinely progressing partial fill still applies.
+  const ExecReportMessage next =
+      MakePartialFill(Side::kBuy, 500, req, 9990, 100, 20, 50, 23);
+  EXPECT_TRUE(manager_.OnExecReport(next, 23));
+  EXPECT_EQ(manager_.position(), 50);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 50);
+}
+
+TEST_F(QuoteManagerInventoryTest, NegativeMaxAbsInventorySanitizedToZero) {
+  StubTransport transport;
+  mm::QuoteManagerConfig cfg = MakeConfig();
+  cfg.max_abs_inventory = -50;
+  mm::QuoteManager manager(cfg, transport);
+  EXPECT_EQ(manager.RemainingBuyCapacity(), 0);
+  EXPECT_EQ(manager.RemainingSellCapacity(), 0);
+
+  // Flat position: both sides blocked.
+  auto result = manager.UpdateQuotes(BidTarget(9990, 10), 10);
+  EXPECT_FALSE(result.sent_bid_new);
+  EXPECT_TRUE(result.blocked_inventory_limit_bid);
+  result = manager.UpdateQuotes(AskTarget(10010, 10), 11);
+  EXPECT_FALSE(result.sent_ask_new);
+  EXPECT_TRUE(result.blocked_inventory_limit_ask);
+  EXPECT_TRUE(transport.new_orders.empty());
+
+  // Long position 10: reducing (sell) side still works up to 10.
+  manager.SetPosition(10);
+  EXPECT_EQ(manager.RemainingBuyCapacity(), 0);
+  EXPECT_EQ(manager.RemainingSellCapacity(), 10);
+  result = manager.UpdateQuotes(AskTarget(10010, 25), 20);
+  EXPECT_TRUE(result.sent_ask_new);
+  EXPECT_FALSE(result.blocked_inventory_limit_ask);
+  ASSERT_EQ(transport.new_orders.size(), 1U);
+  EXPECT_EQ(transport.new_orders.back().qty, 10);
+  EXPECT_EQ(manager.slot(Side::kSell).qty, 10);
+  EXPECT_EQ(manager.slot(Side::kSell).leaves_qty, 10);
+
+  result = manager.UpdateQuotes(BidTarget(9990, 10), 30);
+  EXPECT_FALSE(result.sent_bid_new);
+  EXPECT_TRUE(result.blocked_inventory_limit_bid);
+}
+
+TEST_F(QuoteManagerInventoryTest, ClampedLiveQuoteDoesNotChurnOnTargetUpdates) {
+  manager_.SetPosition(60);
+  const auto quote = manager_.UpdateQuotes(BidTarget(9990, 100), 10);
+  ASSERT_TRUE(quote.sent_bid_new);
+  ASSERT_EQ(transport_.new_orders.size(), 1U);
+  const NewOrderMessage& order = transport_.new_orders.back();
+  EXPECT_EQ(order.qty, 40);  // clamped to remaining headroom
+  ASSERT_TRUE(manager_.OnExecReport(
+      MakeAck(Side::kBuy, 1, order.request_id, 9990, 40, 40, 10), 10));
+
+  const mm::QuoteSlotSnapshot& live = manager_.slot(Side::kBuy);
+  ASSERT_EQ(live.state, SlotState::kLive);
+  EXPECT_EQ(live.qty, 40);
+  EXPECT_EQ(live.leaves_qty, 40);
+
+  for (const std::uint64_t now : {20ULL, 30ULL, 40ULL}) {
+    const auto repeat = manager_.UpdateQuotes(BidTarget(9990, 100), now);
+    EXPECT_FALSE(repeat.sent_bid_cancel);
+    EXPECT_FALSE(repeat.sent_bid_new);
+    EXPECT_FALSE(repeat.blocked_inventory_limit_bid);
+    EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kLive);
+    EXPECT_EQ(manager_.slot(Side::kBuy).qty, 40);
+    EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 40);
+  }
+  EXPECT_TRUE(transport_.cancel_orders.empty());
+  EXPECT_EQ(transport_.new_orders.size(), 1U);
+
+  // A price change still cancels the resting clamped order.
+  const auto reprice = manager_.UpdateQuotes(BidTarget(9995, 100), 50);
+  EXPECT_TRUE(reprice.sent_bid_cancel);
+  ASSERT_EQ(transport_.cancel_orders.size(), 1U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kPendingCancel);
+}
+
+TEST_F(QuoteManagerInventoryTest, InventoryLimitDisabledWhenUnset) {
+  StubTransport transport;
+  mm::QuoteManager manager(mm::QuoteManagerConfig{kSymbol, kAccount}, transport);
+  EXPECT_EQ(manager.position(), 0);
+  EXPECT_EQ(manager.RemainingBuyCapacity(),
+            std::numeric_limits<Qty>::max());
+  EXPECT_EQ(manager.RemainingSellCapacity(),
+            std::numeric_limits<Qty>::max());
+  manager.SetPosition(5000);
+  const auto result = manager.UpdateQuotes(BidTarget(9990, 1000), 10);
+  EXPECT_TRUE(result.sent_bid_new);
+  EXPECT_FALSE(result.blocked_inventory_limit_bid);
+  EXPECT_FALSE(result.blocked_inventory_limit_ask);
+  EXPECT_EQ(manager.RemainingBuyCapacity(),
+            std::numeric_limits<Qty>::max());
+  ASSERT_EQ(transport.new_orders.size(), 1U);
+  EXPECT_EQ(transport.new_orders[0].qty, 1000);
+}
+
 }  // namespace
