@@ -33,3 +33,15 @@ add_market_maker_test(market_maker_pnl_tracker_test pnl_tracker_test.cc)
 add_market_maker_test(market_maker_multi_symbol_mm_test multi_symbol_mm_test.cc)
 add_market_maker_test(market_maker_sim_mm_test sim_mm_test.cc)
 add_market_maker_test(market_maker_gateway_mm_e2e_test integration/gateway_mm_e2e_test.cc)
+
+add_executable(mm_param_bench bench/mm_param_bench.cc)
+target_compile_features(mm_param_bench PRIVATE cxx_std_20)
+target_link_libraries(mm_param_bench PRIVATE mm::market_maker)
+target_compile_options(
+  mm_param_bench
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)

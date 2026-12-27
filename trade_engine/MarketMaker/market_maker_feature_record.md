@@ -115,7 +115,7 @@
 - **文件位置**：`trade_engine/MarketMaker/tests/integration/gateway_mm_e2e_test.cc`
 - **测试验收**：做市 + 噪声吃单客户端交互 10,000+ 笔零交叉零崩溃。
 
-### [ ] F4.3 参数敏感性与库存风险对比报告
+### [x] F4.3 参数敏感性与库存风险对比报告
 
 - **目标**：对比不同 `gamma` 及开启/关闭 OFI/TFI 的净 PnL、最大库存与回撤差异。
 - **文件位置**：`trade_engine/MarketMaker/tests/bench/mm_param_bench.cc`
