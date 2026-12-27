@@ -63,6 +63,7 @@ add_library(
     src/fair_value.cc
     src/as_pricer.cc
     src/toxic_flow_detector.cc
+    src/kill_switch.cc
 )
 add_library(mm::market_maker ALIAS market_maker)
 

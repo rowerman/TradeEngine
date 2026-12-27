@@ -81,7 +81,7 @@
 
 ## Phase 3：熔断、多标的与含手续费盈亏
 
-### [ ] F3.1 `KillSwitchGuard` 全局风控熔断器
+### [x] F3.1 `KillSwitchGuard` 全局风控熔断器
 
 - **目标**：监测最大亏损、行情断流、盘口异常与连续拒单，触发后穿透节流器一键全撤并永久/人工复位停报。
 - **文件位置**：`include/mm/kill_switch.h`、`src/kill_switch.cc`
