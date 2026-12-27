@@ -25,7 +25,7 @@
 
 ## Phase 1：单槽位报价状态机、节流与 SDK 封装
 
-### [ ] F1.1 `QuoteManager`（单槽位先撤后挂 + 全非终态防自成交）
+### [x] F1.1 `QuoteManager`（单槽位先撤后挂 + 全非终态防自成交）
 
 - **目标**：严格单槽位替换（旧单未终态不挂新单），防自成交校验覆盖反向**`kPendingNew ∪ kLive ∪ kPendingCancel`** 全集合；支持 `cancel_requested` 延迟撤单（待 `Ack` 拿 `order_id` 后补发）与 `RejectMessage(cmd_type=kCancelOrder)` 映射。
 - **文件位置**：`include/mm/quote_manager.h`、`src/quote_manager.cc`
