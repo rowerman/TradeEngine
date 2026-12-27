@@ -58,7 +58,7 @@
 
 ## Phase 2：冲击监控、竞价异动与规则热更新
 
-### [ ] F2.1 `MomentumIgnitionDetector`（冲击 + 净持仓反转离场）
+### [x] F2.1 `MomentumIgnitionDetector`（冲击 + 净持仓反转离场）
 
 - **目标**：跟踪账户短期净持仓变化，识别主动扫单冲击超 bps 阈值并随后反向大额平仓离场。
 - **文件位置**：`include/surveillance/detectors/momentum_detector.h`、`src/detectors/momentum_detector.cc`
