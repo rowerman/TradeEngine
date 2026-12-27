@@ -105,7 +105,7 @@
 - **文件位置**：`include/margin/snapshot.h`、`src/snapshot.cc`
 - **测试验收**：1,000 账户快照→清空→恢复→通过 `ClearingAuditor` 零差额验证。
 
-### [ ] F3.4 `DoubleBuffer<MarginParamSnapshot>` 短持锁原子热更新
+### [x] F3.4 `DoubleBuffer<MarginParamSnapshot>` 短持锁原子热更新
 
 - **目标**：将关联档位/费率/乘数打包进**单一快照结构体**原子切换；MTM 循环每小批释放 `ReadGuard`（防写端自旋饿死）。
 - **文件位置**：`include/margin/param_store.h`
