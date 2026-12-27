@@ -54,6 +54,7 @@ add_library(
   market_maker
   STATIC
     src/version.cc
+    src/local_book_mirror.cc
 )
 add_library(mm::market_maker ALIAS market_maker)
 

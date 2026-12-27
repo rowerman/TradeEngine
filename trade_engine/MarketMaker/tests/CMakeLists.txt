@@ -21,3 +21,4 @@ function(add_market_maker_test target source)
 endfunction()
 
 add_market_maker_test(market_maker_smoke_test smoke_test.cc)
+add_market_maker_test(market_maker_local_book_mirror_test local_book_mirror_test.cc)

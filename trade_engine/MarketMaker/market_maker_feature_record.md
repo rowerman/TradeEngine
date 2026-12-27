@@ -15,7 +15,7 @@
 - **核心约束**：不反向修改 `gateway`、`FeedHub` 或 `MatchEngine`；声明面向双向做空模拟市场（或预置底仓现货模式）。
 - **测试验收**：独立构建通过 `smoke_test`。
 
-### [ ] F0.2 `IStrategyTransport` 与 `LocalBookMirror`（对齐 `md_wire.h` 快照 CRC32）
+### [x] F0.2 `IStrategyTransport` 与 `LocalBookMirror`（对齐 `md_wire.h` 快照 CRC32）
 
 - **目标**：实现行情/报盘双通道抽象；`LocalBookMirror` 按 `LevelDeltaMessage::qty` 为**变化后总量**更新档位，完整实现 `SnapshotBeginMessage::last_incremental_sequence` 衔接、**`SnapshotEndMessage::levels_crc32`** 校验、倒挂与陈旧超时检测。
 - **文件位置**：`include/mm/transport.h`、`include/mm/local_book_mirror.h`、`src/local_book_mirror.cc`
