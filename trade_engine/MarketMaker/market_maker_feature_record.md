@@ -37,7 +37,7 @@
 - **文件位置**：`include/mm/cancel_throttler.h`、`src/cancel_throttler.cc`
 - **测试验收**：高频微颤被拦截，但 `KillSwitch` 触发时 100% 穿透节流发出全撤。
 
-### [ ] F1.3 回报对齐与断线重连恢复（对齐 `gateway` 真实协议）
+### [x] F1.3 回报对齐与断线重连恢复（对齐 `gateway` 真实协议）
 
 - **目标**：处理乱序/重复回报；真实网关路径通过 **`ResendRequest`** 补齐回报序列 + 依赖断线自动撤单策略（“导入在途挂单快照”仅作为内存桩/可选扩展，不假设 `gateway` 有快照查询协议）。
 - **文件位置**：`src/quote_manager.cc`

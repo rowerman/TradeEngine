@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <system_error>
 
 namespace mm {
@@ -173,6 +174,9 @@ void QuoteManager::SyncSide(trading::Side side, bool target_active,
 QuoteUpdateResult QuoteManager::UpdateQuotes(const QuoteTarget& target,
                                              std::uint64_t now_ns) {
   QuoteUpdateResult result;
+  if (recovery_state_ != RecoveryState::kNormal) {
+    return result;
+  }
   const bool bid_active = target.bid_price.has_value() &&
                           *target.bid_price > 0 && target.bid_qty > 0;
   const bool ask_active = target.ask_price.has_value() &&
@@ -307,6 +311,154 @@ bool QuoteManager::OnReject(const gateway::wire::RejectMessage& reject,
   return false;
 }
 
+bool QuoteManager::RequestResend(std::uint64_t begin_sequence,
+                                 std::uint64_t end_sequence,
+                                 std::uint64_t now_ns) {
+  const gateway::wire::ResendRequestMessage message{
+      .session_id = config_.session_id,
+      .begin_sequence = begin_sequence,
+      .end_sequence = end_sequence,
+      .timestamp_ns = now_ns,
+  };
+  if (!transport_.SendResendRequest(message)) {
+    return false;
+  }
+  recovery_state_ = RecoveryState::kResending;
+  resend_in_flight_ = true;
+  resend_begin_sequence_ = begin_sequence;
+  resend_end_sequence_ = end_sequence;
+  return true;
+}
+
+SequencedReportStatus QuoteManager::TrackSequence(std::uint64_t sequence,
+                                                  std::uint64_t now_ns) {
+  if (recovery_state_ == RecoveryState::kDisconnected) {
+    return SequencedReportStatus::kNotReady;
+  }
+  if (sequence <= last_inbound_sequence_) {
+    return SequencedReportStatus::kDuplicate;
+  }
+  if (sequence - last_inbound_sequence_ > 1) {
+    const std::uint64_t begin = last_inbound_sequence_ + 1;
+    const std::uint64_t end = sequence - 1;
+    const bool already_covered =
+        resend_in_flight_ && resend_begin_sequence_ <= begin &&
+        (resend_end_sequence_ == 0 || resend_end_sequence_ >= end);
+    if (!already_covered) {
+      const bool open_ended = (recovery_state_ == RecoveryState::kResending &&
+                               resend_end_sequence_ == 0);
+      if (!RequestResend(begin, end, now_ns)) {
+        recovery_state_ = RecoveryState::kResending;
+        resend_in_flight_ = false;
+        resend_begin_sequence_ = (resend_begin_sequence_ == 0)
+                                     ? begin
+                                     : std::min(resend_begin_sequence_, begin);
+        resend_end_sequence_ =
+            open_ended ? 0 : std::max(resend_end_sequence_, end);
+      }
+    }
+    return SequencedReportStatus::kGapDetected;
+  }
+
+  last_inbound_sequence_ = sequence;
+  if ((recovery_state_ == RecoveryState::kResending || resend_in_flight_) &&
+      resend_end_sequence_ != 0 && sequence >= resend_end_sequence_) {
+    resend_in_flight_ = false;
+    resend_begin_sequence_ = 0;
+    resend_end_sequence_ = 0;
+    recovery_state_ = RecoveryState::kNormal;
+  }
+  return SequencedReportStatus::kApplied;
+}
+
+SequencedReportStatus QuoteManager::OnExecReport(
+    const gateway::wire::ExecReportMessage& report, std::uint64_t sequence,
+    std::uint64_t now_ns) {
+  if (sequence == 0) {
+    if (recovery_state_ == RecoveryState::kDisconnected) {
+      return SequencedReportStatus::kNotReady;
+    }
+    return OnExecReport(report, now_ns)
+               ? SequencedReportStatus::kApplied
+               : SequencedReportStatus::kIgnoredUnmatched;
+  }
+  const SequencedReportStatus status = TrackSequence(sequence, now_ns);
+  if (status != SequencedReportStatus::kApplied) {
+    return status;
+  }
+  return OnExecReport(report, now_ns)
+             ? SequencedReportStatus::kApplied
+             : SequencedReportStatus::kIgnoredUnmatched;
+}
+
+SequencedReportStatus QuoteManager::OnReject(
+    const gateway::wire::RejectMessage& reject, std::uint64_t sequence,
+    std::uint64_t now_ns) {
+  if (sequence == 0) {
+    if (recovery_state_ == RecoveryState::kDisconnected) {
+      return SequencedReportStatus::kNotReady;
+    }
+    return OnReject(reject, now_ns)
+               ? SequencedReportStatus::kApplied
+               : SequencedReportStatus::kIgnoredUnmatched;
+  }
+  const SequencedReportStatus status = TrackSequence(sequence, now_ns);
+  if (status != SequencedReportStatus::kApplied) {
+    return status;
+  }
+  return OnReject(reject, now_ns)
+             ? SequencedReportStatus::kApplied
+             : SequencedReportStatus::kIgnoredUnmatched;
+}
+
+void QuoteManager::OnSessionSequence(std::uint64_t sequence,
+                                     std::uint64_t now_ns) {
+  if (sequence == 0) {
+    return;
+  }
+  (void)TrackSequence(sequence, now_ns);
+}
+
+void QuoteManager::OnDisconnected(std::uint64_t /*now_ns*/) noexcept {
+  recovery_state_ = RecoveryState::kDisconnected;
+  resend_in_flight_ = false;
+  resend_begin_sequence_ = 0;
+  resend_end_sequence_ = 0;
+}
+
+bool QuoteManager::OnReconnected(std::uint64_t now_ns,
+                                 std::uint64_t expected_end_sequence) {
+  if (last_inbound_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
+    return false;
+  }
+  if (expected_end_sequence != 0 &&
+      expected_end_sequence <= last_inbound_sequence_) {
+    resend_in_flight_ = false;
+    resend_begin_sequence_ = 0;
+    resend_end_sequence_ = 0;
+    recovery_state_ = RecoveryState::kNormal;
+    return true;
+  }
+  return RequestResend(last_inbound_sequence_ + 1, expected_end_sequence,
+                       now_ns);
+}
+
+void QuoteManager::CompleteResend(std::uint64_t now_ns) {
+  if (recovery_state_ == RecoveryState::kDisconnected) {
+    return;
+  }
+  const bool was_resending =
+      recovery_state_ == RecoveryState::kResending || resend_in_flight_;
+  recovery_state_ = RecoveryState::kNormal;
+  resend_in_flight_ = false;
+  resend_begin_sequence_ = 0;
+  resend_end_sequence_ = 0;
+  if (was_resending && config_.cancel_open_on_complete &&
+      (slots_[0].IsNonTerminal() || slots_[1].IsNonTerminal())) {
+    (void)CancelAll(now_ns);
+  }
+}
+
 QuoteUpdateResult QuoteManager::CancelSide(trading::Side side,
                                            std::uint64_t now_ns) {
   QuoteUpdateResult result;
@@ -314,6 +466,12 @@ QuoteUpdateResult QuoteManager::CancelSide(trading::Side side,
     return result;
   }
   QuoteSlotSnapshot& slot = slots_[SideIndex(side)];
+  if (recovery_state_ == RecoveryState::kDisconnected) {
+    if (slot.IsNonTerminal()) {
+      slot.cancel_requested = true;
+    }
+    return result;
+  }
   switch (slot.state) {
     case QuoteSlotState::kIdle:
       break;
@@ -321,7 +479,9 @@ QuoteUpdateResult QuoteManager::CancelSide(trading::Side side,
       slot.cancel_requested = true;
       break;
     case QuoteSlotState::kLive:
-      (void)TryCancelLiveSlot(side, now_ns, result);
+      if (!TryCancelLiveSlot(side, now_ns, result)) {
+        slot.cancel_requested = true;
+      }
       break;
     case QuoteSlotState::kPendingCancel:
       slot.cancel_requested = true;

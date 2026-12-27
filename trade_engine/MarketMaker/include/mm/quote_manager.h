@@ -46,6 +46,24 @@ using QuoteSlot = QuoteSlotSnapshot;
 struct QuoteManagerConfig {
   trading::SymbolId symbol_id{0};
   std::uint64_t account_id{0};
+  std::uint64_t session_id{0};
+  // When true, CompleteResend() issues CancelAll() to defensively clear any
+  // still-open orders after an open-ended post-reconnect replay.
+  bool cancel_open_on_complete{false};
+};
+
+enum class RecoveryState : std::uint8_t {
+  kNormal = 0,
+  kDisconnected,
+  kResending,
+};
+
+enum class SequencedReportStatus : std::uint8_t {
+  kApplied = 0,
+  kIgnoredUnmatched,
+  kDuplicate,
+  kGapDetected,
+  kNotReady,
 };
 
 struct QuoteUpdateResult {
@@ -105,6 +123,55 @@ class QuoteManager {
   [[nodiscard]] bool OnReject(
       const gateway::wire::RejectMessage& reject, std::uint64_t now_ns);
 
+  // Sequence-aware order-channel entry points. sequence == 0 delegates to the
+  // non-sequenced overloads above unless kDisconnected (returns kNotReady).
+  // Duplicate sequences are ignored without mutating any slot; gaps trigger
+  // ResendRequest and enter kResending; contiguous sequences advance
+  // last_inbound_sequence_ before delegation. Out-of-order reports are not
+  // buffered: the caller/transport must re-deliver the originally gapped
+  // report after replay completes.
+  [[nodiscard]] SequencedReportStatus OnExecReport(
+      const gateway::wire::ExecReportMessage& report, std::uint64_t sequence,
+      std::uint64_t now_ns);
+  [[nodiscard]] SequencedReportStatus OnReject(
+      const gateway::wire::RejectMessage& reject, std::uint64_t sequence,
+      std::uint64_t now_ns);
+  // For other order-channel messages (heartbeats, echoed acks, etc.) that
+  // still consume an inbound sequence number.
+  void OnSessionSequence(std::uint64_t sequence, std::uint64_t now_ns);
+
+  // Order-channel disconnect/reconnect recovery. The real gateway has no
+  // open-orders snapshot query protocol: recovery relies on ResendRequest
+  // replay of missed exec reports plus an optional defensive CancelAll on
+  // CompleteResend(). (In-memory open-orders snapshot import is not part of
+  // the gateway protocol and exists only as an optional test/stub extension.)
+  void OnDisconnected(std::uint64_t now_ns) noexcept;
+  // Real gateway SessionFSM requires closed-interval positive bounds for
+  // ResendRequest (begin_seq > 0, end_seq > 0, begin_seq <= end_seq).
+  // expected_end_sequence == 0 is only valid for stub/open-ended replay tests.
+  // Returns false without sending a ResendRequest if last_inbound_sequence_ is
+  // already UINT64_MAX, or if 0 < expected_end_sequence <= last_inbound_sequence_
+  // (no missed messages; transitions to kNormal and returns true).
+  [[nodiscard]] bool OnReconnected(std::uint64_t now_ns,
+                                   std::uint64_t expected_end_sequence = 0);
+  void CompleteResend(std::uint64_t now_ns);
+
+  [[nodiscard]] RecoveryState recovery_state() const noexcept {
+    return recovery_state_;
+  }
+  [[nodiscard]] std::uint64_t last_inbound_sequence() const noexcept {
+    return last_inbound_sequence_;
+  }
+  [[nodiscard]] bool resend_in_flight() const noexcept {
+    return resend_in_flight_;
+  }
+  [[nodiscard]] bool IsReadyToQuote() const noexcept {
+    return recovery_state_ == RecoveryState::kNormal;
+  }
+
+  // CancelSide/CancelAll are permitted during kResending and are safe against
+  // slot corruption; while kDisconnected they only record cancel_requested on
+  // non-terminal slots without touching the dead transport.
   [[nodiscard]] QuoteUpdateResult CancelSide(trading::Side side,
                                              std::uint64_t now_ns);
   [[nodiscard]] QuoteUpdateResult CancelAll(std::uint64_t now_ns);
@@ -143,10 +210,21 @@ class QuoteManager {
                 bool target_pair_crossed, std::uint64_t now_ns,
                 QuoteUpdateResult& result);
 
+  [[nodiscard]] SequencedReportStatus TrackSequence(std::uint64_t sequence,
+                                                    std::uint64_t now_ns);
+  bool RequestResend(std::uint64_t begin_sequence,
+                     std::uint64_t end_sequence, std::uint64_t now_ns);
+
   QuoteManagerConfig config_;
   IStrategyTransport& transport_;
   std::uint64_t last_request_id_{0};
   std::array<QuoteSlotSnapshot, 2> slots_{};
+
+  std::uint64_t last_inbound_sequence_{0};
+  bool resend_in_flight_{false};
+  std::uint64_t resend_begin_sequence_{0};
+  std::uint64_t resend_end_sequence_{0};
+  RecoveryState recovery_state_{RecoveryState::kNormal};
 };
 
 }  // namespace mm

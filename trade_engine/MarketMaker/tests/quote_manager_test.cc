@@ -20,6 +20,7 @@ using gateway::wire::ExecReportMessage;
 using gateway::wire::ExecType;
 using gateway::wire::NewOrderMessage;
 using gateway::wire::RejectMessage;
+using gateway::wire::ResendRequestMessage;
 using trading::CmdType;
 using trading::Price;
 using trading::Qty;
@@ -41,9 +42,9 @@ class StubTransport final : public mm::IStrategyTransport {
   bool SendTestRequest(const gateway::wire::TestRequestMessage&) override {
     return true;
   }
-  bool SendResendRequest(
-      const gateway::wire::ResendRequestMessage&) override {
-    return true;
+  bool SendResendRequest(const ResendRequestMessage& message) override {
+    resend_requests.push_back(message);
+    return accept_resend_requests;
   }
   bool SendNewOrder(const NewOrderMessage& message) override {
     new_orders.push_back(message);
@@ -58,8 +59,10 @@ class StubTransport final : public mm::IStrategyTransport {
 
   std::vector<NewOrderMessage> new_orders;
   std::vector<CancelOrderMessage> cancel_orders;
+  std::vector<ResendRequestMessage> resend_requests;
   bool accept_new_orders{true};
   bool accept_cancel_orders{true};
+  bool accept_resend_requests{true};
 };
 
 mm::QuoteTarget BidTarget(Price price, Qty qty) {
@@ -1282,6 +1285,695 @@ TEST_F(QuoteManagerTest, ClientOrderIdIsDeterministicHex) {
   const std::string max_str(id_max.begin(), id_max.end());
   EXPECT_EQ(max_str, "ffffffffffffffff");
   EXPECT_EQ(max_str.size(), gateway::wire::kClientOrderIdBytes);
+}
+
+using SeqStatus = mm::SequencedReportStatus;
+using Recovery = mm::RecoveryState;
+
+class QuoteManagerRecoveryTest : public ::testing::Test {
+ protected:
+  QuoteManagerRecoveryTest()
+      : manager_(mm::QuoteManagerConfig{
+                     .symbol_id = kSymbol,
+                     .account_id = kAccount,
+                     .session_id = kSession,
+                     .cancel_open_on_complete = false,
+                 },
+                 transport_) {}
+
+  std::uint64_t QuoteLive(Side side, Price price, Qty qty,
+                          std::uint64_t order_id, std::uint64_t sequence,
+                          std::uint64_t now = 10) {
+    const mm::QuoteTarget target =
+        side == Side::kBuy ? BidTarget(price, qty) : AskTarget(price, qty);
+    const std::size_t before = transport_.new_orders.size();
+    const mm::QuoteUpdateResult result = manager_.UpdateQuotes(target, now);
+    EXPECT_TRUE(side == Side::kBuy ? result.sent_bid_new
+                                   : result.sent_ask_new);
+    if (transport_.new_orders.size() != before + 1) {
+      return 0;
+    }
+    const NewOrderMessage& order = transport_.new_orders.back();
+    EXPECT_EQ(manager_.OnExecReport(
+                  MakeAck(side, order_id, order.request_id, price, qty, qty,
+                          now),
+                  sequence, now),
+              SeqStatus::kApplied);
+    EXPECT_EQ(manager_.slot(side).state, SlotState::kLive);
+    EXPECT_EQ(manager_.last_inbound_sequence(), sequence);
+    return order.request_id;
+  }
+
+  static constexpr std::uint64_t kSession = 77;
+  StubTransport transport_;
+  mm::QuoteManager manager_;
+};
+
+TEST_F(QuoteManagerRecoveryTest, DuplicateSequenceReportIgnored) {
+  const std::uint64_t request_id = QuoteLive(Side::kBuy, 100, 10, 700, 1);
+  ASSERT_NE(request_id, 0U);
+  ASSERT_EQ(manager_.last_inbound_sequence(), 1U);
+
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeCanceled(Side::kBuy, 700, request_id, 100, 10), 1, 20),
+            SeqStatus::kDuplicate);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kLive);
+  EXPECT_EQ(manager_.slot(Side::kBuy).order_id, 700U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 10);
+  EXPECT_TRUE(transport_.resend_requests.empty());
+
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeFill(Side::kBuy, 700, request_id, 100, 10, 4), 1, 21),
+            SeqStatus::kDuplicate);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 10);
+}
+
+TEST_F(QuoteManagerRecoveryTest, GapTriggersResendAndBlocksNewQuotes) {
+  const std::uint64_t request_id = QuoteLive(Side::kBuy, 100, 10, 700, 1);
+  ASSERT_NE(request_id, 0U);
+
+  const ExecReportMessage gap_report =
+      MakeFill(Side::kBuy, 700, request_id, 100, 10, 6, 20);
+  EXPECT_EQ(manager_.OnExecReport(gap_report, 3, 20), SeqStatus::kGapDetected);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 10);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  EXPECT_TRUE(manager_.resend_in_flight());
+  EXPECT_FALSE(manager_.IsReadyToQuote());
+  ASSERT_EQ(transport_.resend_requests.size(), 1U);
+  EXPECT_EQ(transport_.resend_requests[0].session_id, kSession);
+  EXPECT_EQ(transport_.resend_requests[0].begin_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[0].end_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[0].timestamp_ns, 20U);
+
+  // Same gap is already covered: no duplicate resend request.
+  EXPECT_EQ(manager_.OnExecReport(gap_report, 3, 21), SeqStatus::kGapDetected);
+  EXPECT_EQ(transport_.resend_requests.size(), 1U);
+
+  // Quoting is blocked while resending.
+  const std::size_t new_before = transport_.new_orders.size();
+  const std::size_t cancel_before = transport_.cancel_orders.size();
+  const mm::QuoteUpdateResult result =
+      manager_.UpdateQuotes(BothTargets(100, 5, 101, 5), 22);
+  EXPECT_FALSE(result.sent_bid_new);
+  EXPECT_FALSE(result.sent_ask_new);
+  EXPECT_FALSE(result.sent_bid_cancel);
+  EXPECT_FALSE(result.sent_ask_cancel);
+  EXPECT_EQ(transport_.new_orders.size(), new_before);
+  EXPECT_EQ(transport_.cancel_orders.size(), cancel_before);
+
+  // A wider gap extends the resend range.
+  EXPECT_EQ(manager_.OnExecReport(gap_report, 4, 23), SeqStatus::kGapDetected);
+  ASSERT_EQ(transport_.resend_requests.size(), 2U);
+  EXPECT_EQ(transport_.resend_requests[1].begin_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[1].end_sequence, 3U);
+}
+
+TEST_F(QuoteManagerRecoveryTest,
+       ReplayMissingReportsConvergesAndResumesQuoting) {
+  const mm::QuoteUpdateResult quote =
+      manager_.UpdateQuotes(BothTargets(100, 10, 101, 10), 10);
+  EXPECT_TRUE(quote.sent_bid_new);
+  EXPECT_TRUE(quote.sent_ask_new);
+  ASSERT_EQ(transport_.new_orders.size(), 2U);
+  const std::uint64_t bid_request = transport_.new_orders[0].request_id;
+  const std::uint64_t ask_request = transport_.new_orders[1].request_id;
+
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeAck(Side::kBuy, 700, bid_request, 100, 10, 10, 10), 1, 10),
+            SeqStatus::kApplied);
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeAck(Side::kSell, 800, ask_request, 101, 10, 10, 10), 2, 10),
+            SeqStatus::kApplied);
+  ASSERT_EQ(manager_.last_inbound_sequence(), 2U);
+
+  // Seq 5 arrives before 3 and 4.
+  const ExecReportMessage cancel_bid =
+      MakeCanceled(Side::kBuy, 700, bid_request, 100, 10, 30);
+  EXPECT_EQ(manager_.OnExecReport(cancel_bid, 5, 30),
+            SeqStatus::kGapDetected);
+  ASSERT_EQ(transport_.resend_requests.size(), 1U);
+  EXPECT_EQ(transport_.resend_requests[0].begin_sequence, 3U);
+  EXPECT_EQ(transport_.resend_requests[0].end_sequence, 4U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kLive);
+  EXPECT_EQ(manager_.slot(Side::kSell).state, SlotState::kLive);
+
+  // Replay seq 3: partial fill on bid.
+  EXPECT_EQ(
+      manager_.OnExecReport(
+          MakeFill(Side::kBuy, 700, bid_request, 100, 10, 4, 20), 3, 31),
+      SeqStatus::kApplied);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 3U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).leaves_qty, 4);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+
+  // Replay seq 4: cancel on ask reaches resend_end_sequence_ -> kNormal.
+  EXPECT_EQ(
+      manager_.OnExecReport(MakeCanceled(Side::kSell, 800, ask_request, 101, 10,
+                                         20),
+                            4, 32),
+      SeqStatus::kApplied);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 4U);
+  EXPECT_EQ(manager_.slot(Side::kSell).state, SlotState::kIdle);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kNormal);
+  EXPECT_TRUE(manager_.IsReadyToQuote());
+
+  // Live seq 5 now applies and clears the bid slot.
+  EXPECT_EQ(manager_.OnExecReport(cancel_bid, 5, 33), SeqStatus::kApplied);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 5U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kIdle);
+  EXPECT_EQ(manager_.slot(Side::kSell).state, SlotState::kIdle);
+  EXPECT_EQ(manager_.non_terminal_qty(Side::kBuy), 0);
+  EXPECT_EQ(manager_.non_terminal_qty(Side::kSell), 0);
+
+  const mm::QuoteUpdateResult requote =
+      manager_.UpdateQuotes(BothTargets(99, 5, 102, 5), 40);
+  EXPECT_TRUE(requote.sent_bid_new);
+  EXPECT_TRUE(requote.sent_ask_new);
+}
+
+TEST_F(QuoteManagerRecoveryTest,
+       DisconnectReconnectReplayConvergesWithoutOrphans) {
+  const mm::QuoteUpdateResult quote =
+      manager_.UpdateQuotes(BothTargets(100, 10, 101, 10), 10);
+  EXPECT_TRUE(quote.sent_bid_new);
+  EXPECT_TRUE(quote.sent_ask_new);
+  ASSERT_EQ(transport_.new_orders.size(), 2U);
+  const std::uint64_t bid_request = transport_.new_orders[0].request_id;
+  const std::uint64_t ask_request = transport_.new_orders[1].request_id;
+  ASSERT_EQ(manager_.OnExecReport(
+                MakeAck(Side::kBuy, 700, bid_request, 100, 10, 10, 10), 1, 10),
+            SeqStatus::kApplied);
+  ASSERT_EQ(manager_.OnExecReport(
+                MakeAck(Side::kSell, 800, ask_request, 101, 10, 10, 10), 2, 10),
+            SeqStatus::kApplied);
+
+  manager_.OnDisconnected(50);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kDisconnected);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  EXPECT_FALSE(manager_.IsReadyToQuote());
+
+  const std::size_t new_before = transport_.new_orders.size();
+  const std::size_t cancel_before = transport_.cancel_orders.size();
+  const mm::QuoteUpdateResult blocked =
+      manager_.UpdateQuotes(BothTargets(99, 5, 102, 5), 51);
+  EXPECT_FALSE(blocked.sent_bid_new);
+  EXPECT_FALSE(blocked.sent_ask_new);
+  EXPECT_FALSE(blocked.sent_bid_cancel);
+  EXPECT_FALSE(blocked.sent_ask_cancel);
+  EXPECT_EQ(transport_.new_orders.size(), new_before);
+  EXPECT_EQ(transport_.cancel_orders.size(), cancel_before);
+
+  const mm::QuoteUpdateResult blocked_cancel =
+      manager_.CancelSide(Side::kBuy, 52);
+  EXPECT_FALSE(blocked_cancel.sent_bid_cancel);
+  EXPECT_EQ(transport_.cancel_orders.size(), cancel_before);
+
+  EXPECT_TRUE(manager_.OnReconnected(100, 4));
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  EXPECT_TRUE(manager_.resend_in_flight());
+  ASSERT_EQ(transport_.resend_requests.size(), 1U);
+  EXPECT_EQ(transport_.resend_requests[0].session_id, kSession);
+  EXPECT_EQ(transport_.resend_requests[0].begin_sequence, 3U);
+  EXPECT_EQ(transport_.resend_requests[0].end_sequence, 4U);
+  EXPECT_EQ(transport_.resend_requests[0].timestamp_ns, 100U);
+
+  // Still blocked until replay completes.
+  const mm::QuoteUpdateResult blocked_while_resending =
+      manager_.UpdateQuotes(BothTargets(98, 5, 103, 5), 101);
+  EXPECT_FALSE(blocked_while_resending.sent_bid_new);
+  EXPECT_FALSE(blocked_while_resending.sent_ask_new);
+
+  // Replay seq 3: bid fully filled.
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeFill(Side::kBuy, 700, bid_request, 100, 10, 0, 60), 3,
+                102),
+            SeqStatus::kApplied);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 3U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kIdle);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+
+  // Replay seq 4: ask canceled.
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeCanceled(Side::kSell, 800, ask_request, 101, 10, 60), 4,
+                103),
+            SeqStatus::kApplied);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 4U);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kNormal);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  EXPECT_TRUE(manager_.IsReadyToQuote());
+
+  // Exact convergence: no orphan non-terminal orders remain.
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kIdle);
+  EXPECT_EQ(manager_.slot(Side::kSell).state, SlotState::kIdle);
+  EXPECT_EQ(manager_.non_terminal_qty(Side::kBuy), 0);
+  EXPECT_EQ(manager_.non_terminal_qty(Side::kSell), 0);
+
+  const std::size_t new_after_replay = transport_.new_orders.size();
+  const mm::QuoteUpdateResult requote =
+      manager_.UpdateQuotes(BothTargets(98, 5, 103, 5), 104);
+  EXPECT_TRUE(requote.sent_bid_new);
+  EXPECT_TRUE(requote.sent_ask_new);
+  EXPECT_EQ(transport_.new_orders.size(), new_after_replay + 2);
+}
+
+TEST_F(QuoteManagerRecoveryTest, OpenEndedResendRequiresCompleteResend) {
+  const std::uint64_t request_id = QuoteLive(Side::kBuy, 100, 10, 700, 1);
+  ASSERT_NE(request_id, 0U);
+  manager_.OnDisconnected(50);
+  EXPECT_TRUE(manager_.OnReconnected(100, 0));
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  ASSERT_EQ(transport_.resend_requests.size(), 1U);
+  EXPECT_EQ(transport_.resend_requests[0].begin_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[0].end_sequence, 0U);
+
+  // An open-ended resend is not auto-completed by replay traffic.
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeAck(Side::kBuy, 700, request_id, 100, 10, 10, 70), 2, 101),
+            SeqStatus::kApplied);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 2U);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  EXPECT_TRUE(manager_.resend_in_flight());
+
+  manager_.CompleteResend(102);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kNormal);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  EXPECT_TRUE(manager_.IsReadyToQuote());
+  // cancel_open_on_complete is false: live order is left untouched.
+  EXPECT_TRUE(transport_.cancel_orders.empty());
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kLive);
+}
+
+TEST_F(QuoteManagerRecoveryTest,
+       CompleteResendWithSafetyNetCancelsRemainingLiveOrders) {
+  StubTransport transport;
+  mm::QuoteManager manager(
+      mm::QuoteManagerConfig{
+          .symbol_id = kSymbol,
+          .account_id = kAccount,
+          .session_id = kSession,
+          .cancel_open_on_complete = true,
+      },
+      transport);
+
+  const mm::QuoteUpdateResult quote =
+      manager.UpdateQuotes(BothTargets(100, 10, 101, 10), 10);
+  EXPECT_TRUE(quote.sent_bid_new);
+  EXPECT_TRUE(quote.sent_ask_new);
+  ASSERT_EQ(transport.new_orders.size(), 2U);
+  const std::uint64_t bid_request = transport.new_orders[0].request_id;
+  const std::uint64_t ask_request = transport.new_orders[1].request_id;
+  ASSERT_EQ(manager.OnExecReport(
+                MakeAck(Side::kBuy, 700, bid_request, 100, 10, 10, 10), 1, 10),
+            SeqStatus::kApplied);
+  ASSERT_EQ(manager.OnExecReport(
+                MakeAck(Side::kSell, 800, ask_request, 101, 10, 10, 10), 2, 10),
+            SeqStatus::kApplied);
+
+  manager.OnDisconnected(50);
+  EXPECT_TRUE(manager.OnReconnected(100, 0));
+  EXPECT_EQ(manager.recovery_state(), Recovery::kResending);
+  ASSERT_EQ(transport.resend_requests.size(), 1U);
+  EXPECT_EQ(transport.resend_requests[0].begin_sequence, 3U);
+  EXPECT_EQ(transport.resend_requests[0].end_sequence, 0U);
+
+  manager.CompleteResend(110);
+  EXPECT_EQ(manager.recovery_state(), Recovery::kNormal);
+  EXPECT_FALSE(manager.resend_in_flight());
+  ASSERT_EQ(transport.cancel_orders.size(), 2U);
+  EXPECT_EQ(transport.cancel_orders[0].order_id, 700U);
+  EXPECT_EQ(transport.cancel_orders[1].order_id, 800U);
+  EXPECT_EQ(manager.slot(Side::kBuy).state, SlotState::kPendingCancel);
+  EXPECT_EQ(manager.slot(Side::kSell).state, SlotState::kPendingCancel);
+}
+
+TEST_F(QuoteManagerRecoveryTest, SequencedRejectDuplicateGapAndContiguous) {
+  const mm::QuoteUpdateResult bid_quote =
+      manager_.UpdateQuotes(BidTarget(100, 10), 10);
+  ASSERT_TRUE(bid_quote.sent_bid_new);
+  ASSERT_EQ(transport_.new_orders.size(), 1U);
+  const std::uint64_t bid_request = transport_.new_orders[0].request_id;
+
+  const RejectMessage bid_reject =
+      MakeReject(CmdType::kNewOrder, Side::kBuy, bid_request, 0);
+  EXPECT_EQ(manager_.OnReject(bid_reject, 1, 10), SeqStatus::kApplied);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kIdle);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+
+  const mm::QuoteUpdateResult ask_quote =
+      manager_.UpdateQuotes(AskTarget(101, 10), 20);
+  ASSERT_TRUE(ask_quote.sent_ask_new);
+  ASSERT_EQ(transport_.new_orders.size(), 2U);
+  const std::uint64_t ask_request = transport_.new_orders[1].request_id;
+
+  const RejectMessage ask_reject =
+      MakeReject(CmdType::kNewOrder, Side::kSell, ask_request, 0);
+
+  // Duplicate sequence does not mutate the pending ask slot.
+  EXPECT_EQ(manager_.OnReject(ask_reject, 1, 21), SeqStatus::kDuplicate);
+  EXPECT_EQ(manager_.slot(Side::kSell).state, SlotState::kPendingNew);
+  EXPECT_EQ(manager_.slot(Side::kSell).request_id, ask_request);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+
+  // Gap triggers ResendRequest(begin=2, end=2).
+  EXPECT_EQ(manager_.OnReject(ask_reject, 3, 22), SeqStatus::kGapDetected);
+  EXPECT_EQ(manager_.slot(Side::kSell).state, SlotState::kPendingNew);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  ASSERT_EQ(transport_.resend_requests.size(), 1U);
+  EXPECT_EQ(transport_.resend_requests[0].begin_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[0].end_sequence, 2U);
+
+  // Replay of seq 2 applies and completes the resend.
+  EXPECT_EQ(manager_.OnReject(ask_reject, 2, 23), SeqStatus::kApplied);
+  EXPECT_EQ(manager_.slot(Side::kSell).state, SlotState::kIdle);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 2U);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kNormal);
+  EXPECT_FALSE(manager_.resend_in_flight());
+
+  // sequence == 0 falls back to the non-sequenced reject path.
+  const RejectMessage unmatched_reject =
+      MakeReject(CmdType::kNewOrder, Side::kBuy, 999, 0);
+  EXPECT_EQ(manager_.OnReject(unmatched_reject, 0, 24),
+            SeqStatus::kIgnoredUnmatched);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 2U);
+}
+
+TEST_F(QuoteManagerRecoveryTest, ResendRequestFailureStaysDisconnected) {
+  const std::uint64_t request_id = QuoteLive(Side::kBuy, 100, 10, 700, 1);
+  ASSERT_NE(request_id, 0U);
+  manager_.OnDisconnected(50);
+
+  transport_.accept_resend_requests = false;
+  EXPECT_FALSE(manager_.OnReconnected(100, 2));
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kDisconnected);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  EXPECT_FALSE(manager_.IsReadyToQuote());
+  ASSERT_EQ(transport_.resend_requests.size(), 1U);
+  EXPECT_EQ(transport_.resend_requests[0].session_id, kSession);
+  EXPECT_EQ(transport_.resend_requests[0].begin_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[0].end_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[0].timestamp_ns, 100U);
+
+  const std::size_t new_before = transport_.new_orders.size();
+  const mm::QuoteUpdateResult blocked =
+      manager_.UpdateQuotes(BothTargets(99, 5, 102, 5), 101);
+  EXPECT_FALSE(blocked.sent_bid_new);
+  EXPECT_FALSE(blocked.sent_ask_new);
+  EXPECT_EQ(transport_.new_orders.size(), new_before);
+
+  transport_.accept_resend_requests = true;
+  EXPECT_TRUE(manager_.OnReconnected(110, 2));
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  EXPECT_TRUE(manager_.resend_in_flight());
+  ASSERT_EQ(transport_.resend_requests.size(), 2U);
+  EXPECT_EQ(transport_.resend_requests[1].timestamp_ns, 110U);
+}
+
+TEST_F(QuoteManagerRecoveryTest, SessionSequenceTracksNonExecMessages) {
+  manager_.OnSessionSequence(1, 10);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kNormal);
+
+  // Duplicate is ignored.
+  manager_.OnSessionSequence(1, 11);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+  EXPECT_TRUE(transport_.resend_requests.empty());
+
+  // Gap triggers ResendRequest(begin=2, end=2).
+  manager_.OnSessionSequence(3, 12);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  ASSERT_EQ(transport_.resend_requests.size(), 1U);
+  EXPECT_EQ(transport_.resend_requests[0].begin_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[0].end_sequence, 2U);
+
+  // Replay of the missing sequence completes the resend range.
+  manager_.OnSessionSequence(2, 13);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 2U);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kNormal);
+  EXPECT_FALSE(manager_.resend_in_flight());
+
+  // The redelivered live sequence then advances normally.
+  manager_.OnSessionSequence(3, 14);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 3U);
+}
+
+TEST_F(QuoteManagerRecoveryTest,
+       SequencedReportsReturnNotReadyWhileDisconnected) {
+  const std::uint64_t request_id = QuoteLive(Side::kBuy, 100, 10, 700, 1);
+  ASSERT_NE(request_id, 0U);
+  manager_.OnDisconnected(50);
+
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeAck(Side::kBuy, 700, request_id, 100, 10, 10, 60), 2, 60),
+            SeqStatus::kNotReady);
+  EXPECT_EQ(manager_.OnReject(
+                MakeReject(CmdType::kNewOrder, Side::kBuy, request_id, 0), 2,
+                60),
+            SeqStatus::kNotReady);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kLive);
+}
+
+TEST_F(QuoteManagerRecoveryTest, ZeroSequenceDelegatesToUnsequencedPath) {
+  const mm::QuoteUpdateResult quote =
+      manager_.UpdateQuotes(BidTarget(100, 10), 10);
+  ASSERT_TRUE(quote.sent_bid_new);
+  ASSERT_EQ(transport_.new_orders.size(), 1U);
+  const NewOrderMessage& order = transport_.new_orders.back();
+
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeAck(Side::kBuy, 700, order.request_id, 100, 10, 10, 10),
+                0, 10),
+            SeqStatus::kApplied);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 0U);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kLive);
+
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeAck(Side::kBuy, 999, 999, 100, 10, 10, 11), 0, 11),
+            SeqStatus::kIgnoredUnmatched);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 0U);
+}
+
+TEST_F(QuoteManagerRecoveryTest, TrackSequenceResendFailureKeepsBlocking) {
+  const std::uint64_t request_id = QuoteLive(Side::kBuy, 100, 10, 700, 1);
+  ASSERT_NE(request_id, 0U);
+
+  // Initial gap from kNormal with a failing transport still enters kResending
+  // and blocks quoting, leaving the range retryable.
+  transport_.accept_resend_requests = false;
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeFill(Side::kBuy, 700, request_id, 100, 10, 6, 20), 3, 20),
+            SeqStatus::kGapDetected);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  EXPECT_FALSE(manager_.IsReadyToQuote());
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+  ASSERT_EQ(transport_.resend_requests.size(), 1U);
+  EXPECT_EQ(transport_.resend_requests[0].begin_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[0].end_sequence, 2U);
+
+  const std::size_t new_before = transport_.new_orders.size();
+  const std::size_t cancel_before = transport_.cancel_orders.size();
+  const mm::QuoteUpdateResult blocked =
+      manager_.UpdateQuotes(BothTargets(99, 5, 102, 5), 21);
+  EXPECT_FALSE(blocked.sent_bid_new);
+  EXPECT_FALSE(blocked.sent_ask_new);
+  EXPECT_FALSE(blocked.sent_bid_cancel);
+  EXPECT_FALSE(blocked.sent_ask_cancel);
+  EXPECT_EQ(transport_.new_orders.size(), new_before);
+  EXPECT_EQ(transport_.cancel_orders.size(), cancel_before);
+
+  // Retry succeeds and starts an in-flight range of 2..2.
+  transport_.accept_resend_requests = true;
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeFill(Side::kBuy, 700, request_id, 100, 10, 6, 22), 3, 22),
+            SeqStatus::kGapDetected);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  EXPECT_TRUE(manager_.resend_in_flight());
+  ASSERT_EQ(transport_.resend_requests.size(), 2U);
+  EXPECT_EQ(transport_.resend_requests[1].begin_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[1].end_sequence, 2U);
+
+  // Widening the in-flight range fails: range widens to 2..4 and remains
+  // kResending after replaying only seq 2.
+  transport_.accept_resend_requests = false;
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeFill(Side::kBuy, 700, request_id, 100, 10, 6, 23), 5, 23),
+            SeqStatus::kGapDetected);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  ASSERT_EQ(transport_.resend_requests.size(), 3U);
+  EXPECT_EQ(transport_.resend_requests[2].begin_sequence, 2U);
+  EXPECT_EQ(transport_.resend_requests[2].end_sequence, 4U);
+
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeFill(Side::kBuy, 700, request_id, 100, 10, 6, 24), 2, 24),
+            SeqStatus::kApplied);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 2U);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  EXPECT_FALSE(manager_.IsReadyToQuote());
+}
+
+TEST_F(QuoteManagerRecoveryTest, ReconnectWithNoMissedSequencesGoesNormal) {
+  const std::uint64_t bid_request = QuoteLive(Side::kBuy, 100, 10, 700, 1);
+  ASSERT_NE(bid_request, 0U);
+  const std::uint64_t ask_request = QuoteLive(Side::kSell, 101, 10, 800, 2);
+  ASSERT_NE(ask_request, 0U);
+  ASSERT_EQ(manager_.last_inbound_sequence(), 2U);
+
+  // expected_end_sequence == last_inbound_sequence_.
+  manager_.OnDisconnected(50);
+  EXPECT_TRUE(manager_.OnReconnected(100, 2));
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kNormal);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  EXPECT_TRUE(manager_.IsReadyToQuote());
+  EXPECT_TRUE(transport_.resend_requests.empty());
+
+  // expected_end_sequence < last_inbound_sequence_.
+  manager_.OnDisconnected(110);
+  EXPECT_TRUE(manager_.OnReconnected(120, 1));
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kNormal);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  EXPECT_TRUE(manager_.IsReadyToQuote());
+  EXPECT_TRUE(transport_.resend_requests.empty());
+  EXPECT_EQ(manager_.last_inbound_sequence(), 2U);
+}
+
+TEST_F(QuoteManagerRecoveryTest, ZeroSequenceReturnsNotReadyWhileDisconnected) {
+  const mm::QuoteUpdateResult quote =
+      manager_.UpdateQuotes(BidTarget(100, 10), 10);
+  ASSERT_TRUE(quote.sent_bid_new);
+  ASSERT_EQ(transport_.new_orders.size(), 1U);
+  const std::uint64_t request_id = transport_.new_orders[0].request_id;
+
+  // Request withdrawal while kPendingNew, then disconnect.
+  const mm::QuoteUpdateResult withdraw =
+      manager_.UpdateQuotes(mm::QuoteTarget{}, 20);
+  EXPECT_FALSE(withdraw.sent_bid_cancel);
+  EXPECT_TRUE(manager_.slot(Side::kBuy).cancel_requested);
+  manager_.OnDisconnected(50);
+
+  EXPECT_EQ(manager_.OnExecReport(
+                MakeAck(Side::kBuy, 700, request_id, 100, 10, 10, 60), 0, 60),
+            SeqStatus::kNotReady);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kPendingNew);
+  EXPECT_EQ(manager_.slot(Side::kBuy).order_id, 0U);
+  EXPECT_TRUE(transport_.cancel_orders.empty());
+
+  EXPECT_EQ(manager_.OnReject(
+                MakeReject(CmdType::kNewOrder, Side::kBuy, request_id, 0), 0,
+                61),
+            SeqStatus::kNotReady);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kPendingNew);
+  EXPECT_EQ(manager_.slot(Side::kBuy).request_id, request_id);
+  EXPECT_TRUE(transport_.cancel_orders.empty());
+}
+
+TEST_F(QuoteManagerRecoveryTest,
+       CancelAllWhileDisconnectedPreservesCancelRequested) {
+  const mm::QuoteUpdateResult quote =
+      manager_.UpdateQuotes(BothTargets(100, 10, 101, 10), 10);
+  ASSERT_TRUE(quote.sent_bid_new);
+  ASSERT_TRUE(quote.sent_ask_new);
+  manager_.OnDisconnected(50);
+
+  const mm::QuoteUpdateResult cancel = manager_.CancelAll(60);
+  EXPECT_FALSE(cancel.sent_bid_cancel);
+  EXPECT_FALSE(cancel.sent_ask_cancel);
+  EXPECT_FALSE(cancel.sent_bid_new);
+  EXPECT_FALSE(cancel.sent_ask_new);
+  EXPECT_TRUE(transport_.cancel_orders.empty());
+  EXPECT_TRUE(manager_.slot(Side::kBuy).cancel_requested);
+  EXPECT_TRUE(manager_.slot(Side::kSell).cancel_requested);
+  EXPECT_EQ(manager_.slot(Side::kBuy).state, SlotState::kPendingNew);
+  EXPECT_EQ(manager_.slot(Side::kSell).state, SlotState::kPendingNew);
+}
+
+TEST_F(QuoteManagerRecoveryTest,
+       CompleteResendCancelSendFailurePreservesRetry) {
+  StubTransport transport;
+  mm::QuoteManager manager(
+      mm::QuoteManagerConfig{
+          .symbol_id = kSymbol,
+          .account_id = kAccount,
+          .session_id = kSession,
+          .cancel_open_on_complete = true,
+      },
+      transport);
+
+  const mm::QuoteUpdateResult quote =
+      manager.UpdateQuotes(BothTargets(100, 10, 101, 10), 10);
+  ASSERT_TRUE(quote.sent_bid_new);
+  ASSERT_TRUE(quote.sent_ask_new);
+  ASSERT_EQ(transport.new_orders.size(), 2U);
+  const std::uint64_t bid_request = transport.new_orders[0].request_id;
+  const std::uint64_t ask_request = transport.new_orders[1].request_id;
+  ASSERT_EQ(manager.OnExecReport(
+                MakeAck(Side::kBuy, 700, bid_request, 100, 10, 10, 10), 1, 10),
+            SeqStatus::kApplied);
+  ASSERT_EQ(manager.OnExecReport(
+                MakeAck(Side::kSell, 800, ask_request, 101, 10, 10, 10), 2, 10),
+            SeqStatus::kApplied);
+
+  manager.OnDisconnected(50);
+  ASSERT_TRUE(manager.OnReconnected(100, 0));
+  ASSERT_EQ(transport.resend_requests.size(), 1U);
+
+  transport.accept_cancel_orders = false;
+  manager.CompleteResend(110);
+  EXPECT_EQ(manager.recovery_state(), Recovery::kNormal);
+  EXPECT_FALSE(manager.resend_in_flight());
+  ASSERT_EQ(transport.cancel_orders.size(), 2U);
+  EXPECT_EQ(manager.slot(Side::kBuy).state, SlotState::kLive);
+  EXPECT_EQ(manager.slot(Side::kSell).state, SlotState::kLive);
+  EXPECT_TRUE(manager.slot(Side::kBuy).cancel_requested);
+  EXPECT_TRUE(manager.slot(Side::kSell).cancel_requested);
+
+  // Retry with matching target still cancels because cancel_requested is set.
+  transport.accept_cancel_orders = true;
+  const mm::QuoteUpdateResult retry =
+      manager.UpdateQuotes(BothTargets(100, 10, 101, 10), 120);
+  EXPECT_TRUE(retry.sent_bid_cancel);
+  EXPECT_TRUE(retry.sent_ask_cancel);
+  ASSERT_EQ(transport.cancel_orders.size(), 4U);
+  EXPECT_EQ(manager.slot(Side::kBuy).state, SlotState::kPendingCancel);
+  EXPECT_EQ(manager.slot(Side::kSell).state, SlotState::kPendingCancel);
+  EXPECT_FALSE(manager.slot(Side::kBuy).cancel_requested);
+  EXPECT_FALSE(manager.slot(Side::kSell).cancel_requested);
+}
+
+TEST_F(QuoteManagerRecoveryTest,
+       ContiguousUnmatchedReportAdvancesAndCompletesResend) {
+  ASSERT_EQ(manager_.last_inbound_sequence(), 0U);
+  const ExecReportMessage unmatched =
+      MakeAck(Side::kBuy, 999, 999, 100, 10, 10, 20);
+
+  // Gap at seq 3 requests replay of 1..2.
+  EXPECT_EQ(manager_.OnExecReport(unmatched, 3, 20), SeqStatus::kGapDetected);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+  EXPECT_TRUE(manager_.resend_in_flight());
+  ASSERT_EQ(transport_.resend_requests.size(), 1U);
+  EXPECT_EQ(transport_.resend_requests[0].begin_sequence, 1U);
+  EXPECT_EQ(transport_.resend_requests[0].end_sequence, 2U);
+
+  // Unmatched contiguous replay still advances the sequence counter.
+  EXPECT_EQ(manager_.OnExecReport(unmatched, 1, 21),
+            SeqStatus::kIgnoredUnmatched);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 1U);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kResending);
+
+  // Completing the bounded range with an unmatched report returns to kNormal.
+  EXPECT_EQ(manager_.OnExecReport(unmatched, 2, 22),
+            SeqStatus::kIgnoredUnmatched);
+  EXPECT_EQ(manager_.last_inbound_sequence(), 2U);
+  EXPECT_EQ(manager_.recovery_state(), Recovery::kNormal);
+  EXPECT_FALSE(manager_.resend_in_flight());
+  EXPECT_TRUE(manager_.IsReadyToQuote());
 }
 
 }  // namespace
