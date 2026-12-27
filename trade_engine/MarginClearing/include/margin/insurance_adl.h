@@ -17,6 +17,8 @@ namespace margin {
 //   sum(users.signed_qty) + insurance_fund.signed_qty == 0
 // can be checked. All arithmetic is exact Int128 with no floating point.
 class InsuranceFund {
+  friend class ClearingSnapshot;
+
  public:
   // Adds a positive injection to both wallet_balance_ and total_injected_.
   // Rejects amount <= 0 and any overflow, leaving state untouched.

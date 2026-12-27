@@ -55,6 +55,8 @@ struct FeeCalculator {
 // debit/credit elsewhere (e.g. isolated margin transfer, insurance fund
 // contribution, or funding settlement) so the combined legs conserve value.
 class AccountCashLedger {
+  friend class ClearingSnapshot;
+
  public:
   void EnsureAccount(AccountId account_id);
   [[nodiscard]] bool HasAccount(AccountId account_id) const noexcept;

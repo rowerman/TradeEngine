@@ -49,6 +49,7 @@ add_library(
     src/insurance_adl.cc
     src/clearing_auditor.cc
     src/settlement_cycle.cc
+    src/snapshot.cc
 )
 add_library(margin::clearing ALIAS margin_clearing)
 

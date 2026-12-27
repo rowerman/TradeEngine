@@ -78,6 +78,8 @@ struct FillResult {
 // - Failed calls leave positions_, symbol_accounts_, and account_symbols_
 //   untouched.
 class PositionLedger {
+  friend class ClearingSnapshot;
+
  public:
   [[nodiscard]] FillResult ApplyFill(
       AccountId account_id, SymbolId symbol_id, Qty fill_qty, Price fill_price,

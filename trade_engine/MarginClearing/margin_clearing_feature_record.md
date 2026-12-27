@@ -99,7 +99,7 @@
 - **文件位置**：`include/margin/settlement_cycle.h`、`src/settlement_cycle.cc`
 - **测试验收**：双模式日切均通过正确性校验。
 
-### [ ] F3.3 清算账本快照持久化与校验恢复
+### [x] F3.3 清算账本快照持久化与校验恢复
 
 - **目标**：二进制紧凑快照覆盖全部账户/仓位/保险基金/三池/累计出入金，附校验和防损坏恢复。
 - **文件位置**：`include/margin/snapshot.h`、`src/snapshot.cc`
