@@ -40,6 +40,7 @@ add_library(
   STATIC
     src/version.cc
     src/cash_ledger.cc
+    src/position_ledger.cc
 )
 add_library(margin::clearing ALIAS margin_clearing)
 

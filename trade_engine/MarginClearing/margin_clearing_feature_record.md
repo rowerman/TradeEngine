@@ -31,7 +31,7 @@
 - **文件位置**：`include/margin/cash_ledger.h`、`src/cash_ledger.cc`
 - **测试验收**：覆盖入金、出金不足拒单、手续费向上取整入 `fee_pool`。
 
-### [ ] F1.2 `PositionLedger`（净仓/双向、反手拆账与 `symbol -> accounts` 索引）
+### [x] F1.2 `PositionLedger`（净仓/双向、反手拆账与 `symbol -> accounts` 索引）
 
 - **目标**：精确处理加仓/减仓/全平/反手两步拆账；维护 `symbol_id -> affected_account_ids` 倒排索引支撑高效局部盯市。
 - **文件位置**：`include/margin/position_ledger.h`、`src/position_ledger.cc`
