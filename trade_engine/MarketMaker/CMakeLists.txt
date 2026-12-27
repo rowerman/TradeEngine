@@ -62,6 +62,7 @@ add_library(
     src/strategy_client.cc
     src/fair_value.cc
     src/as_pricer.cc
+    src/toxic_flow_detector.cc
 )
 add_library(mm::market_maker ALIAS market_maker)
 

@@ -71,7 +71,7 @@
 - **文件位置**：`src/as_pricer.cc`、`src/quote_manager.cc`
 - **测试验收**：注入连续成交与未结挂单双重压力，断言永不突破硬库存上限。
 
-### [ ] F2.4 毒流检测器（分离 OFI 与 TFI 指标）
+### [x] F2.4 毒流检测器（分离 OFI 与 TFI 指标）
 
 - **目标**：将最优档位量变化（`OFI`）与主动成交方向失衡（`TFI`）拆分为独立特征（避免同一笔成交重复计数），超阈值自动加宽价差或单边避险撤单。
 - **文件位置**：`include/mm/toxic_flow_detector.h`、`src/toxic_flow_detector.cc`
