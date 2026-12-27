@@ -98,7 +98,7 @@
 - **文件位置**：`include/surveillance/sha256.h`、`include/surveillance/audit_log.h`、`src/audit_log.cc`
 - **测试验收**：标准 SHA-256 向量 100% 一致；翻转任意 1 字节、删中间行、**删末尾行**均精准报错；模拟半截尾行重启安全续写。
 
-### [ ] F3.3 离线全量重扫 CLI（独立日志源 + 可选 `DeterministicReplayer` 适配）
+### [x] F3.3 离线全量重扫 CLI（独立日志源 + 可选 `DeterministicReplayer` 适配）
 
 - **目标**：默认读取独立录制的 `SurveillanceEvent` 二进制流进行全量重扫；在开启 `SURVEILLANCE_ENABLE_EVENT_BUS` 时注明对接实际类名 **`event_bus::DeterministicReplayer`**（结合 `BookReplayEngine` 重演补齐成交事件）。
 - **文件位置**：`tools/surveillance_scan_main.cc`

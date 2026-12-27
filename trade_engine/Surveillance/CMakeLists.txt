@@ -47,6 +47,8 @@ add_library(
     src/config.cc
     src/alert_dispatcher.cc
     src/audit_log.cc
+    src/event_log.cc
+    src/surveillance_pipeline.cc
     src/event_feed_adapter.cc
     src/window_state.cc
     src/detectors/spoofing_detector.cc
@@ -109,3 +111,16 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND BUILD_TESTING)
   find_package(GTest CONFIG REQUIRED)
   add_subdirectory(tests)
 endif()
+
+add_executable(te_surveillance_scan tools/surveillance_scan_main.cc)
+set_target_properties(te_surveillance_scan PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_features(te_surveillance_scan PRIVATE cxx_std_20)
+target_link_libraries(te_surveillance_scan PRIVATE surveillance::engine)
+target_compile_options(
+  te_surveillance_scan
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)
