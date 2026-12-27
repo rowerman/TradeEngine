@@ -31,7 +31,7 @@
 - **文件位置**：`include/mm/quote_manager.h`、`src/quote_manager.cc`
 - **测试验收**：注入 `kPendingCancel` 期间交叉新价、`kPendingNew` 撤单与 `CancelReject` 竞态，断言零交叉报价漏出。
 
-### [ ] F1.2 撤改滞回与优先级感知 `CancelRateThrottler`
+### [x] F1.2 撤改滞回与优先级感知 `CancelRateThrottler`
 
 - **目标**：最小改价阈值过滤 + 滑动窗口报撤比节流（对齐 `PretradeRisk`：`max_cancel_ratio_bps = 8000`、`min_cancel_ratio_samples = 10`）；**明确豁免 `KillSwitchGuard`、毒流避险与减仓撤单**。
 - **文件位置**：`include/mm/cancel_throttler.h`、`src/cancel_throttler.cc`
