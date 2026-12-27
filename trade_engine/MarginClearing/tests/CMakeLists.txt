@@ -35,3 +35,22 @@ add_margin_clearing_test(margin_clearing_settlement_cycle_test settlement_cycle_
 add_margin_clearing_test(margin_clearing_snapshot_test snapshot_test.cc)
 add_margin_clearing_test(margin_clearing_param_store_test param_store_test.cc)
 add_margin_clearing_test(margin_clearing_gap_liquidation_chaos_test gap_liquidation_chaos_test.cc)
+
+# Standalone throughput benchmark; intentionally not registered with CTest so
+# sanitizer test suites remain fast.
+add_executable(margin_clearing_mtm_bench bench/mtm_bench.cc)
+set_target_properties(margin_clearing_mtm_bench PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_features(margin_clearing_mtm_bench PRIVATE cxx_std_20)
+target_link_libraries(
+  margin_clearing_mtm_bench
+  PRIVATE
+    margin::clearing
+)
+target_compile_options(
+  margin_clearing_mtm_bench
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)

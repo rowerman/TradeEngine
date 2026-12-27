@@ -121,7 +121,7 @@
 - **文件位置**：`trade_engine/MarginClearing/tests/gap_liquidation_chaos_test.cc`
 - **测试验收**：结束后双重守恒差额严格为 0，零负可用余额、零死锁中间态。
 
-### [ ] F4.2 十万账户级 Mark-to-Market 吞吐基准
+### [x] F4.2 十万账户级 Mark-to-Market 吞吐基准
 
 - **目标**：Release `-O3` 测 100,000 账户全量重算与倒排索引局部重算耗时（ms/round）。
 - **文件位置**：`trade_engine/MarginClearing/tests/bench/mtm_bench.cc`
