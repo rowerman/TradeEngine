@@ -8,7 +8,7 @@
 
 ## Phase 0：工程脚手架、定点工具与合约规范
 
-### [ ] F0.1 初始化 `trade_engine/MarginClearing` CMake 工程
+### [x] F0.1 初始化 `trade_engine/MarginClearing` CMake 工程
 
 - **目标**：搭建 `margin_clearing`（`STATIC`，alias `margin::clearing`），`target_compile_features(... PUBLIC cxx_std_20)`，仅单向链接 **`trading_common::trading_common`** 与 **`common_ds::common_ds`**；配置 `-Wall -Wextra -Wpedantic -Werror` 及 ASan/UBSan 预设。
 - **文件位置**：`trade_engine/MarginClearing/CMakeLists.txt`、`include/margin/`、`src/`、`tests/`
