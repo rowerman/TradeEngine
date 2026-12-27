@@ -48,6 +48,7 @@ add_library(
     src/window_state.cc
     src/detectors/spoofing_detector.cc
     src/detectors/wash_trade_detector.cc
+    src/detectors/layering_detector.cc
 )
 add_library(surveillance::engine ALIAS surveillance_engine)
 

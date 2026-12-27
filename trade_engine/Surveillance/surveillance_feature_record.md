@@ -48,7 +48,7 @@
 - **文件位置**：`include/surveillance/detectors/wash_trade_detector.h`、`src/detectors/wash_trade_detector.cc`
 - **测试验收**：精准检出 A→B 与 B→A 循环互倒，无关联随机撮合零误报。
 
-### [ ] F1.4 `LayeringDetector`（分层虚假申报堆积）
+### [x] F1.4 `LayeringDetector`（分层虚假申报堆积）
 
 - **目标**：识别同账户同侧连续 ≥3 档分层大单挂单并在反向成交或价偏离后快速批量撤销。
 - **文件位置**：`include/surveillance/detectors/layering_detector.h`、`src/detectors/layering_detector.cc`
