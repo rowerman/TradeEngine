@@ -1,0 +1,23 @@
+include(GoogleTest)
+
+function(add_market_maker_test target source)
+  add_executable(${target} ${source})
+  target_compile_features(${target} PRIVATE cxx_std_20)
+  target_link_libraries(
+    ${target}
+    PRIVATE
+      mm::market_maker
+      GTest::gtest_main
+  )
+  target_compile_options(
+    ${target}
+    PRIVATE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Werror
+  )
+  gtest_discover_tests(${target})
+endfunction()
+
+add_market_maker_test(market_maker_smoke_test smoke_test.cc)
