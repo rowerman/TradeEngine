@@ -37,7 +37,7 @@
 - **文件位置**：`include/margin/position_ledger.h`、`src/position_ledger.cc`
 - **测试验收**：多空反手手算核对均价与已实现盈亏零误差；索引增删严格一致。
 
-### [ ] F1.3 `MarkPriceEngine`（防插针但不滞后真实指数跳空）
+### [x] F1.3 `MarkPriceEngine`（防插针但不滞后真实指数跳空）
 
 - **目标**：计算 `median(index_price, last_price, index_price + clamp(ewma_basis))`；**不对指数价自身做慢速单步限幅**（仅钳位基差与过滤孤立异常成交），避免真实 -35% 跳空延误强平。
 - **文件位置**：`include/margin/mark_price_engine.h`、`src/mark_price_engine.cc`
