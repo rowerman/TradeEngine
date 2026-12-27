@@ -29,6 +29,7 @@ TradeEngine/
 │   ├── MatchEngine/               # 核心撮合引擎（订单簿、集合竞价、分片、快照与 HA 租约）
 │   ├── PretradeRisk/              # 盘前风控网关（余额、涨跌停、价格笼子、频率、自成交等规则）
 │   ├── FeedHub/                   # 行情接入与聚合（L2 订单簿、K 线聚合、缺口检测与恢复）
+│   ├── MarketMaker/               # 策略 SDK 与 Avellaneda-Stoikov 做市引擎 mm::market_maker（C++20）
 │   ├── OmsLedger/                 # 订单管理系统与清算账本（状态机、幂等、异步持久化、EOD 对账）
 │   ├── event_bus/                 # 基于共享内存的定序事件总线与回放器
 │   ├── gateway/                   # 对外二进制网关（订单网关、行情网关、Drop-Copy、会话限流）
@@ -294,12 +295,18 @@ ctest --test-dir trade_engine/BacktestEngine/build/debug --output-on-failure
 # ctest --test-dir trade_engine/BacktestEngine/build/cross-check -R CrossCheck --output-on-failure
 # ./trade_engine/BacktestEngine/build/release/tests/backtest_bench
 
-# 11. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 11. 构建并测试策略 SDK 与做市引擎（mm::market_maker，支持 debug / asan-ubsan / tsan 预设）
+cmake -S trade_engine/MarketMaker -B trade_engine/MarketMaker/build/asan-ubsan --preset asan-ubsan
+cmake --build trade_engine/MarketMaker/build/asan-ubsan --parallel
+ctest --test-dir trade_engine/MarketMaker/build/asan-ubsan --output-on-failure
+./trade_engine/MarketMaker/build/asan-ubsan/tests/mm_param_bench
+
+# 12. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug
 
-# 12. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
+# 13. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
 #    -DBUILD_NET=ON                    -> 注册 te::net (common/net)
 #    -DBUILD_CORO=ON                   -> 注册 te::coro (common/coro)
 #    -DBUILD_TCMALLOC_LITE=ON          -> 注册 te::tcmalloc_lite（命名空间 te::mem，common/tcmalloc_lite）

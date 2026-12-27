@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **22 个演进批次**（合计 **365 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34` 以及 Batch 21 之后的文档提交 `87a587d`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）以及事件驱动量化回测引擎（`trade_engine/BacktestEngine`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **23 个演进批次**（合计 **382 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34`、Batch 21 之后的文档提交 `87a587d` 以及 Batch 22 之后的文档提交 `7de09ca`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）、事件驱动量化回测引擎（`trade_engine/BacktestEngine`）以及策略 SDK 与 Avellaneda-Stoikov 做市引擎（`trade_engine/MarketMaker`）的完整历程。
 
 ## 演进路线总览
 
@@ -27,6 +27,7 @@ flowchart LR
     B19 --> B20["Batch 20: common/rpc\n协程化异步 RPC 框架 (17)"]
     B20 --> B21["Batch 21: trade_engine/AlgoEngine\n算法交易与拆单引擎 (18)"]
     B21 --> B22["Batch 22: trade_engine/BacktestEngine\n事件驱动量化回测引擎 (18)"]
+    B22 --> B23["Batch 23: trade_engine/MarketMaker\n策略 SDK 与做市引擎 (17)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -53,7 +54,8 @@ flowchart LR
 | **Batch 20** | `common/rpc`（C++20 协程化异步 RPC 框架，F0.1–F4.4） | 2026-12-26 | 17 | `856caa0` → `c7ac284` |
 | **Batch 21** | `trade_engine/AlgoEngine`（算法交易与智能拆单引擎，F0.1–F4.4） | 2026-12-26 | 18 | `8ba4dd4` → `baf1f5c` |
 | **Batch 22** | `trade_engine/BacktestEngine`（事件驱动量化回测引擎，F0.1–F4.3 + P2 清理） | 2026-12-26 | 18 | `01079ad` → `a2b966a` |
-| **合计** | — | 2026-11-24 ~ 2026-12-26 | **365** | `a26864d` → `a2b966a` |
+| **Batch 23** | `trade_engine/MarketMaker`（策略 SDK 与 Avellaneda-Stoikov 做市引擎，F0.1–F4.3 + P2 收尾） | 2026-12-27 | 17 | `e58b9a9` → `a535ce0` |
+| **合计** | — | 2026-11-24 ~ 2026-12-27 | **382** | `a26864d` → `a535ce0` |
 
 ---
 
@@ -791,3 +793,41 @@ flowchart LR
 - **4 核 `ParameterSweep` 加速比（16 参数 × 20 万 tick）**：串行 `261.63 ms` → 4 线程 `67.62 ms`，加速比 **3.87×**，checksum 比特级一致。
 - **内存占用**：`sizeof(Event) = 376 B`，100 万事件数据集 **358.58 MiB**，Peak RSS **362.12 MiB**。
 - **验收状态**：Debug 与 ASan+UBSan 双预设均 **173/173 测试通过**（零警告、零内存/UB 告警）；TSan（`setarch -R`）`ParameterSweepTest` **8/8 通过**；可选 `matchcore::matchcore` 交叉一致性校验 `CrossCheckTest` **3/3 通过**（`trade_engine/MatchEngine/`、`FeedHub/`、`trading_common/` 零修改）。
+
+---
+
+## Batch 23：`trade_engine/MarketMaker` — 策略 SDK 与 Avellaneda-Stoikov 做市引擎（17 commits）
+
+基于 **C++20**、仅单向链接 `trading_common::trading_common` 与 `gateway::protocol`（`Threads::Threads` 为 `PRIVATE`，不反向修改 `gateway`/`FeedHub`/`MatchEngine`），围绕 **相对/bps 量纲 Avellaneda-Stoikov 定价**、**全非终态防自成交单槽位状态机**、**分离式 OFI/TFI 毒流检测**、**豁免节流的全局熔断器**、**多标的并发分片调度与含手续费净 PnL 核算** 以及 **非阻塞 POSIX TCP `LiveGatewayTransport`**，由 `qodercn`（`DeepSeek-Flash`）实现并经多轮独立 `Gemini Helium (High)` 审查与修复（严格遵守 >40% 上下文开新 session/子 Agent），完成 Phase 0–4 全部 16 个特性及残留 P2 清理（详见 [market_maker_technical_design.md](trade_engine/MarketMaker/market_maker_technical_design.md) 与 [market_maker_feature_record.md](trade_engine/MarketMaker/market_maker_feature_record.md)）。
+
+### Phase 0 — 工程脚手架、会话层与盘口镜像（2 commits）
+- `e58b9a9` (2026-12-27) `feat(mm): implement F0.1 MarketMaker CMake scaffold and smoke test`
+- `44b9951` (2026-12-27) `feat(mm): implement F0.2 IStrategyTransport and LocalBookMirror with global feed_seq and CRC32`
+
+### Phase 1 — 单槽位报价状态机、节流与 SDK 封装（4 commits）
+- `06680b6` (2026-12-27) `feat(mm): implement F1.1 QuoteManager single-slot state machine and STP`
+- `e2fc45f` (2026-12-27) `feat(mm): implement F1.2 CancelRateThrottler with hysteresis and exempt priorities`
+- `48c2bd3` (2026-12-27) `feat(mm): implement F1.3 order-channel sequence tracking and ResendRequest recovery`
+- `6d80125` (2026-12-27) `feat(mm): implement F1.4 StrategyClient lock-free IO/strategy decoupling`
+
+### Phase 2 — 相对量纲定价、库存与毒流检测（4 commits）
+- `0209b06` (2026-12-27) `feat(mm): implement F2.1 FairValueEstimator with dt-normalized variance EMA`
+- `c65483b` (2026-12-27) `feat(mm): implement F2.2 AvellanedaStoikovPricer with relative bps spread and directional rounding`
+- `41ea0f2` (2026-12-27) `feat(mm): implement F2.3 soft inventory taper and hard limit with in-flight qty`
+- `fc2642a` (2026-12-27) `feat(mm): implement F2.4 ToxicFlowDetector with separated OFI and TFI signals`
+
+### Phase 3 — 熔断、多标的与含手续费盈亏（3 commits）
+- `0e4ca36` (2026-12-27) `feat(mm): implement F3.1 KillSwitchGuard with throttler bypass and reject latch preservation`
+- `1315d17` (2026-12-27) `feat(mm): implement F3.3 PositionAndPnlTracker with fee-adjusted net PnL and uptime`
+- `7302aa4` (2026-12-27) `feat(mm): implement F3.2 MultiSymbolMarketMaker with session sequence recovery and global risk limits`
+
+### Phase 4 — 仿真对抗、网关回环联调、参数基准与 P2 收尾（4 commits）
+- `33d85be` (2026-12-27) `test(mm): implement F4.1 deterministic simulated counterparty and risk invariant tests`
+- `93df81c` (2026-12-27) `feat(mm): implement F4.2 LiveGatewayTransport and real gateway::protocol E2E tests`
+- `dafbe36` (2026-12-27) `bench(mm): implement F4.3 gamma and toxic-flow sensitivity benchmark report`
+- `a535ce0` (2026-12-27) `refactor(mm): apply remaining P2 safety guards and cleanup items across Phase 3-4`
+
+### 验证与基准摘要（`mm_param_bench`，ASan+UBSan）
+
+- **全量测试**：`trade_engine/MarketMaker/build/asan-ubsan`（`-Wall -Wextra -Wpedantic -Werror`）**206/206 测试通过**（5.49s），覆盖 10,000+ 笔回环 `gateway::protocol` 交互零自成交、零协议解码错误、零崩溃；断线 `ResendRequest` 恢复精确收敛；EOF 前最后一帧有效数据完整交付。
+- **参数敏感性对比（5,000 ticks/组，零 NaN/inf、零自成交）**：开启 OFI/TFI 毒流防御后，`max_drawdown` 从 `~32.87` 降至 `~23.88–24.20`，`gamma = 1.0, toxic_flow = ON` 取得最优 `net_pnl = 1068.0415`（OFF 时 `1015.0864`）。
