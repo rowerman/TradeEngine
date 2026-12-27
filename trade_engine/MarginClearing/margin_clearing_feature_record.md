@@ -49,7 +49,7 @@
 - **文件位置**：`include/margin/risk_tier.h`、`src/risk_tier.cc`
 - **测试验收**：构造 `IM <= MM` 或跳跃档位表验证拒载。
 
-### [ ] F1.5 `MarginCalculator`（Linear 逐仓/全仓、平仓费与不动点迭代）
+### [x] F1.5 `MarginCalculator`（Linear 逐仓/全仓、平仓费与不动点迭代）
 
 - **目标**：按 §3.2 冻结公式计算 IM/MM/风险度/`P_liq`/`P_bk`（含平仓手续费率 `f`、档位跃迁最多 8 次不动点迭代、多头低杠杆负值钳位 0）；强保证逐仓穿仓**绝不穿透**其他仓位/钱包余额。
 - **文件位置**：`include/margin/margin_calculator.h`、`src/margin_calculator.cc`
