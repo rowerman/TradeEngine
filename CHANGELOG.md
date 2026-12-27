@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **24 个演进批次**（合计 **399 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34`、Batch 21 之后的文档提交 `87a587d`、Batch 22 之后的文档提交 `7de09ca` 以及 Batch 23 与 Batch 24 之间的 `common_ds::DoubleBuffer` 内存序修复提交 `60af07b`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）、事件驱动量化回测引擎（`trade_engine/BacktestEngine`）、策略 SDK 与 Avellaneda-Stoikov 做市引擎（`trade_engine/MarketMaker`）以及保证金、实时风险度与多资产清算引擎（`trade_engine/MarginClearing`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **25 个演进批次**（合计 **416 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34`、Batch 21 之后的文档提交 `87a587d`、Batch 22 之后的文档提交 `7de09ca` 以及 Batch 23 与 Batch 24 之间的 `common_ds::DoubleBuffer` 内存序修复提交 `60af07b`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）、事件驱动量化回测引擎（`trade_engine/BacktestEngine`）、策略 SDK 与 Avellaneda-Stoikov 做市引擎（`trade_engine/MarketMaker`）、保证金、实时风险度与多资产清算引擎（`trade_engine/MarginClearing`）以及旁路异常交易监控与合规审计引擎（`trade_engine/Surveillance`）的完整历程。
 
 ## 演进路线总览
 
@@ -29,6 +29,7 @@ flowchart LR
     B21 --> B22["Batch 22: trade_engine/BacktestEngine\n事件驱动量化回测引擎 (18)"]
     B22 --> B23["Batch 23: trade_engine/MarketMaker\n策略 SDK 与做市引擎 (17)"]
     B23 --> B24["Batch 24: trade_engine/MarginClearing\n保证金与多资产清算引擎 (17)"]
+    B24 --> B25["Batch 25: trade_engine/Surveillance\n旁路监控与合规审计引擎 (17)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -57,7 +58,8 @@ flowchart LR
 | **Batch 22** | `trade_engine/BacktestEngine`（事件驱动量化回测引擎，F0.1–F4.3 + P2 清理） | 2026-12-26 | 18 | `01079ad` → `a2b966a` |
 | **Batch 23** | `trade_engine/MarketMaker`（策略 SDK 与 Avellaneda-Stoikov 做市引擎，F0.1–F4.3 + P2 收尾） | 2026-12-27 | 17 | `e58b9a9` → `a535ce0` |
 | **Batch 24** | `trade_engine/MarginClearing`（保证金、实时风险度与多资产清算引擎，F0.1–F4.3） | 2026-12-27 | 17 | `f9a6c60` → `a2bf0eb` |
-| **合计** | — | 2026-11-24 ~ 2026-12-27 | **399** | `a26864d` → `a2bf0eb` |
+| **Batch 25** | `trade_engine/Surveillance`（旁路异常交易监控与合规审计引擎，F0.1–F4.2 + P2 清理） | 2026-12-27 | 17 | `f5c13e8` → `08ee5c6` |
+| **合计** | — | 2026-11-24 ~ 2026-12-27 | **416** | `a26864d` → `08ee5c6` |
 
 ---
 
@@ -875,3 +877,42 @@ flowchart LR
 - **全量单元测试**：`debug`（1.35s）、`asan-ubsan`（5.94s）、`tsan`（6.61s）三套预设均 **229/229 测试通过**（`-Wall -Wextra -Wpedantic -Werror` 零警告）；`common_ds` Debug/TSan **11/11 通过**。
 - **10,000 账户 -35% 真实跳空混沌测试（F4.1）**：真实恶化成交触发 `kCancellingOrders -> kBankruptcyTakeover` 恶性跃迁，保险基金边界精确结算，ADL 严格按 `MarginCalculator::Calculate` 真实 `bankruptcy_price` 分组执行，结束后 `cash.delta == 0`、`dust_drift` 与 `pnl_sum` 均在 `±5,000` 个 `1e-8` 舍入残差界内、零负余额、零死锁中间态。
 - **十万账户级 MTM 吞吐（F4.2，10 合约、20 轮计时）**：全量刷新 **52.410 ms/round（1.91M accounts/sec）**；热点合约倒排索引局部刷新（5k 账户，5% 子集）**1.262 ms/round（3.96M accounts/sec，41.55×）**；`VmRSS / VmHWM` **45.81 MiB**。
+
+---
+
+## Batch 25：`trade_engine/Surveillance` — 旁路异常交易监控与合规审计引擎（17 commits）
+
+基于 **C++20**、仅单向链接 `trading_common::trading_common` 与 `common_ds::common_ds`（可选开关 `SURVEILLANCE_ENABLE_EVENT_BUS` 才引入 `event_bus`，核心库零 `MatchEngine` 传递依赖），严格遵守 **旁路零侵入、自研 `O(1)` 事件时间窗口（禁用 `common_ds::SlidingWindowCounter`）、全局内存硬上限 LRU、零依赖 SHA-256 链式摘要 + 独立防截断锚点** 约束，完成 Phase 0–4 全部 16 个特性及审查 P2 清理（详见 [surveillance_technical_design.md](trade_engine/Surveillance/surveillance_technical_design.md) 与 [surveillance_feature_record.md](trade_engine/Surveillance/surveillance_feature_record.md)）。
+
+### Phase 0 — 工程脚手架、契约与缺口感知适配器（3 commits）
+- `f5c13e8` (2026-12-27) `build(surveillance): initialize F0.1 CMake scaffold and smoke test`
+- `c04ef28` (2026-12-27) `feat(surveillance): add F0.2 event/alert contracts and sink interfaces`
+- `f1ec435` (2026-12-27) `feat(surveillance): implement F0.3 gap-aware EventFeedAdapter`
+
+### Phase 1 — `O(1)` 事件时间窗口与核心操纵检测器（4 commits）
+- `89855f6` (2026-12-27) `feat(surveillance): implement F1.1 EventTimeWindow and bounded LRU WindowStateIndex`
+- `7e49773` (2026-12-27) `feat(surveillance): implement F1.2 SpoofingDetector`
+- `48a8942` (2026-12-27) `feat(surveillance): implement F1.3 WashTradeDetector`
+- `cfbcf4c` (2026-12-27) `feat(surveillance): implement F1.4 LayeringDetector`
+
+### Phase 2 — 冲击监控、竞价异动与规则热更新（4 commits）
+- `a1a734a` (2026-12-27) `feat(surveillance): implement F2.1 MomentumIgnitionDetector`
+- `12da414` (2026-12-27) `feat(surveillance): implement F2.2 CancelRatioDetector`
+- `afb0969` (2026-12-27) `feat(surveillance): implement F2.3 AuctionDetector`
+- `eecafb3` (2026-12-27) `feat(surveillance): implement F2.4 DoubleBuffer dynamic config hot reload`
+
+### Phase 3 — 告警治理、SHA-256 防篡改审计与离线重扫（3 commits，`qodercn` + `Gemini Helium (High)` 双重审查）
+- `2b08dbd` (2026-12-27) `feat(surveillance): implement F3.1 AlertDispatcher with canonical cooldown and LRU cap`
+- `3ab06f5` (2026-12-27) `feat(surveillance): implement F3.2 AuditLogWriter with zero-dependency SHA-256 and anchor`
+- `1c4cd35` (2026-12-27) `feat(surveillance): implement F3.3 offline rescan CLI and deterministic pipeline`
+
+### Phase 4 — 剧本准确率验收、吞吐基准与 P2 清理（3 commits，`qodercn` + `Gemini Helium (High)` 双重审查）
+- `0744a9e` (2026-12-27) `test(surveillance): implement F4.1 6-scenario accuracy and 100k non-sterile noise test`
+- `c807710` (2026-12-27) `bench(surveillance): implement F4.2 Release -O3 throughput benchmark`
+- `08ee5c6` (2026-12-27) `refactor(surveillance): clean up Phase 3-4 P2 review items`
+
+### 验证与基准摘要（`surveillance_bench`，Release `-O3 -DNDEBUG`）
+
+- **全量单元测试**：`trade_engine/Surveillance/build/debug`（`-Wall -Wextra -Wpedantic -Werror` 零警告）**223/223 测试通过**。
+- **6 类操纵剧本 + 100k 真实良性噪声准确率（F4.1）**：检出率 **100%（6/6，隔离与时间交错混合均命中）**，误报 **0 / 100,000（0.000%）**；噪声流实测覆盖全部 6 类检测器前置门槛（`orders_ge_1000=462`、`orders_ge_500=906`、`bidirectional_pairs=2,412`、`max_orders_per_10s=79`、`max_cancel_ratio_10s=0.73`、`max_mid_swing_bps=494.7`、`auction_events=2,598`）。
+- **单核吞吐与零反压基准（F4.2，1,000,000 事件 + 50,000 预热）**：**953,623 events/sec**（≥ 300k 目标的 **3.18×**），单事件延迟 P50 **631 ns**、P95 **4,513 ns**、P99 **6,534 ns**、P99.9 **11,338 ns**，主动上下文切换 **0**；SPSC 环（容量 `65,536`）回绕测试 `0` 阻塞等待、平均发布 **11.88 ns**。

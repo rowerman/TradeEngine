@@ -32,6 +32,7 @@ TradeEngine/
 │   ├── MarginClearing/            # 保证金、实时风险度与多资产清算引擎 margin::clearing（C++20）
 │   ├── MarketMaker/               # 策略 SDK 与 Avellaneda-Stoikov 做市引擎 mm::market_maker（C++20）
 │   ├── OmsLedger/                 # 订单管理系统与清算账本（状态机、幂等、异步持久化、EOD 对账）
+│   ├── Surveillance/              # 旁路异常交易监控与合规审计引擎 surveillance::engine（C++20）
 │   ├── event_bus/                 # 基于共享内存的定序事件总线与回放器
 │   ├── gateway/                   # 对外二进制网关（订单网关、行情网关、Drop-Copy、会话限流）
 │   └── bridge/                    # 交易运行时编排、回放驱动、系统不变量审计与集成入口
@@ -315,12 +316,22 @@ ctest --test-dir trade_engine/MarginClearing/build/debug --output-on-failure
 # ctest --test-dir trade_engine/MarginClearing/build/tsan --output-on-failure
 # ./trade_engine/MarginClearing/build/release-bench/tests/margin_clearing_mtm_bench
 
-# 13. 使用根 preset 构建并测试交易引擎（bridge 集成）
+# 13. 构建并测试旁路异常交易监控与合规审计引擎（surveillance::engine，支持 debug / asan-ubsan / tsan 预设）
+cmake -S trade_engine/Surveillance -B trade_engine/Surveillance/build/debug --preset debug
+cmake --build trade_engine/Surveillance/build/debug --parallel
+ctest --test-dir trade_engine/Surveillance/build/debug --output-on-failure
+# 离线全量重扫 CLI 与 Release -O3 吞吐基准测试：
+# ./trade_engine/Surveillance/build/debug/te_surveillance_scan --help
+# cmake -S trade_engine/Surveillance -B trade_engine/Surveillance/build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG" -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+# cmake --build trade_engine/Surveillance/build/release --target surveillance_bench --parallel
+# ./trade_engine/Surveillance/build/release/tests/surveillance_bench
+
+# 14. 使用根 preset 构建并测试交易引擎（bridge 集成）
 cmake --preset debug
 cmake --build --preset debug --parallel
 ctest --preset debug
 
-# 14. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
+# 15. 在根构建中按需开启公共基础库开关（默认均为 OFF，不影响既有构建）
 #    -DBUILD_NET=ON                    -> 注册 te::net (common/net)
 #    -DBUILD_CORO=ON                   -> 注册 te::coro (common/coro)
 #    -DBUILD_TCMALLOC_LITE=ON          -> 注册 te::tcmalloc_lite（命名空间 te::mem，common/tcmalloc_lite）
