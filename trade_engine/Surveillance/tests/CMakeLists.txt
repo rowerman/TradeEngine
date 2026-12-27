@@ -36,3 +36,21 @@ add_surveillance_test(surveillance_auction_detector_test auction_detector_test.c
 add_surveillance_test(surveillance_audit_log_test audit_log_test.cc)
 add_surveillance_test(surveillance_offline_rescan_test offline_rescan_test.cc)
 add_surveillance_test(surveillance_scenario_accuracy_test scenario_accuracy_test.cc)
+
+add_executable(surveillance_bench bench/surveillance_bench.cc)
+set_target_properties(surveillance_bench PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_features(surveillance_bench PRIVATE cxx_std_20)
+target_link_libraries(
+  surveillance_bench
+  PRIVATE
+    surveillance::engine
+    Threads::Threads
+)
+target_compile_options(
+  surveillance_bench
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+)

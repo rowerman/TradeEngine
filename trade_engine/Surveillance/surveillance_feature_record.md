@@ -114,7 +114,7 @@
 - **文件位置**：`trade_engine/Surveillance/tests/scenario_accuracy_test.cc`
 - **测试验收**：**6 类操纵剧本检出率 = 100%，正常背景噪声误报率 < 0.1%**。
 
-### [ ] F4.2 旁路高吞吐基准测试
+### [x] F4.2 旁路高吞吐基准测试
 
 - **目标**：Release `-O3` 单核吞吐基准与上游无反压验证。
 - **文件位置**：`trade_engine/Surveillance/tests/bench/surveillance_bench.cc`
