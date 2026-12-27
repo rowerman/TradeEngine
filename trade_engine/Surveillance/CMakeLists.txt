@@ -44,6 +44,7 @@ add_library(
   surveillance_engine
   STATIC
     src/version.cc
+    src/event_feed_adapter.cc
 )
 add_library(surveillance::engine ALIAS surveillance_engine)
 

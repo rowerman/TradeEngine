@@ -20,7 +20,7 @@
 - **文件位置**：`include/surveillance/types.h`、`include/surveillance/event_adapter.h`
 - **测试验收**：校验结构体布局紧凑、`summary` 安全截断拷贝。
 
-### [ ] F0.3 `EventFeedAdapter`（`kOverrun` 缺口捕获与污染状态清理）
+### [x] F0.3 `EventFeedAdapter`（`kOverrun` 缺口捕获与污染状态清理）
 
 - **目标**：对接只读独立日志源及可选 `event_bus::ShmSubscriber`；入口先校验 `sub.valid()`，调用 `TryRead()` 前先缓存 **`prev_seq = sub.read_seq()`**，检测 `kOverrun` 且 `new_seq > prev_seq` 时发出 `[prev_seq+1, new_seq]` 的 `kSurveillanceGap` 并触发活跃单清空重预热。
 - **文件位置**：`include/surveillance/event_feed_adapter.h`、`src/event_feed_adapter.cc`
