@@ -14,7 +14,7 @@
 - **文件位置**：`trade_engine/Surveillance/CMakeLists.txt`、`include/surveillance/`、`src/`、`tools/`、`tests/`
 - **测试验收**：核心库不链接 `MatchEngine` 独立构建通过 `smoke_test`。
 
-### [ ] F0.2 契约定义（含 `kSurveillanceGap` 与 `suppressed_count`）
+### [x] F0.2 契约定义（含 `kSurveillanceGap` 与 `suppressed_count`）
 
 - **目标**：冻结 `SurveillanceEvent`、`RuleKind`（含 `kSurveillanceGap`）、`Severity`、`AlertEvent`（含 `suppressed_count` 字段）与 `ISurveillanceSink`。
 - **文件位置**：`include/surveillance/types.h`、`include/surveillance/event_adapter.h`

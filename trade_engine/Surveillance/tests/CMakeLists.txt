@@ -21,3 +21,4 @@ function(add_surveillance_test target source)
 endfunction()
 
 add_surveillance_test(surveillance_smoke_test smoke_test.cc)
+add_surveillance_test(surveillance_types_test types_test.cc)
