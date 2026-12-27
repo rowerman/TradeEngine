@@ -35,6 +35,7 @@ add_market_maker_test(market_maker_sim_mm_test sim_mm_test.cc)
 add_market_maker_test(market_maker_gateway_mm_e2e_test integration/gateway_mm_e2e_test.cc)
 
 add_executable(mm_param_bench bench/mm_param_bench.cc)
+set_target_properties(mm_param_bench PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_features(mm_param_bench PRIVATE cxx_std_20)
 target_link_libraries(mm_param_bench PRIVATE mm::market_maker)
 target_compile_options(

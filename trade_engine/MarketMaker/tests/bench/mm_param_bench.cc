@@ -489,9 +489,10 @@ ConfigResult RunConfig(double gamma, bool toxic_on,
   result.ns_per_tick =
       static_cast<double>(decision_ns) / static_cast<double>(kTicks);
 
-  self_trade_ok = exchange.self_crosses == 0;
-  if (!self_trade_ok || exchange.invalid_orders != 0 ||
-      exchange.unmatched_cancels != 0) {
+  self_trade_ok = exchange.self_crosses == 0 &&
+                  exchange.invalid_orders == 0 &&
+                  exchange.unmatched_cancels == 0;
+  if (!self_trade_ok) {
     std::cerr << "invariant violation: self_crosses=" << exchange.self_crosses
               << " invalid_orders=" << exchange.invalid_orders
               << " unmatched_cancels=" << exchange.unmatched_cancels

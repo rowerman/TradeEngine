@@ -75,6 +75,9 @@ class MultiSymbolMarketMaker {
 
   [[nodiscard]] QuoteUpdateResult StepSymbol(
       trading::SymbolId symbol_id, std::uint64_t now_ns);
+  // Evaluates global kill switch and steps all symbols in insertion order.
+  // Returns the number of symbols stepped, or the number of symbols canceled
+  // if the kill switch trips before or during the pass.
   std::size_t StepAll(std::uint64_t now_ns);
   std::size_t CancelAllSymbols(std::uint64_t now_ns);
   bool TripKillSwitch(std::uint64_t now_ns);

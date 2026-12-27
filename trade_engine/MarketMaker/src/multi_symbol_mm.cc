@@ -482,7 +482,8 @@ QuoteUpdateResult MultiSymbolMarketMaker::StepSymbol(
 
   bool bid_suppressed_by_notional = false;
   bool ask_suppressed_by_notional = false;
-  if (config_.max_total_notional > 0.0) {
+  if (std::isfinite(config_.max_total_notional) &&
+      config_.max_total_notional > 0.0) {
     double total_notional = TotalCommittedNotional();
     const trading::Qty position = ctx->pnl_tracker.position();
     const double abs_position =

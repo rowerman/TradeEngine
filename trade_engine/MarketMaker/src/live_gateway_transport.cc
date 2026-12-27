@@ -398,9 +398,16 @@ bool LiveGatewayTransport::QueueOrderFrame(
   if (order_.state != ChannelState::kConnected || order_.fd < 0) {
     return false;
   }
-  const std::size_t pending = order_.tx.size() - order_.tx_offset;
+  std::size_t pending = order_.tx.size() - order_.tx_offset;
   if (pending + frame.size > kMaxTxBufferBytes) {
-    return false;
+    if (!FlushChannel(order_, true) ||
+        order_.state != ChannelState::kConnected) {
+      return false;
+    }
+    pending = order_.tx.size() - order_.tx_offset;
+    if (pending + frame.size > kMaxTxBufferBytes) {
+      return false;
+    }
   }
   order_.tx.insert(
       order_.tx.end(), frame.bytes.begin(),
@@ -426,6 +433,8 @@ bool LiveGatewayTransport::SendOrderMessage(
   if (!QueueOrderFrame(encoded.frame)) {
     return false;
   }
+  // Note: under EAGAIN partial writes the frame stays queued in order_.tx and
+  // order_tx_sequence_ advances; disconnecting before draining clears order_.tx.
   order_tx_sequence_ = sequence;
   ++stats_.order_frames_sent;
   return true;

@@ -181,7 +181,9 @@ double PositionAndPnlTracker::UnrealizedPnl() const noexcept {
   if (position_ == 0 || mark_price_ <= 0.0) {
     return 0.0;
   }
-  return (mark_price_ - avg_entry_price_) * static_cast<double>(position_);
+  const double unrealized =
+      (mark_price_ - avg_entry_price_) * static_cast<double>(position_);
+  return std::isfinite(unrealized) ? unrealized : 0.0;
 }
 
 double PositionAndPnlTracker::ComputeUptimeRatio() const noexcept {
