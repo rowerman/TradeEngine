@@ -92,7 +92,7 @@
 - **文件位置**：`include/surveillance/alert_dispatcher.h`、`src/alert_dispatcher.cc`
 - **测试验收**：A↔B 与 A↔C 对倒不互相吞并；1 秒 500 次违规输出准确 `suppressed_count == 499`（或精确汇总值）。
 
-### [ ] F3.2 `AuditLogWriter`（唯一锁定零依赖 SHA-256 + 尾部防截断锚点）
+### [x] F3.2 `AuditLogWriter`（唯一锁定零依赖 SHA-256 + 尾部防截断锚点）
 
 - **目标**：严禁使用 FNV64；内置零依赖 **SHA-256**（过 FIPS/RFC 标准测试向量），实现文件头 Genesis digest、链式记录、**原子写独立锚点文件持久化 `(record_count, last_digest)`（防删尾行或伪造同条数尾行）** 与重启续写恢复（区分崩溃领先 vs 篡改落后/摘要错）。
 - **文件位置**：`include/surveillance/sha256.h`、`include/surveillance/audit_log.h`、`src/audit_log.cc`

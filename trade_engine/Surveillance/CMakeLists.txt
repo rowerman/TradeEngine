@@ -46,6 +46,7 @@ add_library(
     src/version.cc
     src/config.cc
     src/alert_dispatcher.cc
+    src/audit_log.cc
     src/event_feed_adapter.cc
     src/window_state.cc
     src/detectors/spoofing_detector.cc
