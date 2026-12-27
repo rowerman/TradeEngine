@@ -42,7 +42,7 @@
 - **文件位置**：`include/surveillance/detectors/spoofing_detector.h`、`src/detectors/spoofing_detector.cc`
 - **测试验收**：精准命中典型幌骗剧本；正常小额做市报价撤单零误报。
 
-### [ ] F1.3 `WashTradeDetector`（规范化无序账户对与关联组）
+### [x] F1.3 `WashTradeDetector`（规范化无序账户对与关联组）
 
 - **目标**：使用 `{min(a,b), max(a,b)}` 检测同账户自成交及关联账户组（Beneficial Owner Group）双向互倒成交占比。
 - **文件位置**：`include/surveillance/detectors/wash_trade_detector.h`、`src/detectors/wash_trade_detector.cc`
