@@ -30,7 +30,7 @@
 
 ## Phase 1：O(1) 事件时间窗口与核心操纵检测器
 
-### [ ] F1.1 `EventTimeWindow` 与全局有界 `WindowStateIndex`（LRU）
+### [x] F1.1 `EventTimeWindow` 与全局有界 `WindowStateIndex`（LRU）
 
 - **目标**：**严禁复用 `common_ds::SlidingWindowCounter`**；自研基于 `event_ts_ns` 的 O(1) 滑动事件队列（保留 ns 精度）；对账户/标的/规范化无序账户对 **`{min(a,b), max(a,b)}`** 及 `order_id -> submit_ts_ns` 均施加**全局总条目硬上限 + LRU 淘汰**。
 - **文件位置**：`include/surveillance/event_time_window.h`、`include/surveillance/window_state.h`、`src/window_state.cc`
