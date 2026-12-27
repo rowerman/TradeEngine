@@ -45,6 +45,7 @@ add_library(
     src/risk_tier.cc
     src/margin_calculator.cc
     src/funding_settler.cc
+    src/liquidation_engine.cc
 )
 add_library(margin::clearing ALIAS margin_clearing)
 

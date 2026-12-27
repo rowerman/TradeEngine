@@ -93,18 +93,35 @@ FillResult PositionLedger::ApplyFill(AccountId account_id, SymbolId symbol_id,
 
     auto [pos_it, inserted] = positions_.try_emplace(key, position);
     (void)inserted;
-    bool created_bucket = false;
-    auto bucket_it = symbol_accounts_.end();
+    bool created_symbol_bucket = false;
+    auto symbol_bucket_it = symbol_accounts_.end();
+    bool symbol_indexed = false;
+    bool created_account_bucket = false;
+    auto account_bucket_it = account_symbols_.end();
     try {
-      bucket_it = symbol_accounts_.find(symbol_id);
-      if (bucket_it == symbol_accounts_.end()) {
-        bucket_it = symbol_accounts_.try_emplace(symbol_id).first;
-        created_bucket = true;
+      symbol_bucket_it = symbol_accounts_.find(symbol_id);
+      if (symbol_bucket_it == symbol_accounts_.end()) {
+        symbol_bucket_it = symbol_accounts_.try_emplace(symbol_id).first;
+        created_symbol_bucket = true;
       }
-      bucket_it->second.insert(account_id);
+      symbol_bucket_it->second.insert(account_id);
+      symbol_indexed = true;
+
+      account_bucket_it = account_symbols_.find(account_id);
+      if (account_bucket_it == account_symbols_.end()) {
+        account_bucket_it = account_symbols_.try_emplace(account_id).first;
+        created_account_bucket = true;
+      }
+      account_bucket_it->second.insert(symbol_id);
     } catch (...) {
-      if (created_bucket) {
-        symbol_accounts_.erase(bucket_it);
+      if (created_account_bucket) {
+        account_symbols_.erase(account_bucket_it);
+      }
+      if (symbol_indexed) {
+        symbol_bucket_it->second.erase(account_id);
+      }
+      if (created_symbol_bucket) {
+        symbol_accounts_.erase(symbol_bucket_it);
       }
       positions_.erase(pos_it);
       throw;
@@ -214,6 +231,13 @@ FillResult PositionLedger::ApplyFill(AccountId account_id, SymbolId symbol_id,
         symbol_accounts_.erase(bucket_it);
       }
     }
+    const auto account_bucket_it = account_symbols_.find(account_id);
+    if (account_bucket_it != account_symbols_.end()) {
+      account_bucket_it->second.erase(symbol_id);
+      if (account_bucket_it->second.empty()) {
+        account_symbols_.erase(account_bucket_it);
+      }
+    }
     result.closed_abs_qty = closed_abs_qty;
     result.realized_pnl = realized_pnl;
     result.position_closed = true;
@@ -255,6 +279,13 @@ const std::unordered_set<AccountId>& PositionLedger::AffectedAccounts(
   static const std::unordered_set<AccountId> kEmpty;
   const auto it = symbol_accounts_.find(symbol_id);
   return it == symbol_accounts_.end() ? kEmpty : it->second;
+}
+
+const std::unordered_set<SymbolId>& PositionLedger::AccountSymbols(
+    AccountId account_id) const noexcept {
+  static const std::unordered_set<SymbolId> kEmpty;
+  const auto it = account_symbols_.find(account_id);
+  return it == account_symbols_.end() ? kEmpty : it->second;
 }
 
 Int128 PositionLedger::SumSignedQty(SymbolId symbol_id) const noexcept {

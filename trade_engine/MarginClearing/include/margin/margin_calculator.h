@@ -45,6 +45,19 @@ class MarginCalculator {
  public:
   static constexpr std::uint8_t kMaxLiqIterations = 8;
 
+  struct PositionValuation {
+    MarginCalcStatus status{MarginCalcStatus::kOk};
+    Amount unrealized_pnl{0};
+    Amount maint_margin{0};
+    Amount close_fee{0};
+  };
+
+  // Lightweight mark-to-market valuation without liquidation/bankruptcy
+  // price iteration.
+  [[nodiscard]] static PositionValuation EvaluatePosition(
+      const Position& position, Price mark_price, Amount contract_multiplier,
+      const RiskTierTable& tier_table) noexcept;
+
   // Linear contract metrics. available_equity_w is the isolated margin for
   // isolated positions, or the cross available equity computed by
   // ComputeCrossAvailableEquity for cross positions. leverage == 0 selects

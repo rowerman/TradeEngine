@@ -936,6 +936,9 @@ TEST(PositionLedgerTest, PositionsAndSymbolAccountsReflectStateAndReopen) {
   EXPECT_EQ(pos_it->second.signed_qty, 3);
   EXPECT_EQ(pos_it->second.entry_price, entry);
   EXPECT_EQ(pos_it->second.isolated_margin, margin);
+  ASSERT_EQ(ledger.AccountSymbols(1).size(), 1u);
+  EXPECT_TRUE(ledger.AccountSymbols(1).contains(5));
+  EXPECT_TRUE(ledger.AffectedAccounts(5).contains(1));
 
   ASSERT_EQ(ledger.SymbolAccounts().size(), 1u);
   const auto bucket_it = ledger.SymbolAccounts().find(5);
@@ -952,6 +955,7 @@ TEST(PositionLedgerTest, PositionsAndSymbolAccountsReflectStateAndReopen) {
   EXPECT_TRUE(ledger.SymbolAccounts().empty());
   EXPECT_EQ(ledger.FindPosition(1, 5), nullptr);
   EXPECT_TRUE(ledger.AffectedAccounts(5).empty());
+  EXPECT_TRUE(ledger.AccountSymbols(1).empty());
 
   // Reopening the closed symbol creates a fresh position with zero margin and
   // recreates the symbol -> account index bucket.
@@ -973,6 +977,69 @@ TEST(PositionLedgerTest, PositionsAndSymbolAccountsReflectStateAndReopen) {
   ASSERT_NE(reopened_bucket, ledger.SymbolAccounts().end());
   EXPECT_EQ(reopened_bucket->second.size(), 1u);
   EXPECT_TRUE(reopened_bucket->second.contains(1));
+  ASSERT_EQ(ledger.AccountSymbols(1).size(), 1u);
+  EXPECT_TRUE(ledger.AccountSymbols(1).contains(5));
+}
+
+TEST(PositionLedgerTest, AccountSymbolsTracksAffectedAccountsSymmetrically) {
+  PositionLedger ledger;
+  const Price entry = 100 * kClearingScale;
+
+  EXPECT_TRUE(ledger.AccountSymbols(1).empty());
+  EXPECT_TRUE(ledger.AccountSymbols(999).empty());
+
+  ASSERT_EQ(ledger.ApplyFill(1, 5, 2, entry, kClearingScale).status,
+            PositionStatus::kOk);
+  ASSERT_EQ(ledger.ApplyFill(1, 6, 1, entry, kClearingScale).status,
+            PositionStatus::kOk);
+  ASSERT_EQ(ledger.ApplyFill(2, 5, 3, entry, kClearingScale).status,
+            PositionStatus::kOk);
+
+  ASSERT_EQ(ledger.AccountSymbols(1).size(), 2u);
+  EXPECT_TRUE(ledger.AccountSymbols(1).contains(5));
+  EXPECT_TRUE(ledger.AccountSymbols(1).contains(6));
+  ASSERT_EQ(ledger.AccountSymbols(2).size(), 1u);
+  EXPECT_TRUE(ledger.AccountSymbols(2).contains(5));
+  EXPECT_TRUE(ledger.AffectedAccounts(5).contains(1));
+  EXPECT_TRUE(ledger.AffectedAccounts(5).contains(2));
+  EXPECT_TRUE(ledger.AffectedAccounts(6).contains(1));
+
+  // Closing account 1's symbol 5 removes only that reverse-index entry.
+  const FillResult close_five =
+      ledger.ApplyFill(1, 5, -2, entry, kClearingScale);
+  ASSERT_EQ(close_five.status, PositionStatus::kOk);
+  EXPECT_TRUE(close_five.position_closed);
+  EXPECT_FALSE(ledger.AccountSymbols(1).contains(5));
+  ASSERT_EQ(ledger.AccountSymbols(1).size(), 1u);
+  EXPECT_TRUE(ledger.AccountSymbols(1).contains(6));
+  EXPECT_FALSE(ledger.AffectedAccounts(5).contains(1));
+  EXPECT_TRUE(ledger.AffectedAccounts(5).contains(2));
+
+  // Closing account 1's last position empties its account_symbols_ bucket.
+  const FillResult close_six =
+      ledger.ApplyFill(1, 6, -1, entry, kClearingScale);
+  ASSERT_EQ(close_six.status, PositionStatus::kOk);
+  EXPECT_TRUE(close_six.position_closed);
+  EXPECT_TRUE(ledger.AccountSymbols(1).empty());
+  EXPECT_TRUE(ledger.AffectedAccounts(6).empty());
+
+  // Reopening restores both directions of the index consistently.
+  ASSERT_EQ(ledger.ApplyFill(1, 5, 4, entry, kClearingScale).status,
+            PositionStatus::kOk);
+  ASSERT_EQ(ledger.AccountSymbols(1).size(), 1u);
+  EXPECT_TRUE(ledger.AccountSymbols(1).contains(5));
+  EXPECT_TRUE(ledger.AffectedAccounts(5).contains(1));
+  EXPECT_TRUE(ledger.AffectedAccounts(5).contains(2));
+
+  // Closing all positions leaves both indexes empty.
+  ASSERT_EQ(ledger.ApplyFill(1, 5, -4, entry, kClearingScale).status,
+            PositionStatus::kOk);
+  ASSERT_EQ(ledger.ApplyFill(2, 5, -3, entry, kClearingScale).status,
+            PositionStatus::kOk);
+  EXPECT_TRUE(ledger.AccountSymbols(1).empty());
+  EXPECT_TRUE(ledger.AccountSymbols(2).empty());
+  EXPECT_TRUE(ledger.AffectedAccounts(5).empty());
+  EXPECT_TRUE(ledger.SymbolAccounts().empty());
 }
 
 TEST(PositionLedgerTest, Int64MinWithInt64MaxFillLeavesMinusOne) {

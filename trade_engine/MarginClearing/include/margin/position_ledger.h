@@ -63,7 +63,8 @@ struct FillResult {
 };
 
 // Net-position ledger keyed by (account_id, symbol_id) with a
-// symbol_id -> active account inverted index for targeted mark-to-market.
+// symbol_id -> active account inverted index for targeted mark-to-market and
+// a reverse account_id -> active symbol index for per-account scans.
 //
 // Fill semantics (all arithmetic uses checked Int128 math, no floating point):
 // - Same direction: weighted average entry price, rounded up for longs and
@@ -74,7 +75,8 @@ struct FillResult {
 //   is closed at fill_price (realized PnL as above) and a new leg is opened at
 //   fill_price. The existing isolated_margin is preserved because this ledger
 //   does not move cash; collateral adjustments belong to the margin layer.
-// - Failed calls leave positions_ and symbol_accounts_ untouched.
+// - Failed calls leave positions_, symbol_accounts_, and account_symbols_
+//   untouched.
 class PositionLedger {
  public:
   [[nodiscard]] FillResult ApplyFill(
@@ -90,6 +92,13 @@ class PositionLedger {
   // especially full closes that erase empty buckets.
   [[nodiscard]] const std::unordered_set<AccountId>& AffectedAccounts(
       SymbolId symbol_id) const noexcept;
+
+  // Returns the set of active symbols held by account_id, or an empty set
+  // when the account has no open positions.
+  // The returned const reference is invalidated by mutating ApplyFill calls,
+  // especially full closes that erase empty buckets.
+  [[nodiscard]] const std::unordered_set<SymbolId>& AccountSymbols(
+      AccountId account_id) const noexcept;
 
   [[nodiscard]] Int128 SumSignedQty(SymbolId symbol_id) const noexcept;
 
@@ -120,6 +129,7 @@ class PositionLedger {
  private:
   std::unordered_map<PositionKey, Position, PositionKeyHash> positions_;
   std::unordered_map<SymbolId, std::unordered_set<AccountId>> symbol_accounts_;
+  std::unordered_map<AccountId, std::unordered_set<SymbolId>> account_symbols_;
 };
 
 }  // namespace margin

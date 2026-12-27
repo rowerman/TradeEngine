@@ -187,6 +187,24 @@ constexpr Int128 kInt64Max = static_cast<Int128>(std::numeric_limits<Amount>::ma
 
 }  // namespace
 
+MarginCalculator::PositionValuation MarginCalculator::EvaluatePosition(
+    const Position& position, Price mark_price, Amount contract_multiplier,
+    const RiskTierTable& tier_table) noexcept {
+  PositionValuation valuation;
+  Amount upnl = 0;
+  Amount mm = 0;
+  Amount close_fee = 0;
+  valuation.status = ComputePositionValuation(
+      position, mark_price, contract_multiplier, tier_table, upnl, mm,
+      close_fee);
+  if (valuation.status == MarginCalcStatus::kOk) {
+    valuation.unrealized_pnl = upnl;
+    valuation.maint_margin = mm;
+    valuation.close_fee = close_fee;
+  }
+  return valuation;
+}
+
 MarginMetrics MarginCalculator::Calculate(
     const Position& position, Price mark_price, Amount contract_multiplier,
     Amount available_equity_w, const RiskTierTable& tier_table,

@@ -65,13 +65,13 @@
 - **文件位置**：`include/margin/funding_settler.h`、`src/funding_settler.cc`
 - **测试验收**：1,000 个随机多空账户结算后验证 `sum(user_funding) + dust_pool == 0` 精确零误差。
 
-### [ ] F2.2 基于倒排索引的风险度分级扫描
+### [x] F2.2 基于倒排索引的风险度分级扫描
 
 - **目标**：利用 `symbol_id -> affected_account_ids` 精准重算受影响账户（含全仓关联多合约账户），产出预警/强平列表。
 - **文件位置**：`src/liquidation_engine.cc`
 - **测试验收**：混合盈利/预警/爆仓账户精准筛选，无关联账户零冗余重算。
 
-### [ ] F2.3 `LiquidationEngine`（支持撤单期风险恶化恶性跃迁）
+### [x] F2.3 `LiquidationEngine`（支持撤单期风险恶化恶性跃迁）
 
 - **目标**：实现预警→撤挂单→分级减仓→保险基金接管 FSM；**`kCancellingOrders` 期间挂单成交恶化允许直跳分级减仓/接管**；强平态禁新开仓；反弹可从预警恢复。
 - **文件位置**：`include/margin/liquidation_engine.h`、`src/liquidation_engine.cc`
