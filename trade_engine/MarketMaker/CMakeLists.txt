@@ -65,6 +65,7 @@ add_library(
     src/toxic_flow_detector.cc
     src/kill_switch.cc
     src/pnl_tracker.cc
+    src/multi_symbol_mm.cc
 )
 add_library(mm::market_maker ALIAS market_maker)
 

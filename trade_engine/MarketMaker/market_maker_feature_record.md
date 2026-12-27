@@ -87,7 +87,7 @@
 - **文件位置**：`include/mm/kill_switch.h`、`src/kill_switch.cc`
 - **测试验收**：四类异常触发后 1 个事件周期内发出全部撤单且阻止新单。
 
-### [ ] F3.2 多标的并发做市调度器（`MultiSymbolMarketMaker`）
+### [x] F3.2 多标的并发做市调度器（`MultiSymbolMarketMaker`）
 
 - **目标**：单线程分片调度多标的独立定价与状态机，共享全局资金与总亏损熔断。
 - **文件位置**：`include/mm/multi_symbol_mm.h`、`src/multi_symbol_mm.cc`
