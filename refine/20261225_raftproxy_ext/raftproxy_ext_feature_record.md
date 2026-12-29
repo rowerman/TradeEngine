@@ -2,26 +2,26 @@
 
 本清单将 `refine/20261225_raftproxy_ext` 拆分为 **5 个阶段（Phase 0–4）、18 个细粒度 Feature**，严格限定在既有 **`raft_storage/RaftProxy`（C++20）** 内部演进（复用已落地的 `common/net` 与 `common/coro`），遵守 **零改动 `RaftKV`/`RaftPD`/`common/*`、默认 `OFF` 开关安全接入** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；当前全部特性仍为待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）已完成并通过 `Gemini Helium (High)` 审查合入**，Phase 1–4 待开发（`[ ]`）。
 
 ---
 
 ## Phase 0：解耦分帧、可选开关与管理面骨架
 
-### [ ] F0.1 `RespParser` 解耦 `raftkv::Buffer` 与收紧默认限制
+### [x] F0.1 `RespParser` 解耦 `raftkv::Buffer` 与收紧默认限制
 
 - **目标**：新增接受 `std::string_view` + 返回已消费字节数的零拷贝解析核心（保留 `raftkv::Buffer*` 兼容重载），避免前端在 `te::net::Buffer` 与 `raftkv::Buffer` 间双倍拷贝；将默认 `max_bulk_string_bytes` 从 `512 MB` 收紧至可配置安全值（如 `16 MiB`）。
 - **文件位置**：`raft_storage/RaftProxy/include/raftproxy/protocol/resp_parser.h`、`src/protocol/resp_parser.cc`
 - **测试验收**：零拷贝 `string_view` 与 `raftkv::Buffer` 两种入口解析一致性 100%，超大 Bulk 声明立即报错拒断。
 
-### [ ] F0.2 `RAFTPROXY_USE_TE_NET` 开关、Sanitizer 传播与双 Loop 桥接
+### [x] F0.2 `RAFTPROXY_USE_TE_NET` 开关、Sanitizer 传播与双 Loop 桥接
 
 - **目标**：在 `RaftProxy/CMakeLists.txt` 新增默认 `OFF` 开关（仿照 `te::coro` save/restore `TE_NET_ENABLE_{ASAN,TSAN,UBSAN}` 并设 `TE_NET_BUILD_TESTS=OFF`）；实现基于 `weak_ptr<FrontendSession>` + `weak_ptr<LoopAlive>` 的双 Loop 桥接与 **§3.1 四步无 UAF 停机顺序**（`SessionHandler` 全程归属后端 Loop 线程）。
 - **文件位置**：`raft_storage/RaftProxy/CMakeLists.txt`、`include/raftproxy/server/te_net_proxy_server.h`、`src/server/te_net_proxy_server.cc`
 - **核心约束**：不改动 `RaftKV`/`RaftPD`/`common/net` 源码。
 - **测试验收**：`(OFF)` 零行为变化；`(ON)` 构建通过高频骤断与停机排空测试（TSan/ASan 零告警）。
 
-### [ ] F0.3 HTTP/JSON 管理服务骨架（复用 `te::net::HttpServer`）
+### [x] F0.3 HTTP/JSON 管理服务骨架（复用 `te::net::HttpServer`）
 
 - **目标**：新增独立开关 **`RAFTPROXY_ENABLE_ADMIN_HTTP`**（默认 `OFF`；仅 `RAFTPROXY_USE_TE_NET OR RAFTPROXY_ENABLE_ADMIN_HTTP` 时引入 `te::net`）；封装默认绑定 `127.0.0.1` 的 `AdminHttpServer`，内置严格 JSON 字符串转义与路由表；测试验收精确区分 **解析器不支持的方法（`400 Bad Request`，如 `PATCH`/`TRACE`）** 与 **支持但路由禁止的方法（`405 Method Not Allowed`，如对只读路由发 `POST`/`DELETE`）**。
 - **文件位置**：`raft_storage/RaftProxy/include/raftproxy/admin/admin_http_server.h`、`src/admin/admin_http_server.cc`
