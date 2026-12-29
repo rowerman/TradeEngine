@@ -38,9 +38,14 @@ struct MockStoreState {
   std::size_t get_count = 0;
   std::size_t put_count = 0;
   std::size_t delete_count = 0;
+  std::size_t scan_count = 0;
+  std::size_t max_scan_limit = 0;
   raftkv::proto::StatusCode forced_get_status =
       raftkv::proto::STATUS_CODE_OK;
   std::string forced_get_message;
+  raftkv::proto::StatusCode forced_scan_status =
+      raftkv::proto::STATUS_CODE_OK;
+  std::string forced_scan_message;
 };
 
 std::string Endpoint(uint16_t port) {
@@ -162,7 +167,21 @@ raftkv::Status RegisterStoreHandlers(
           return;
         }
 
+        ++state->scan_count;
+        const std::size_t request_limit =
+            static_cast<std::size_t>(request.limit());
+        if (request_limit > state->max_scan_limit) {
+          state->max_scan_limit = request_limit;
+        }
+
         raftkv::proto::KvScanResponse response;
+        if (state->forced_scan_status !=
+            raftkv::proto::STATUS_CODE_OK) {
+          response.set_status(state->forced_scan_status);
+          response.set_message(state->forced_scan_message);
+          done(raftkv::Status::OK(), &response);
+          return;
+        }
         response.set_status(raftkv::proto::STATUS_CODE_OK);
         auto iterator = state->values.lower_bound(request.start_key());
         std::size_t added = 0;
@@ -349,6 +368,73 @@ void StartDriver(raftkv::EventLoop* loop,
     loop->Quit();
   });
   loop->Loop();
+}
+
+struct RScanTraversalResult {
+  std::vector<std::string> keys;
+  std::vector<std::string> cursors;
+  std::vector<std::size_t> page_sizes;
+  std::vector<std::string> encoded_pages;
+  bool exception = false;
+  bool bad_response = false;
+};
+
+std::string HexOf(std::string_view data) {
+  static constexpr char kHexDigits[] = "0123456789abcdef";
+  std::string result;
+  result.reserve(data.size() * 2);
+  for (const char character : data) {
+    const unsigned char byte = static_cast<unsigned char>(character);
+    result.push_back(kHexDigits[byte >> 4]);
+    result.push_back(kHexDigits[byte & 0x0FU]);
+  }
+  return result;
+}
+
+Task<void> RunRScanTraversal(
+    raftkv::EventLoop* loop,
+    CommandDispatcher* dispatcher,
+    std::string cursor,
+    std::vector<std::string> options,
+    std::size_t max_pages,
+    RScanTraversalResult* result) {
+  try {
+    for (std::size_t page = 0; page < max_pages; ++page) {
+      std::vector<std::string> arguments;
+      arguments.push_back("RSCAN");
+      arguments.push_back(cursor);
+      for (const std::string& option : options) {
+        arguments.push_back(option);
+      }
+      RespValue response = co_await dispatcher->Execute(
+          Command(std::move(arguments)));
+      result->encoded_pages.push_back(EncodeToString(response));
+      if (response.type != RespType::kArray ||
+          response.elements.size() != 2 ||
+          response.elements[0].type != RespType::kBulkString ||
+          response.elements[1].type != RespType::kArray) {
+        result->bad_response = true;
+        break;
+      }
+      cursor = response.elements[0].text;
+      result->cursors.push_back(cursor);
+      result->page_sizes.push_back(
+          response.elements[1].elements.size());
+      for (const RespValue& item : response.elements[1].elements) {
+        if (item.type != RespType::kBulkString) {
+          result->bad_response = true;
+        } else {
+          result->keys.push_back(item.text);
+        }
+      }
+      if (cursor == "0") {
+        break;
+      }
+    }
+  } catch (...) {
+    result->exception = true;
+  }
+  loop->Quit();
 }
 
 // 仅用于诊断命令测试，不访问真实后端。
@@ -888,6 +974,380 @@ TEST(CommandDispatcherTest, ClientListProviderExceptionConvertsToError) {
   ASSERT_EQ(summary.responses.size(), 1U);
   EXPECT_EQ(summary.responses[0],
             "-ERR command execution failed: boom  line\r\n");
+}
+
+TEST(CommandDispatcherTest, RScanTraversesAllPagesAcrossRegionsBinarySafe) {
+  raftkv::EventLoop loop;
+  ThreeShardCluster cluster(&loop);
+  ASSERT_TRUE(cluster.Start());
+
+  const std::string binary_key("a\0b", 3);
+  cluster.shard0()->values["0"] = "zero";
+  cluster.shard0()->values[binary_key] = "bin";
+  cluster.shard0()->values["alpha"] = "a";
+  cluster.shard1()->values["m"] = "m";
+  cluster.shard1()->values["middle"] = "mid";
+  cluster.shard2()->values["t"] = "t";
+  cluster.shard2()->values["zulu"] = "z";
+
+  PdClient pd_client(
+      &loop, MakePdOptions(Endpoint(cluster.pd_port())));
+  RegionCache cache(&loop, &pd_client);
+  KvBackendClient backend(&loop, &cache, MakeBackendOptions());
+  CommandDispatcher dispatcher(&backend);
+
+  RScanTraversalResult result;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunRScanTraversal(&loop, &dispatcher, "0", {"COUNT", "2"}, 20,
+                        &result),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(result.exception);
+  ASSERT_FALSE(result.bad_response);
+  const std::vector<std::string> expected = {
+      "0", binary_key, "alpha", "m", "middle", "t", "zulu"};
+  EXPECT_EQ(result.keys, expected);
+  EXPECT_EQ(result.page_sizes,
+            (std::vector<std::size_t>{2, 2, 2, 1}));
+  EXPECT_EQ(result.cursors,
+            (std::vector<std::string>{
+                "1:" + HexOf("alpha"), "1:" + HexOf("middle"),
+                "1:" + HexOf("zulu"), "0"}));
+}
+
+TEST(CommandDispatcherTest, RScanMatchesPrefixesAndAdvancesCursor) {
+  raftkv::EventLoop loop;
+  ThreeShardCluster cluster(&loop);
+  ASSERT_TRUE(cluster.Start());
+
+  const std::string ff_prefix("b\xFF", 2);
+  cluster.shard0()->values["a1"] = "1";
+  cluster.shard0()->values["a2"] = "2";
+  cluster.shard0()->values["bd"] = "d";
+  cluster.shard0()->values["be1"] = "1";
+  cluster.shard0()->values["be2"] = "2";
+  cluster.shard0()->values["bq"] = "q";
+  cluster.shard0()->values[std::string("b\xFE", 2)] = "fe";
+  cluster.shard0()->values[ff_prefix] = "ff";
+  cluster.shard0()->values[std::string("b\xFF\x01", 3)] = "ff01";
+  cluster.shard0()->values[std::string("b\xFF\xFF", 3)] = "ffff";
+  cluster.shard0()->values["c"] = "c";
+
+  const std::string all_ff_prefix("\xFF\xFF", 2);
+  cluster.shard2()->values["z"] = "z";
+  cluster.shard2()->values[all_ff_prefix] = "ff";
+  cluster.shard2()->values[std::string("\xFF\xFF\x01", 3)] = "ff01";
+  cluster.shard2()->values[std::string("\xFF\xFF\xFF", 3)] = "ffff";
+
+  PdClient pd_client(
+      &loop, MakePdOptions(Endpoint(cluster.pd_port())));
+  RegionCache cache(&loop, &pd_client);
+  KvBackendClient backend(&loop, &cache, MakeBackendOptions());
+  CommandDispatcher dispatcher(&backend);
+
+  RScanTraversalResult normal;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunRScanTraversal(&loop, &dispatcher, "0",
+                        {"count", "1", "match", "be"}, 10, &normal),
+      &timed_out);
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(normal.exception);
+  ASSERT_FALSE(normal.bad_response);
+  EXPECT_EQ(normal.keys, (std::vector<std::string>{"be1", "be2"}));
+  EXPECT_EQ(normal.cursors,
+            (std::vector<std::string>{
+                "1:" + HexOf("be2"), "0"}));
+
+  // 前缀末尾含 0xFF 时，上界计算需从右向左跳过 0xFF 再进位。
+  raftkv::EventLoop zero_ff_loop;
+  ThreeShardCluster zero_ff_cluster(&zero_ff_loop);
+  ASSERT_TRUE(zero_ff_cluster.Start());
+  zero_ff_cluster.shard0()->values = cluster.shard0()->values;
+  zero_ff_cluster.shard2()->values = cluster.shard2()->values;
+  PdClient zero_ff_pd(
+      &zero_ff_loop, MakePdOptions(Endpoint(zero_ff_cluster.pd_port())));
+  RegionCache zero_ff_cache(&zero_ff_loop, &zero_ff_pd);
+  KvBackendClient zero_ff_backend(
+      &zero_ff_loop, &zero_ff_cache, MakeBackendOptions());
+  CommandDispatcher zero_ff_dispatcher(&zero_ff_backend);
+
+  RScanTraversalResult trailing_ff;
+  StartDriver(
+      &zero_ff_loop,
+      RunRScanTraversal(&zero_ff_loop, &zero_ff_dispatcher, "0",
+                        {"MATCH", ff_prefix, "COUNT", "1"}, 10,
+                        &trailing_ff),
+      &timed_out);
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(trailing_ff.exception);
+  ASSERT_FALSE(trailing_ff.bad_response);
+  EXPECT_EQ(trailing_ff.keys,
+            (std::vector<std::string>{
+                ff_prefix, std::string("b\xFF\x01", 3),
+                std::string("b\xFF\xFF", 3)}));
+  EXPECT_EQ(trailing_ff.page_sizes,
+            (std::vector<std::size_t>{1, 1, 1}));
+  EXPECT_EQ(trailing_ff.cursors.back(), "0");
+}
+
+TEST(CommandDispatcherTest, RScanHandlesAllFfPrefixEmptyAndCursorBounds) {
+  const std::string all_ff_prefix("\xFF\xFF", 2);
+
+  // 全 0xFF 前缀无上界，仍应严格只返回匹配前缀的 Key。
+  raftkv::EventLoop all_ff_loop;
+  ThreeShardCluster all_ff_cluster(&all_ff_loop);
+  ASSERT_TRUE(all_ff_cluster.Start());
+  all_ff_cluster.shard2()->values["z"] = "z";
+  all_ff_cluster.shard2()->values[all_ff_prefix] = "ff";
+  all_ff_cluster.shard2()->values[std::string("\xFF\xFF\x01", 3)] = "ff01";
+  all_ff_cluster.shard2()->values[std::string("\xFF\xFF\xFF", 3)] = "ffff";
+  PdClient all_ff_pd(
+      &all_ff_loop, MakePdOptions(Endpoint(all_ff_cluster.pd_port())));
+  RegionCache all_ff_cache(&all_ff_loop, &all_ff_pd);
+  KvBackendClient all_ff_backend(
+      &all_ff_loop, &all_ff_cache, MakeBackendOptions());
+  CommandDispatcher all_ff_dispatcher(&all_ff_backend);
+
+  RScanTraversalResult all_ff;
+  bool timed_out = false;
+  StartDriver(
+      &all_ff_loop,
+      RunRScanTraversal(&all_ff_loop, &all_ff_dispatcher, "0",
+                        {"MATCH", all_ff_prefix, "COUNT", "2"}, 10,
+                        &all_ff),
+      &timed_out);
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(all_ff.exception);
+  ASSERT_FALSE(all_ff.bad_response);
+  EXPECT_EQ(all_ff.keys,
+            (std::vector<std::string>{
+                all_ff_prefix, std::string("\xFF\xFF\x01", 3),
+                std::string("\xFF\xFF\xFF", 3)}));
+  EXPECT_EQ(all_ff.cursors.back(), "0");
+
+  // 续扫游标小于前缀时自动推进到前缀起点。
+  raftkv::EventLoop advanced_loop;
+  ThreeShardCluster advanced_cluster(&advanced_loop);
+  ASSERT_TRUE(advanced_cluster.Start());
+  advanced_cluster.shard0()->values["a1"] = "1";
+  advanced_cluster.shard0()->values["a2"] = "2";
+  advanced_cluster.shard0()->values["be1"] = "1";
+  advanced_cluster.shard0()->values["be2"] = "2";
+  PdClient advanced_pd(
+      &advanced_loop,
+      MakePdOptions(Endpoint(advanced_cluster.pd_port())));
+  RegionCache advanced_cache(&advanced_loop, &advanced_pd);
+  KvBackendClient advanced_backend(
+      &advanced_loop, &advanced_cache, MakeBackendOptions());
+  CommandDispatcher advanced_dispatcher(&advanced_backend);
+
+  RScanTraversalResult advanced;
+  StartDriver(
+      &advanced_loop,
+      RunRScanTraversal(&advanced_loop, &advanced_dispatcher,
+                        "1:" + HexOf("a1"),
+                        {"MATCH", "be", "COUNT", "1"}, 1, &advanced),
+      &timed_out);
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(advanced.exception);
+  ASSERT_FALSE(advanced.bad_response);
+  EXPECT_EQ(advanced.keys, (std::vector<std::string>{"be1"}));
+  EXPECT_EQ(advanced.cursors,
+            (std::vector<std::string>{"1:" + HexOf("be2")}));
+
+  // 续扫游标已越过后缀区间上界时返回标准空页。
+  raftkv::EventLoop beyond_loop;
+  ThreeShardCluster beyond_cluster(&beyond_loop);
+  ASSERT_TRUE(beyond_cluster.Start());
+  beyond_cluster.shard0()->values["a1"] = "1";
+  beyond_cluster.shard0()->values["be1"] = "1";
+  beyond_cluster.shard0()->values["be2"] = "2";
+  PdClient beyond_pd(
+      &beyond_loop, MakePdOptions(Endpoint(beyond_cluster.pd_port())));
+  RegionCache beyond_cache(&beyond_loop, &beyond_pd);
+  KvBackendClient beyond_backend(
+      &beyond_loop, &beyond_cache, MakeBackendOptions());
+  CommandDispatcher beyond_dispatcher(&beyond_backend);
+
+  RScanTraversalResult beyond;
+  bool beyond_timed_out = false;
+  StartDriver(
+      &beyond_loop,
+      RunRScanTraversal(&beyond_loop, &beyond_dispatcher,
+                        "1:" + HexOf("zz"),
+                        {"MATCH", "be", "COUNT", "1"}, 1, &beyond),
+      &beyond_timed_out);
+  ASSERT_FALSE(beyond_timed_out);
+  ASSERT_FALSE(beyond.exception);
+  ASSERT_FALSE(beyond.bad_response);
+  EXPECT_TRUE(beyond.keys.empty());
+  EXPECT_EQ(beyond.cursors, (std::vector<std::string>{"0"}));
+  EXPECT_EQ(beyond.encoded_pages,
+            (std::vector<std::string>{"*2\r\n$1\r\n0\r\n*0\r\n"}));
+}
+
+TEST(CommandDispatcherTest, RScanUsesDefaultCountAndLargeCountClamp) {
+  raftkv::EventLoop loop;
+  ThreeShardCluster cluster(&loop);
+  ASSERT_TRUE(cluster.Start());
+
+  std::vector<std::string> expected_small;
+  for (int index = 0; index < 15; ++index) {
+    std::string key = "k0";
+    key.push_back(static_cast<char>('0' + (index / 10)));
+    key.push_back(static_cast<char>('0' + (index % 10)));
+    expected_small.push_back(key);
+    cluster.shard0()->values[key] = "v";
+  }
+
+  PdClient pd_client(
+      &loop, MakePdOptions(Endpoint(cluster.pd_port())));
+  RegionCache cache(&loop, &pd_client);
+  KvBackendClient backend(&loop, &cache, MakeBackendOptions());
+  CommandDispatcher dispatcher(&backend);
+
+  RScanTraversalResult default_count;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunRScanTraversal(&loop, &dispatcher, "0", {}, 10,
+                        &default_count),
+      &timed_out);
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(default_count.exception);
+  ASSERT_FALSE(default_count.bad_response);
+  EXPECT_EQ(default_count.keys, expected_small);
+  EXPECT_EQ(default_count.page_sizes,
+            (std::vector<std::size_t>{10, 5}));
+  EXPECT_EQ(default_count.cursors,
+            (std::vector<std::string>{"1:" + HexOf("k010"), "0"}));
+
+  raftkv::EventLoop big_loop;
+  ThreeShardCluster big_cluster(&big_loop);
+  ASSERT_TRUE(big_cluster.Start());
+  std::vector<std::string> expected_big;
+  for (int index = 0; index < 1002; ++index) {
+    std::string key = "key";
+    key.push_back(static_cast<char>('0' + (index / 1000) % 10));
+    key.push_back(static_cast<char>('0' + (index / 100) % 10));
+    key.push_back(static_cast<char>('0' + (index / 10) % 10));
+    key.push_back(static_cast<char>('0' + index % 10));
+    expected_big.push_back(key);
+    big_cluster.shard0()->values[key] = "v";
+  }
+
+  PdClient big_pd(
+      &big_loop, MakePdOptions(Endpoint(big_cluster.pd_port())));
+  RegionCache big_cache(&big_loop, &big_pd);
+  KvBackendClient big_backend(
+      &big_loop, &big_cache, MakeBackendOptions());
+  CommandDispatcher big_dispatcher(&big_backend);
+
+  RScanTraversalResult clamped;
+  bool big_timed_out = false;
+  StartDriver(
+      &big_loop,
+      RunRScanTraversal(&big_loop, &big_dispatcher, "0",
+                        {"COUNT", "5000"}, 5, &clamped),
+      &big_timed_out);
+  ASSERT_FALSE(big_timed_out);
+  ASSERT_FALSE(clamped.exception);
+  ASSERT_FALSE(clamped.bad_response);
+  EXPECT_EQ(clamped.keys, expected_big);
+  EXPECT_EQ(clamped.page_sizes,
+            (std::vector<std::size_t>{1000, 2}));
+  EXPECT_EQ(clamped.cursors,
+            (std::vector<std::string>{"1:" + HexOf("key1000"), "0"}));
+  EXPECT_LE(big_cluster.shard0()->max_scan_limit, 1001U);
+  EXPECT_GE(big_cluster.shard0()->max_scan_limit, 1000U);
+}
+
+TEST(CommandDispatcherTest, RScanValidatesArgumentsAndPassesThroughErrors) {
+  raftkv::EventLoop loop;
+  DiagnosticFixture fixture(&loop);
+
+  std::vector<RespValue> commands;
+  std::vector<std::string> expected;
+
+  commands.push_back(Command({"RSCAN"}));
+  expected.push_back(
+      "-ERR wrong number of arguments for 'RSCAN' command\r\n");
+  for (const char* cursor : {"abc", "2:00", "1:abc", "1:gg", "1:",
+                             "01"}) {
+    commands.push_back(Command({"RSCAN", cursor}));
+    expected.push_back("-ERR invalid cursor\r\n");
+  }
+
+  const std::vector<std::vector<std::string>> syntax_commands = {
+      {"RSCAN", "0", "MATCH"},
+      {"RSCAN", "0", "COUNT"},
+      {"RSCAN", "0", "MATCH", "a", "MATCH", "b"},
+      {"RSCAN", "0", "COUNT", "1", "COUNT", "2"},
+      {"RSCAN", "0", "FOO", "bar"},
+      {"RSCAN", "0", "MATCH", "a", "EXTRA"},
+  };
+  for (const std::vector<std::string>& arguments : syntax_commands) {
+    commands.push_back(Command(arguments));
+    expected.push_back("-ERR syntax error\r\n");
+  }
+
+  for (const char* count_text :
+       {"0", "-1", "abc", "1.5", "999999999999999999999999999",
+        "+1", ""}) {
+    commands.push_back(Command({"RSCAN", "0", "COUNT", count_text}));
+    expected.push_back(
+        "-ERR value is not an integer or out of range\r\n");
+  }
+
+  CommandBatchSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunCommands(&loop, &fixture.dispatcher, std::move(commands),
+                  &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_EQ(summary.responses.size(), expected.size());
+  for (std::size_t index = 0; index < expected.size(); ++index) {
+    EXPECT_EQ(summary.responses[index], expected[index]);
+  }
+
+  raftkv::EventLoop error_loop;
+  ThreeShardCluster error_cluster(&error_loop);
+  ASSERT_TRUE(error_cluster.Start());
+  error_cluster.shard0()->forced_scan_status =
+      raftkv::proto::STATUS_CODE_INTERNAL;
+  error_cluster.shard0()->forced_scan_message = "scan unavailable";
+
+  PdClient error_pd(
+      &error_loop, MakePdOptions(Endpoint(error_cluster.pd_port())));
+  RegionCache error_cache(&error_loop, &error_pd);
+  KvBackendClient error_backend(
+      &error_loop, &error_cache, MakeBackendOptions());
+  CommandDispatcher error_dispatcher(&error_backend);
+
+  std::vector<RespValue> error_commands;
+  error_commands.push_back(Command({"RSCAN", "0", "COUNT", "1"}));
+  CommandBatchSummary error_summary;
+  bool error_timed_out = false;
+  StartDriver(
+      &error_loop,
+      RunCommands(&error_loop, &error_dispatcher,
+                  std::move(error_commands), &error_summary),
+      &error_timed_out);
+
+  ASSERT_FALSE(error_timed_out);
+  ASSERT_FALSE(error_summary.exception);
+  ASSERT_EQ(error_summary.responses.size(), 1U);
+  EXPECT_EQ(error_summary.responses[0],
+            "-ERR scan unavailable\r\n");
 }
 
 TEST(CommandDispatcherTest, RejectsNullBackend) {
