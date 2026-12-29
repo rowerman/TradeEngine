@@ -2,7 +2,7 @@
 
 本清单将 `refine/20261225_raftkv_ts` 拆分为 **5 个阶段（Phase 0–4）、16 个细粒度 Feature**，严格限定在既有 **`raft_storage/RaftKV`（C++17）** 内部演进，遵守 **零 C++20 污染、保留 `Crc32()` 不变、兼容 v1 SSTable/MANIFEST/Snapshot、防 TTL 幽灵复活** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）已完成并通过审查提交**，Phase 1–4 待开发。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）与 Phase 1（F1.1–F1.4）已完成并通过审查提交**，Phase 2–4 待开发。
 
 ---
 
@@ -30,25 +30,25 @@
 
 ## Phase 1：列式压缩编码与 SSTable v2 磁盘格式
 
-### [ ] F1.1 `DeltaOfDeltaEncoder` / `Decoder`（无 UB 模 $2^{64}$ 减法）
+### [x] F1.1 `DeltaOfDeltaEncoder` / `Decoder`（无 UB 模 $2^{64}$ 减法）（commit `e66d884`）
 
 - **目标**：BitWriter/BitReader 严防 `shift >= 64` UB；差值采用 **`uint64_t` 无符号模 $2^{64}$ 减法**再 bit-preserving 转有符号/ZigZag 编码。
 - **文件位置**：`raft_storage/RaftKV/include/raftkv/storage/ts_codecs.h`、`src/storage/ts_codecs.cc`
 - **测试验收**：覆盖等间隔、毫秒抖动、倒序回退、`0 <-> UINT64_MAX` 大跨度跳变与单元素/空序列，100% 无损往返。
 
-### [ ] F1.2 `GorillaEncoder` / `Decoder`（位模式精确比较）
+### [x] F1.2 `GorillaEncoder` / `Decoder`（位模式精确比较）（commit `46045ce`）
 
 - **目标**：支持 IEEE-754 `double`（`std::memcpy` 位模式 XOR，**重复值按 `uint64_t` 位模式相等判断**）与 `int64_t` 定点值（ZigZag + Delta/XOR）。
 - **文件位置**：`raft_storage/RaftKV/include/raftkv/storage/ts_codecs.h`、`src/storage/ts_codecs.cc`
 - **测试验收**：含 `-0.0` vs `+0.0`、`NaN`、极值与重复价序列，逐比特 100% 无损往返。
 
-### [ ] F1.3 `TsBlockBuilder` / `TsBlockReader`（含 `SSTableBuilder` 透明还原契约）
+### [x] F1.3 `TsBlockBuilder` / `TsBlockReader`（含 `SSTableBuilder` 透明还原契约）（commit `42918e9`）
 
 - **目标**：通过 `SSTableBuilderOptions::enable_ts_columnar` **仅当块内全部条目为 `ValueType::kValue` 且符合 `TsKeyCodec` + 定长 Tick 值格式时**拆列压缩（含 `kDeletion` 墓碑或非 Tick 条目整块回退 `kMiniLz4`/`kNone`）；**独立编码 `InternalKey::sequence` 与 Key 列**，`SSTableReader::Get`/`Iterator` 透明无损还原完整 `BlockEntry{InternalKey, value}`。
 - **文件位置**：`raft_storage/RaftKV/include/raftkv/storage/ts_block.h`、`src/storage/ts_block.cc`
 - **测试验收**：单块 1,000 条 Tick 往返字节级完全一致，混入非 Tick 值安全回退。
 
-### [ ] F1.4 `SSTable` v2（72B Footer + 压缩头 + 8B Trailer）与 v1 兼容
+### [x] F1.4 `SSTable` v2（72B Footer + 压缩头 + 8B Trailer）与 v1 兼容（commit `2072136`）
 
 - **目标**：按 §2.1/§2.2 精确布局实现 `kSSTableMagicV2` 72B Footer（含 `meta_offset`/`meta_size`/`footer_crc32c`）与 5B 压缩头 + 8B Trailer（保留 `stored_payload_size` + `crc32c`）；`Open()` 按尾部 8B magic 无缝兼容 v1 48B Footer。
 - **文件位置**：`raft_storage/RaftKV/include/raftkv/storage/sstable.h`、`src/storage/sstable.cc`
