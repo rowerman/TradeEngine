@@ -2,7 +2,7 @@
 
 本清单将 `refine/20261225_raftproxy_ext` 拆分为 **5 个阶段（Phase 0–4）、18 个细粒度 Feature**，严格限定在既有 **`raft_storage/RaftProxy`（C++20）** 内部演进（复用已落地的 `common/net` 与 `common/coro`），遵守 **零改动 `RaftKV`/`RaftPD`/`common/*`、默认 `OFF` 开关安全接入** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）、Phase 1（F1.1–F1.5）与 Phase 2（F2.1–F2.4）已完成并通过 `Gemini Helium (High)` 审查合入**，Phase 3–4 待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）、Phase 1（F1.1–F1.5）、Phase 2（F2.1–F2.4）与 Phase 3（F3.1–F3.3）已完成并通过 `Gemini Helium (High)` 审查合入**，Phase 4 待开发（`[ ]`）。
 
 ---
 
@@ -93,22 +93,22 @@
 
 ## Phase 3：带 `value` 扫描的 `KVQL` 与故障注入
 
-### [ ] F3.1 `ScatterGather::ExecuteScanEntries` 与只读 `KVQL` 解析器
+### [x] F3.1 `ScatterGather::ExecuteScanEntries` 与只读 `KVQL` 解析器
 
 - **目标**：为 `ScatterGather` 新增保留 `(key, value)` 的 `ExecuteScanEntries`（明确无 `read_ts` 跨页语义，读原始 KV 命名空间）；实现非递归安全 `KVQL` 解析器（`GET`/`SCAN`/`SELECT key, value FROM kv WHERE key BETWEEN ... LIMIT ...`）。
 - **文件位置**：`include/raftproxy/server/scatter_gather.h`、`src/server/scatter_gather.cc`、`include/raftproxy/query/kvql_parser.h`、`src/query/kvql_parser.cc`
 - **测试验收**：覆盖引号转义、大小写关键字、非法区间、超长输入拒绝。
 
-### [ ] F3.2 `KVQL` 执行器与热点路由刷新压测
+### [x] F3.2 `KVQL` 执行器与热点路由刷新压测
 
 - **目标**：对接 `ExecuteScanEntries` 验证跨多 Region 合并有序且完整返回 `(key, value)`，并压测热点 Key 缓存刷新。
-- **文件位置**：`raft_storage/RaftProxy/src/query/kvql_executor.cc`、`tests/kvql_and_hotspot_test.cc`
+- **文件位置**：`raft_storage/RaftProxy/include/raftproxy/query/kvql_executor.h`、`src/query/kvql_executor.cc`、`tests/unit/kvql_and_hotspot_test.cc`
 - **测试验收**：多 Region 范围查询结果完整有序无重复无遗漏。
 
-### [ ] F3.3 双 Loop 故障注入端到端测试
+### [x] F3.3 双 Loop 故障注入端到端测试
 
 - **目标**：Mock PD/KV 后端注入宕机、Epoch 过期分裂、锁冲突、前端骤断与服务停机交错。
-- **文件位置**：`raft_storage/RaftProxy/tests/te_net_fault_injection_test.cc`
+- **文件位置**：`raft_storage/RaftProxy/tests/unit/te_net_fault_injection_test.cc`
 - **测试验收**：TSan + ASan 零告警、零悬挂回调、零挂起协程。
 
 ---
