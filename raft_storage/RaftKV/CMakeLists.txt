@@ -125,6 +125,7 @@ add_library(raftkv_storage STATIC
   src/storage/merging_iterator.cc
   src/storage/sstable.cc
   src/storage/skiplist.cc
+  src/storage/ts_codecs.cc
   src/storage/ts_key_codec.cc
   src/storage/version_set.cc
   src/storage/wal.cc
@@ -476,6 +477,12 @@ target_link_libraries(ts_key_codec_test PRIVATE
   GTest::gtest_main
 )
 
+add_executable(ts_codecs_test tests/ts_codecs_test.cc)
+target_link_libraries(ts_codecs_test PRIVATE
+  raftkv_storage
+  GTest::gtest_main
+)
+
 add_executable(raft_log_test tests/raft_log_test.cc)
 target_link_libraries(raft_log_test PRIVATE
   raftkv_raft
@@ -660,6 +667,9 @@ if(RAFTKV_TSAN_TEST_LAUNCHER)
   set_property(TARGET ts_key_codec_test PROPERTY CROSSCOMPILING_EMULATOR
     "${RAFTKV_TSAN_TEST_LAUNCHER}"
   )
+  set_property(TARGET ts_codecs_test PROPERTY CROSSCOMPILING_EMULATOR
+    "${RAFTKV_TSAN_TEST_LAUNCHER}"
+  )
   set_property(TARGET raft_log_test PROPERTY CROSSCOMPILING_EMULATOR
     "${RAFTKV_TSAN_TEST_LAUNCHER}"
   )
@@ -725,6 +735,7 @@ gtest_discover_tests(merging_iterator_test)
 gtest_discover_tests(version_set_test)
 gtest_discover_tests(lsm_tree_test)
 gtest_discover_tests(ts_key_codec_test)
+gtest_discover_tests(ts_codecs_test)
 gtest_discover_tests(raft_log_test)
 gtest_discover_tests(raft_transport_test)
 gtest_discover_tests(raft_node_test)
