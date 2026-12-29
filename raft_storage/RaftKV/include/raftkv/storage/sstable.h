@@ -8,8 +8,10 @@
 
 #include "raftkv/common/slice.h"
 #include "raftkv/common/status.h"
+#include "raftkv/storage/block_codec.h"
 #include "raftkv/storage/internal_key.h"
 #include "raftkv/storage/iterator.h"
+#include "raftkv/storage/ts_key_codec.h"
 
 namespace raftkv {
 
@@ -18,13 +20,33 @@ class LRUCache;
 inline constexpr size_t kSSTableBlockSize = 4U * 1024U;
 inline constexpr size_t kSSTableBlockTrailerSize = 8;
 inline constexpr size_t kSSTableFooterSize = 48;
+inline constexpr size_t kSSTableFooterSizeV2 = 72;
+inline constexpr size_t kSSTableBlockCompressionHeaderSize = 5;
 inline constexpr size_t kSSTableMaxBlockSize =
     64U * 1024U * 1024U;
 inline constexpr uint64_t kSSTableMagic = 0x3154535353564B52ULL;
+inline constexpr uint64_t kSSTableMagicV1 = kSSTableMagic;
+inline constexpr uint64_t kSSTableMagicV2 = 0x3254535353564B52ULL;
 
+// SSTable v2 扩展块中的时间/标的元数据。
+struct SSTableTimeMeta {
+  bool has_time_meta = false;
+  uint64_t min_ts_ns = 0;
+  uint64_t max_ts_ns = 0;
+  uint32_t min_symbol = 0;
+  uint32_t max_symbol = 0;
+  uint32_t tier = 0;
+};
+
+// SSTable 构建选项；默认保持 v1 格式向后兼容。
 struct SSTableBuilderOptions {
   bool enable_bloom_filter = true;
   size_t block_size = kSSTableBlockSize;
+  uint32_t format_version = 1;  // 1=v1(默认兼容)，2=v2
+  BlockCompressionType compression = BlockCompressionType::kNone;
+  bool enable_ts_columnar = false;
+  std::string ts_key_prefix = std::string(kDefaultTsKeyPrefix);
+  uint32_t tier = 0;
 };
 
 // 单个 SSTable 内某个用户 Key 的最新内部版本。
@@ -75,6 +97,8 @@ class SSTableReader {
   uint64_t EntryCount() const;
   bool HasBloomFilter() const;
   const std::string& path() const;
+  uint32_t format_version() const;
+  const SSTableTimeMeta& time_meta() const;
 
  private:
   struct Impl;

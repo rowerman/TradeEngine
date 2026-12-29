@@ -17,11 +17,22 @@
 
 #include "raftkv/common/coding.h"
 #include "raftkv/common/crc32.h"
+#include "raftkv/common/mini_lz4.h"
 #include "raftkv/storage/bloom_filter.h"
 #include "raftkv/storage/lru_cache.h"
+#include "raftkv/storage/ts_block.h"
 
 namespace raftkv {
 namespace {
+
+constexpr uint8_t kCachedBlockFormatRaw = 0;
+constexpr uint8_t kCachedBlockFormatTsColumnar = 1;
+constexpr size_t kSSTableTimeMetaPayloadSize = 33;
+constexpr uint32_t kCompressedFlagMask = 0x80000000U;
+constexpr uint32_t kBlockSizeMask = 0x7FFFFFFFU;
+constexpr size_t kSSTableV2MaxBlockFileSize =
+    kSSTableMaxBlockSize + kSSTableBlockCompressionHeaderSize +
+    kSSTableBlockTrailerSize;
 
 struct BlockHandle {
   uint64_t offset = 0;
@@ -44,6 +55,8 @@ struct Footer {
   uint64_t index_offset = 0;
   uint64_t index_size = 0;
   uint64_t entry_count = 0;
+  uint64_t meta_offset = 0;
+  uint64_t meta_size = 0;
 };
 
 Status MakeSSTableIoError(const char* operation) {
@@ -102,6 +115,186 @@ Status DecodeBlock(Slice block, std::string* payload) {
   }
 
   payload->assign(block.data(), trailer_offset);
+  return Status::OK();
+}
+
+// 封装 v2 Block：stored_payload + 8B Trailer(word0 标志/大小 + Crc32c)。
+Status EncodeBlockV2(Slice stored_payload, bool compressed,
+                     std::string* output) {
+  if (output == nullptr) {
+    return Status::InvalidArgument("sstable block output is null");
+  }
+  const size_t max_stored_size =
+      kSSTableMaxBlockSize + kSSTableBlockCompressionHeaderSize;
+  if (stored_payload.size() > max_stored_size) {
+    return Status::InvalidArgument("sstable block is too large");
+  }
+
+  std::string block(kSSTableBlockTrailerSize + stored_payload.size(), '\0');
+  if (!stored_payload.empty()) {
+    std::memcpy(block.data(), stored_payload.data(), stored_payload.size());
+  }
+  char* trailer = block.data() + stored_payload.size();
+  // 最高位标记压缩标志，低 31 位保存 stored_payload 字节数。
+  uint32_t word = static_cast<uint32_t>(stored_payload.size());
+  if (compressed) {
+    word |= kCompressedFlagMask;
+  }
+  EncodeFixed32(trailer, word);
+  EncodeFixed32(trailer + sizeof(uint32_t),
+                Crc32c(stored_payload.data(), stored_payload.size()));
+  output->swap(block);
+  return Status::OK();
+}
+
+// 以给定压缩负载写出 v2 Block，形如 [1B 类型 + 4B 原始大小] + 压缩数据。
+Status AppendBlockV2Compressed(Slice raw_payload,
+                               BlockCompressionType compression,
+                               Slice compressed_payload,
+                               std::string* output) {
+  if (output == nullptr) {
+    return Status::InvalidArgument("sstable block output is null");
+  }
+  if (raw_payload.size() > kSSTableMaxBlockSize ||
+      raw_payload.size() > std::numeric_limits<uint32_t>::max()) {
+    return Status::InvalidArgument("sstable block is too large");
+  }
+  if (compression != BlockCompressionType::kMiniLz4 &&
+      compression != BlockCompressionType::kTsColumnar) {
+    return Status::InvalidArgument(
+        "invalid compressed sstable block type");
+  }
+  if (compressed_payload.size() > kSSTableMaxBlockSize) {
+    return Status::InvalidArgument("sstable compressed block is too large");
+  }
+
+  std::string stored;
+  stored.reserve(kSSTableBlockCompressionHeaderSize +
+                 compressed_payload.size());
+  stored.push_back(
+      static_cast<char>(static_cast<uint8_t>(compression)));
+  char size_buf[sizeof(uint32_t)];
+  EncodeFixed32(size_buf, static_cast<uint32_t>(raw_payload.size()));
+  stored.append(size_buf, sizeof(size_buf));
+  stored.append(compressed_payload.data(), compressed_payload.size());
+  return EncodeBlockV2(Slice(stored), true, output);
+}
+
+// 按压缩策略写出 v2 Block；kMiniLz4 压缩无收益时自动回退 kNone。
+Status AppendBlockV2(Slice raw_payload, BlockCompressionType compression,
+                     std::string* output) {
+  if (output == nullptr) {
+    return Status::InvalidArgument("sstable block output is null");
+  }
+  if (raw_payload.size() > kSSTableMaxBlockSize) {
+    return Status::InvalidArgument("sstable block is too large");
+  }
+  if (compression == BlockCompressionType::kNone) {
+    return EncodeBlockV2(raw_payload, false, output);
+  }
+  if (compression != BlockCompressionType::kMiniLz4) {
+    return Status::InvalidArgument(
+        "unsupported sstable block compression type");
+  }
+
+  std::string compressed;
+  bool did_compress = false;
+  Status status = MiniLz4CompressOrNone(
+      raw_payload, &compressed, &did_compress, kSSTableMaxBlockSize);
+  if (!status.ok()) {
+    return status;
+  }
+  if (!did_compress) {
+    return EncodeBlockV2(raw_payload, false, output);
+  }
+  return AppendBlockV2Compressed(raw_payload,
+                                 BlockCompressionType::kMiniLz4,
+                                 Slice(compressed), output);
+}
+
+// 严格解码 v2 Block；is_ts_columnar 为 true 时 payload 为列式块字节。
+Status DecodeBlockV2(Slice block, std::string* payload,
+                     bool* is_ts_columnar) {
+  if (payload == nullptr || is_ts_columnar == nullptr) {
+    return Status::InvalidArgument("sstable block output is null");
+  }
+  if (block.size() < kSSTableBlockTrailerSize) {
+    return Status::Corruption("truncated sstable block trailer");
+  }
+
+  const size_t trailer_offset = block.size() - kSSTableBlockTrailerSize;
+  const uint32_t word = DecodeFixed32(block.data() + trailer_offset);
+  const bool compressed = (word & kCompressedFlagMask) != 0;
+  const uint32_t declared_size = word & kBlockSizeMask;
+  const size_t max_stored_size =
+      kSSTableMaxBlockSize + kSSTableBlockCompressionHeaderSize;
+  if (declared_size != trailer_offset ||
+      declared_size > max_stored_size) {
+    return Status::Corruption("invalid sstable block size");
+  }
+
+  // 先校验 Crc32c，再解读压缩头，防止损坏数据触发解压路径。
+  const uint32_t expected_checksum =
+      DecodeFixed32(block.data() + trailer_offset + sizeof(uint32_t));
+  const uint32_t actual_checksum =
+      Crc32c(block.data(), trailer_offset);
+  if (actual_checksum != expected_checksum) {
+    return Status::Corruption("sstable block checksum mismatch");
+  }
+
+  const Slice stored(block.data(), trailer_offset);
+  if (!compressed) {
+    if (stored.size() > kSSTableMaxBlockSize) {
+      return Status::Corruption("invalid sstable block size");
+    }
+    std::string raw(stored.data(), stored.size());
+    payload->swap(raw);
+    *is_ts_columnar = false;
+    return Status::OK();
+  }
+
+  if (stored.size() < kSSTableBlockCompressionHeaderSize) {
+    return Status::Corruption(
+        "truncated sstable block compression header");
+  }
+  const uint8_t raw_type =
+      static_cast<uint8_t>(static_cast<unsigned char>(stored.data()[0]));
+  if (!IsValidBlockCompressionType(raw_type) ||
+      raw_type == static_cast<uint8_t>(BlockCompressionType::kNone)) {
+    return Status::Corruption("invalid sstable block compression type");
+  }
+  const uint32_t uncompressed_size = DecodeFixed32(stored.data() + 1);
+  // 在解压前限制原始大小，防止构造解压炸弹 OOM。
+  if (uncompressed_size > kSSTableMaxBlockSize) {
+    return Status::Corruption(
+        "sstable block uncompressed size exceeds limit");
+  }
+  const Slice compressed_bytes(stored.data() +
+                                   kSSTableBlockCompressionHeaderSize,
+                               stored.size() -
+                                   kSSTableBlockCompressionHeaderSize);
+  if (raw_type ==
+      static_cast<uint8_t>(BlockCompressionType::kMiniLz4)) {
+    std::string raw;
+    Status status = MiniLz4Decompress(
+        compressed_bytes, uncompressed_size, &raw, kSSTableMaxBlockSize);
+    if (!status.ok()) {
+      return Status::Corruption(status.message());
+    }
+    if (raw.size() != uncompressed_size) {
+      return Status::Corruption(
+          "sstable block decompressed size mismatch");
+    }
+    payload->swap(raw);
+    *is_ts_columnar = false;
+    return Status::OK();
+  }
+
+  // kTsColumnar 在 DecodeDataBlock 阶段由 TsBlockReader 解码。
+  std::string ts_payload(compressed_bytes.data(),
+                         compressed_bytes.size());
+  payload->swap(ts_payload);
+  *is_ts_columnar = true;
   return Status::OK();
 }
 
@@ -272,7 +465,7 @@ Status EncodeIndexEntry(const IndexEntry& entry,
   return Status::OK();
 }
 
-Status DecodeIndexBlock(Slice payload,
+Status DecodeIndexBlock(Slice payload, uint64_t max_block_file_size,
                         std::vector<IndexEntry>* entries) {
   if (entries == nullptr) {
     return Status::InvalidArgument("sstable index entries output is null");
@@ -312,8 +505,7 @@ Status DecodeIndexBlock(Slice payload,
     if (!IsValidValueType(entry.last_key.type) ||
         entry.last_key.sequence == kMaxSequenceNumber ||
         entry.block.size < kSSTableBlockTrailerSize ||
-        entry.block.size >
-            kSSTableMaxBlockSize + kSSTableBlockTrailerSize) {
+        entry.block.size > max_block_file_size) {
       return Status::Corruption("invalid sstable index entry");
     }
     if (has_previous &&
@@ -375,13 +567,134 @@ Status DecodeFooter(Slice encoded, Footer* footer) {
   return Status::OK();
 }
 
+// 编码 v2 72B Footer：前 56B 字段 + 8B Crc32c(高 32 位为 0) + 8B V2 Magic。
+Status EncodeFooterV2(const Footer& footer, std::string* output) {
+  if (output == nullptr) {
+    return Status::InvalidArgument("sstable footer output is null");
+  }
+  std::string encoded(kSSTableFooterSizeV2, '\0');
+  char* current = encoded.data();
+  EncodeFixed64(current, footer.filter_offset);
+  current += sizeof(uint64_t);
+  EncodeFixed64(current, footer.filter_size);
+  current += sizeof(uint64_t);
+  EncodeFixed64(current, footer.index_offset);
+  current += sizeof(uint64_t);
+  EncodeFixed64(current, footer.index_size);
+  current += sizeof(uint64_t);
+  EncodeFixed64(current, footer.entry_count);
+  current += sizeof(uint64_t);
+  EncodeFixed64(current, footer.meta_offset);
+  current += sizeof(uint64_t);
+  EncodeFixed64(current, footer.meta_size);
+  current += sizeof(uint64_t);
+  // Crc32c 覆盖前 56B，高 32 位固定写 0。
+  EncodeFixed32(current,
+                Crc32c(encoded.data(), 56));
+  current += sizeof(uint32_t);
+  EncodeFixed32(current, 0);
+  current += sizeof(uint32_t);
+  EncodeFixed64(current, kSSTableMagicV2);
+  output->swap(encoded);
+  return Status::OK();
+}
+
+// 解码并校验 v2 72B Footer。
+Status DecodeFooterV2(Slice encoded, Footer* footer) {
+  if (footer == nullptr) {
+    return Status::InvalidArgument("sstable footer is null");
+  }
+  if (encoded.size() != kSSTableFooterSizeV2) {
+    return Status::Corruption("invalid sstable footer size");
+  }
+  if (DecodeFixed64(encoded.data() + 64) != kSSTableMagicV2) {
+    return Status::Corruption("invalid sstable magic");
+  }
+  const uint32_t stored_crc = DecodeFixed32(encoded.data() + 56);
+  if (DecodeFixed32(encoded.data() + 60) != 0) {
+    return Status::Corruption("invalid sstable footer checksum");
+  }
+  if (Crc32c(encoded.data(), 56) != stored_crc) {
+    return Status::Corruption("sstable footer checksum mismatch");
+  }
+
+  Footer decoded;
+  decoded.filter_offset = DecodeFixed64(encoded.data());
+  decoded.filter_size = DecodeFixed64(encoded.data() + 8);
+  decoded.index_offset = DecodeFixed64(encoded.data() + 16);
+  decoded.index_size = DecodeFixed64(encoded.data() + 24);
+  decoded.entry_count = DecodeFixed64(encoded.data() + 32);
+  decoded.meta_offset = DecodeFixed64(encoded.data() + 40);
+  decoded.meta_size = DecodeFixed64(encoded.data() + 48);
+  *footer = decoded;
+  return Status::OK();
+}
+
+// 将 SSTableTimeMeta 编码为定长 33B 扩展块负载。
+Status EncodeTimeMeta(const SSTableTimeMeta& meta,
+                      std::string* output) {
+  if (output == nullptr) {
+    return Status::InvalidArgument("sstable time meta output is null");
+  }
+  std::string encoded(kSSTableTimeMetaPayloadSize, '\0');
+  char* data = encoded.data();
+  data[0] = meta.has_time_meta ? 1 : 0;
+  EncodeFixed64(data + 1, meta.min_ts_ns);
+  EncodeFixed64(data + 9, meta.max_ts_ns);
+  EncodeFixed32(data + 17, meta.min_symbol);
+  EncodeFixed32(data + 21, meta.max_symbol);
+  EncodeFixed32(data + 25, meta.tier);
+  EncodeFixed32(data + 29, 0);
+  output->swap(encoded);
+  return Status::OK();
+}
+
+// 严格解码定长 33B 的 SSTableTimeMeta 扩展块。
+Status DecodeTimeMeta(Slice payload, SSTableTimeMeta* meta) {
+  if (meta == nullptr) {
+    return Status::InvalidArgument("sstable time meta is null");
+  }
+  if (payload.size() != kSSTableTimeMetaPayloadSize) {
+    return Status::Corruption("invalid sstable time meta size");
+  }
+  const char* data = payload.data();
+  const uint8_t has_flag =
+      static_cast<uint8_t>(static_cast<unsigned char>(data[0]));
+  if (has_flag > 1 || DecodeFixed32(data + 29) != 0) {
+    return Status::Corruption("invalid sstable time meta header");
+  }
+  SSTableTimeMeta decoded;
+  decoded.has_time_meta = has_flag == 1;
+  decoded.min_ts_ns = DecodeFixed64(data + 1);
+  decoded.max_ts_ns = DecodeFixed64(data + 9);
+  decoded.min_symbol = DecodeFixed32(data + 17);
+  decoded.max_symbol = DecodeFixed32(data + 21);
+  decoded.tier = DecodeFixed32(data + 25);
+  if (decoded.has_time_meta &&
+      (decoded.min_ts_ns > decoded.max_ts_ns ||
+       decoded.min_symbol > decoded.max_symbol)) {
+    return Status::Corruption("invalid sstable time meta range");
+  }
+  *meta = decoded;
+  return Status::OK();
+}
+
 }  // namespace
 
 struct SSTableBuilder::Impl {
   Impl(std::string file_path, SSTableBuilderOptions options)
       : path(std::move(file_path)),
         block_size(options.block_size),
-        enable_bloom_filter(options.enable_bloom_filter) {}
+        enable_bloom_filter(options.enable_bloom_filter),
+        format_version(options.format_version),
+        compression(options.compression),
+        enable_ts_columnar(options.enable_ts_columnar),
+        ts_key_prefix(std::move(options.ts_key_prefix)),
+        tier(options.tier),
+        use_v2(options.format_version == 2 ||
+               options.compression != BlockCompressionType::kNone ||
+               options.enable_ts_columnar),
+        ts_block_builder(Slice(ts_key_prefix)) {}
 
   ~Impl() {
     if (fd >= 0) {
@@ -395,6 +708,14 @@ struct SSTableBuilder::Impl {
     }
     if (path.empty()) {
       return Status::InvalidArgument("sstable path is empty");
+    }
+    if (format_version != 1 && format_version != 2) {
+      return Status::InvalidArgument("invalid sstable format version");
+    }
+    if (!IsValidBlockCompressionType(
+            static_cast<uint8_t>(compression))) {
+      return Status::InvalidArgument(
+          "invalid sstable block compression type");
     }
     if (block_size == 0 || block_size > kSSTableMaxBlockSize) {
       return Status::InvalidArgument("invalid sstable block size");
@@ -436,7 +757,36 @@ struct SSTableBuilder::Impl {
     }
 
     std::string block;
-    Status status = AppendBlock(Slice(block_buffer), &block);
+    Status status;
+    if (!use_v2) {
+      status = AppendBlock(Slice(block_buffer), &block);
+    } else {
+      bool encoded = false;
+      // 优先尝试列式 Tick 编码，仅当体积严格更小时采用。
+      if (enable_ts_columnar && ts_block_builder.eligible()) {
+        std::string ts_payload;
+        const Status ts_status = ts_block_builder.Finish(&ts_payload);
+        if (ts_status.ok() &&
+            ts_payload.size() + kSSTableBlockCompressionHeaderSize <
+                block_buffer.size()) {
+          status = AppendBlockV2Compressed(
+              Slice(block_buffer), BlockCompressionType::kTsColumnar,
+              Slice(ts_payload), &block);
+          encoded = true;
+        }
+      }
+      if (!encoded) {
+        // 列式回退：按配置尝试 MiniLz4，否则原样写出。
+        if (compression == BlockCompressionType::kMiniLz4) {
+          status = AppendBlockV2(
+              Slice(block_buffer), BlockCompressionType::kMiniLz4,
+              &block);
+        } else {
+          status = AppendBlockV2(
+              Slice(block_buffer), BlockCompressionType::kNone, &block);
+        }
+      }
+    }
     if (!status.ok()) {
       return status;
     }
@@ -457,6 +807,9 @@ struct SSTableBuilder::Impl {
     block_buffer.clear();
     block_previous_user_key.clear();
     has_block_last_key = false;
+    if (use_v2) {
+      ts_block_builder.Reset();
+    }
     return Status::OK();
   }
 
@@ -485,6 +838,19 @@ struct SSTableBuilder::Impl {
   std::string path;
   size_t block_size;
   bool enable_bloom_filter = true;
+  uint32_t format_version = 1;
+  BlockCompressionType compression = BlockCompressionType::kNone;
+  bool enable_ts_columnar = false;
+  std::string ts_key_prefix;
+  uint32_t tier = 0;
+  bool use_v2 = false;
+  TsBlockBuilder ts_block_builder;
+  bool time_meta_all_valid = true;
+  bool has_time_meta_stats = false;
+  uint64_t min_ts_ns = 0;
+  uint64_t max_ts_ns = 0;
+  uint32_t min_symbol = 0;
+  uint32_t max_symbol = 0;
   int fd = -1;
   uint64_t file_offset = 0;
   bool finished = false;
@@ -578,6 +944,32 @@ Status SSTableBuilder::Add(const InternalKey& key, Slice value) {
     impl.bloom_last_user_key = key.user_key;
     impl.has_bloom_key = true;
   }
+  if (impl.use_v2 && impl.enable_ts_columnar) {
+    // 任一不合规条目都会使本块列式编码失效，直到下次 FlushBlock 重置。
+    (void)impl.ts_block_builder.TryAdd(key, value);
+  }
+  if (impl.use_v2) {
+    TsKey ts_key;
+    if (DecodeTsKey(Slice(key.user_key), Slice(impl.ts_key_prefix),
+                    &ts_key)
+            .ok()) {
+      if (!impl.has_time_meta_stats) {
+        impl.min_ts_ns = ts_key.bucket_ts_ns;
+        impl.max_ts_ns = ts_key.bucket_ts_ns;
+        impl.min_symbol = ts_key.symbol_id;
+        impl.max_symbol = ts_key.symbol_id;
+        impl.has_time_meta_stats = true;
+      } else {
+        impl.min_ts_ns = std::min(impl.min_ts_ns, ts_key.bucket_ts_ns);
+        impl.max_ts_ns = std::max(impl.max_ts_ns, ts_key.bucket_ts_ns);
+        impl.min_symbol = std::min(impl.min_symbol, ts_key.symbol_id);
+        impl.max_symbol = std::max(impl.max_symbol, ts_key.symbol_id);
+      }
+    } else {
+      // 存在非时序 Key 时不得标记时间元数据。
+      impl.time_meta_all_valid = false;
+    }
+  }
   ++impl.entry_count;
   return Status::OK();
 }
@@ -605,7 +997,13 @@ Status SSTableBuilder::Finish() {
     }
     status = BloomFilter::Build(bloom_keys, &filter_payload);
     if (status.ok()) {
-      status = AppendBlock(Slice(filter_payload), &filter_block);
+      if (impl.use_v2) {
+        status = AppendBlockV2(
+            Slice(filter_payload), BlockCompressionType::kNone,
+            &filter_block);
+      } else {
+        status = AppendBlock(Slice(filter_payload), &filter_block);
+      }
     }
   }
   Footer footer;
@@ -634,7 +1032,13 @@ Status SSTableBuilder::Finish() {
 
   std::string index_block;
   if (status.ok()) {
-    status = AppendBlock(Slice(index_payload), &index_block);
+    if (impl.use_v2) {
+      status = AppendBlockV2(
+          Slice(index_payload), BlockCompressionType::kNone,
+          &index_block);
+    } else {
+      status = AppendBlock(Slice(index_payload), &index_block);
+    }
   }
   if (status.ok()) {
     footer.index_offset = impl.file_offset;
@@ -644,9 +1048,41 @@ Status SSTableBuilder::Finish() {
   }
   footer.entry_count = impl.entry_count;
 
+  // v2 在索引块之后写出时间元数据扩展块。
+  if (status.ok() && impl.use_v2) {
+    SSTableTimeMeta meta;
+    meta.has_time_meta =
+        impl.entry_count > 0 && impl.time_meta_all_valid;
+    if (meta.has_time_meta) {
+      meta.min_ts_ns = impl.min_ts_ns;
+      meta.max_ts_ns = impl.max_ts_ns;
+      meta.min_symbol = impl.min_symbol;
+      meta.max_symbol = impl.max_symbol;
+    }
+    meta.tier = impl.tier;
+
+    std::string meta_payload;
+    std::string meta_block;
+    status = EncodeTimeMeta(meta, &meta_payload);
+    if (status.ok()) {
+      status = AppendBlockV2(
+          Slice(meta_payload), BlockCompressionType::kNone,
+          &meta_block);
+    }
+    if (status.ok()) {
+      footer.meta_offset = impl.file_offset;
+      status = impl.WriteAll(Slice(meta_block));
+      footer.meta_size = static_cast<uint64_t>(meta_block.size());
+    }
+  }
+
   std::string footer_data;
   if (status.ok()) {
-    status = EncodeFooter(footer, &footer_data);
+    if (impl.use_v2) {
+      status = EncodeFooterV2(footer, &footer_data);
+    } else {
+      status = EncodeFooter(footer, &footer_data);
+    }
   }
   if (status.ok()) {
     status = impl.WriteAll(Slice(footer_data));
@@ -722,15 +1158,64 @@ struct SSTableReader::Impl {
     }
   }
 
+  // 解码已解压的缓存块内容；v2 首字节为内部格式标记。
+  Status DecodeDataBlock(Slice payload,
+                         std::vector<BlockEntry>* entries) const {
+    if (format_version == 1) {
+      return DecodeDataPayload(payload, entries);
+    }
+    if (payload.empty()) {
+      return Status::Corruption("missing sstable block format marker");
+    }
+    const uint8_t marker = static_cast<uint8_t>(
+        static_cast<unsigned char>(payload.data()[0]));
+    const Slice body(payload.data() + 1, payload.size() - 1);
+    if (marker == kCachedBlockFormatRaw) {
+      return DecodeDataPayload(body, entries);
+    }
+    if (marker != kCachedBlockFormatTsColumnar) {
+      return Status::Corruption("invalid sstable block format marker");
+    }
+
+    std::vector<TsBlockEntry> ts_entries;
+    Status status = TsBlockReader::Decode(body, &ts_entries);
+    if (!status.ok()) {
+      return status;
+    }
+    std::vector<BlockEntry> decoded;
+    decoded.reserve(ts_entries.size());
+    for (size_t i = 0; i < ts_entries.size(); ++i) {
+      if (ts_entries[i].key.sequence == kMaxSequenceNumber) {
+        return Status::Corruption("invalid sstable data entry header");
+      }
+      // 列式块解码后必须仍满足块内严格递增。
+      if (i > 0 && CompareInternalKeys(ts_entries[i - 1].key,
+                                       ts_entries[i].key) >= 0) {
+        return Status::Corruption(
+            "ts columnar block entries are not strictly ordered");
+      }
+      BlockEntry entry;
+      entry.key = ts_entries[i].key;
+      entry.value = ts_entries[i].value;
+      decoded.push_back(std::move(entry));
+    }
+    entries->swap(decoded);
+    return Status::OK();
+  }
+
   Status LoadBlock(
       const BlockHandle& handle,
       std::shared_ptr<const std::string>* payload) const {
     if (payload == nullptr) {
       return Status::InvalidArgument("sstable block output is null");
     }
+    const uint64_t max_block_file_size =
+        format_version == 2
+            ? static_cast<uint64_t>(kSSTableV2MaxBlockFileSize)
+            : static_cast<uint64_t>(kSSTableMaxBlockSize +
+                                    kSSTableBlockTrailerSize);
     if (handle.size < kSSTableBlockTrailerSize ||
-        handle.size >
-            kSSTableMaxBlockSize + kSSTableBlockTrailerSize) {
+        handle.size > max_block_file_size) {
       return Status::Corruption("invalid sstable data block size");
     }
 
@@ -752,7 +1237,21 @@ struct SSTableReader::Impl {
     }
 
     std::string decoded;
-    status = DecodeBlock(Slice(block), &decoded);
+    if (format_version == 1) {
+      status = DecodeBlock(Slice(block), &decoded);
+    } else {
+      std::string body;
+      bool is_ts_columnar = false;
+      status = DecodeBlockV2(Slice(block), &body, &is_ts_columnar);
+      if (status.ok()) {
+        // 统一加 1B 内部格式标记后再缓存，保证命中/未命中路径一致。
+        decoded.reserve(1 + body.size());
+        decoded.push_back(static_cast<char>(
+            is_ts_columnar ? kCachedBlockFormatTsColumnar
+                           : kCachedBlockFormatRaw));
+        decoded.append(body);
+      }
+    }
     if (!status.ok()) {
       return status;
     }
@@ -770,7 +1269,9 @@ struct SSTableReader::Impl {
   std::string path;
   int fd = -1;
   uint64_t file_size = 0;
+  uint32_t format_version = 1;
   Footer footer;
+  SSTableTimeMeta time_meta;
   std::string filter_payload;
   std::vector<IndexEntry> index_entries;
   std::shared_ptr<LRUCache> block_cache;
@@ -808,84 +1309,236 @@ Status SSTableReader::Open(
 
   const uint64_t file_size =
       static_cast<uint64_t>(file_stat.st_size);
-  const uint64_t footer_offset = file_size - kSSTableFooterSize;
-  std::string footer_data;
-  Status status =
-      ReadRange(fd, footer_offset, kSSTableFooterSize, &footer_data);
+  Status status;
+  // 先读取文件末尾 8B magic，据此区分 v1 48B 与 v2 72B Footer。
+  std::string magic_data;
+  status = ReadRange(fd, file_size - sizeof(uint64_t),
+                     sizeof(uint64_t), &magic_data);
+  uint64_t magic = 0;
+  if (status.ok()) {
+    magic = DecodeFixed64(magic_data.data());
+  }
+
   Footer footer;
-  if (status.ok()) {
-    status = DecodeFooter(Slice(footer_data), &footer);
-  }
-  const bool no_filter =
-      footer.filter_size == 0 &&
-      footer.filter_offset == footer.index_offset;
-  const bool valid_filter =
-      footer.filter_size >= kSSTableBlockTrailerSize &&
-      footer.filter_size <=
-          kSSTableMaxBlockSize + kSSTableBlockTrailerSize &&
-      RangeFits(footer.filter_offset, footer.filter_size,
-                footer_offset) &&
-      footer.filter_offset + footer.filter_size ==
-          footer.index_offset;
-  if (status.ok() &&
-      ((!no_filter && !valid_filter) ||
-       footer.index_size < kSSTableBlockTrailerSize ||
-       footer.index_size >
-           kSSTableMaxBlockSize + kSSTableBlockTrailerSize ||
-       !RangeFits(footer.index_offset, footer.index_size,
-                  footer_offset) ||
-       footer.index_offset + footer.index_size != footer_offset)) {
-    status = Status::Corruption("invalid sstable footer ranges");
-  }
-
+  uint32_t format_version = 1;
+  SSTableTimeMeta time_meta;
   std::string filter_payload;
-  if (status.ok() && footer.filter_size != 0) {
-    std::string filter_block;
-    status = ReadRange(fd, footer.filter_offset,
-                       static_cast<size_t>(footer.filter_size),
-                       &filter_block);
-    if (status.ok()) {
-      status = DecodeBlock(Slice(filter_block), &filter_payload);
-    }
-    if (status.ok()) {
-      status = ValidateBloomPayload(Slice(filter_payload));
-    }
-  }
-
   std::vector<IndexEntry> index_entries;
-  if (status.ok()) {
-    std::string index_block;
-    status = ReadRange(fd, footer.index_offset,
-                       static_cast<size_t>(footer.index_size),
-                       &index_block);
-    std::string index_payload;
-    if (status.ok()) {
-      status = DecodeBlock(Slice(index_block), &index_payload);
-    }
-    if (status.ok()) {
-      status = DecodeIndexBlock(Slice(index_payload), &index_entries);
-    }
-  }
 
-  uint64_t expected_offset = 0;
-  if (status.ok()) {
-    for (const IndexEntry& entry : index_entries) {
-      if (entry.block.offset != expected_offset ||
-          !RangeFits(entry.block.offset, entry.block.size,
-                     footer.filter_offset)) {
-        status = Status::Corruption(
-            "invalid sstable data block layout");
-        break;
-      }
-      expected_offset += entry.block.size;
+  if (status.ok() && magic == kSSTableMagicV1) {
+    format_version = 1;
+    const uint64_t footer_offset = file_size - kSSTableFooterSize;
+    std::string footer_data;
+    status =
+        ReadRange(fd, footer_offset, kSSTableFooterSize, &footer_data);
+    if (status.ok()) {
+      status = DecodeFooter(Slice(footer_data), &footer);
     }
+    const bool no_filter =
+        footer.filter_size == 0 &&
+        footer.filter_offset == footer.index_offset;
+    const bool valid_filter =
+        footer.filter_size >= kSSTableBlockTrailerSize &&
+        footer.filter_size <=
+            kSSTableMaxBlockSize + kSSTableBlockTrailerSize &&
+        RangeFits(footer.filter_offset, footer.filter_size,
+                  footer_offset) &&
+        footer.filter_offset + footer.filter_size ==
+            footer.index_offset;
     if (status.ok() &&
-        (expected_offset != footer.filter_offset ||
-         (index_entries.empty() !=
-          (footer.entry_count == 0)))) {
-      status = Status::Corruption(
-          "sstable data block index mismatch");
+        ((!no_filter && !valid_filter) ||
+         footer.index_size < kSSTableBlockTrailerSize ||
+         footer.index_size >
+             kSSTableMaxBlockSize + kSSTableBlockTrailerSize ||
+         !RangeFits(footer.index_offset, footer.index_size,
+                    footer_offset) ||
+         footer.index_offset + footer.index_size != footer_offset)) {
+      status = Status::Corruption("invalid sstable footer ranges");
     }
+
+    if (status.ok() && footer.filter_size != 0) {
+      std::string filter_block;
+      status = ReadRange(fd, footer.filter_offset,
+                         static_cast<size_t>(footer.filter_size),
+                         &filter_block);
+      if (status.ok()) {
+        status = DecodeBlock(Slice(filter_block), &filter_payload);
+      }
+      if (status.ok()) {
+        status = ValidateBloomPayload(Slice(filter_payload));
+      }
+    }
+
+    if (status.ok()) {
+      std::string index_block;
+      status = ReadRange(fd, footer.index_offset,
+                         static_cast<size_t>(footer.index_size),
+                         &index_block);
+      std::string index_payload;
+      if (status.ok()) {
+        status = DecodeBlock(Slice(index_block), &index_payload);
+      }
+      if (status.ok()) {
+        status = DecodeIndexBlock(
+            Slice(index_payload),
+            kSSTableMaxBlockSize + kSSTableBlockTrailerSize,
+            &index_entries);
+      }
+    }
+
+    if (status.ok()) {
+      uint64_t expected_offset = 0;
+      for (const IndexEntry& entry : index_entries) {
+        if (entry.block.offset != expected_offset ||
+            !RangeFits(entry.block.offset, entry.block.size,
+                       footer.filter_offset)) {
+          status = Status::Corruption(
+              "invalid sstable data block layout");
+          break;
+        }
+        expected_offset += entry.block.size;
+      }
+      if (status.ok() &&
+          (expected_offset != footer.filter_offset ||
+           (index_entries.empty() !=
+            (footer.entry_count == 0)))) {
+        status = Status::Corruption(
+            "sstable data block index mismatch");
+      }
+    }
+  } else if (status.ok() && magic == kSSTableMagicV2) {
+    format_version = 2;
+    if (file_size < kSSTableFooterSizeV2) {
+      status = Status::Corruption("sstable file is too small");
+    } else {
+      const uint64_t footer_offset =
+          file_size - kSSTableFooterSizeV2;
+      std::string footer_data;
+      status = ReadRange(fd, footer_offset, kSSTableFooterSizeV2,
+                         &footer_data);
+      if (status.ok()) {
+        status = DecodeFooterV2(Slice(footer_data), &footer);
+      }
+
+      // 校验 filter/index/meta 三个区间连续且无重叠。
+      const uint64_t max_block_file_size =
+          static_cast<uint64_t>(kSSTableV2MaxBlockFileSize);
+      const bool filter_ok =
+          (footer.filter_size == 0 &&
+           footer.filter_offset == footer.index_offset) ||
+          (footer.filter_size >= kSSTableBlockTrailerSize &&
+           footer.filter_size <= max_block_file_size &&
+           RangeFits(footer.filter_offset, footer.filter_size,
+                     footer_offset) &&
+           footer.filter_offset + footer.filter_size ==
+               footer.index_offset);
+      const bool index_ok =
+          footer.index_size >= kSSTableBlockTrailerSize &&
+          footer.index_size <= max_block_file_size &&
+          RangeFits(footer.index_offset, footer.index_size,
+                    footer_offset) &&
+          footer.index_offset + footer.index_size ==
+              footer.meta_offset;
+      const bool meta_ok =
+          (footer.meta_size == 0 &&
+           footer.meta_offset == footer_offset) ||
+          (footer.meta_size >= kSSTableBlockTrailerSize &&
+           footer.meta_size <= max_block_file_size &&
+           RangeFits(footer.meta_offset, footer.meta_size,
+                     footer_offset) &&
+           footer.meta_offset + footer.meta_size == footer_offset);
+      if (status.ok() && !(filter_ok && index_ok && meta_ok)) {
+        status = Status::Corruption("invalid sstable footer ranges");
+      }
+
+      if (status.ok() && footer.filter_size != 0) {
+        std::string filter_block;
+        status = ReadRange(fd, footer.filter_offset,
+                           static_cast<size_t>(footer.filter_size),
+                           &filter_block);
+        std::string decoded_payload;
+        bool is_ts_columnar = false;
+        if (status.ok()) {
+          status = DecodeBlockV2(Slice(filter_block),
+                                 &decoded_payload, &is_ts_columnar);
+        }
+        if (status.ok() && is_ts_columnar) {
+          status = Status::Corruption(
+              "unexpected ts columnar metadata block");
+        }
+        if (status.ok()) {
+          status = ValidateBloomPayload(Slice(decoded_payload));
+        }
+        if (status.ok()) {
+          filter_payload = std::move(decoded_payload);
+        }
+      }
+
+      if (status.ok()) {
+        std::string index_block;
+        status = ReadRange(fd, footer.index_offset,
+                           static_cast<size_t>(footer.index_size),
+                           &index_block);
+        std::string index_payload;
+        bool is_ts_columnar = false;
+        if (status.ok()) {
+          status = DecodeBlockV2(Slice(index_block), &index_payload,
+                                 &is_ts_columnar);
+        }
+        if (status.ok() && is_ts_columnar) {
+          status = Status::Corruption(
+              "unexpected ts columnar metadata block");
+        }
+        if (status.ok()) {
+          status = DecodeIndexBlock(
+              Slice(index_payload), max_block_file_size,
+              &index_entries);
+        }
+      }
+
+      if (status.ok() && footer.meta_size != 0) {
+        std::string meta_block;
+        status = ReadRange(fd, footer.meta_offset,
+                           static_cast<size_t>(footer.meta_size),
+                           &meta_block);
+        std::string meta_payload;
+        bool is_ts_columnar = false;
+        if (status.ok()) {
+          status = DecodeBlockV2(Slice(meta_block), &meta_payload,
+                                 &is_ts_columnar);
+        }
+        if (status.ok() && is_ts_columnar) {
+          status = Status::Corruption(
+              "unexpected ts columnar metadata block");
+        }
+        if (status.ok()) {
+          status = DecodeTimeMeta(Slice(meta_payload), &time_meta);
+        }
+      }
+
+      if (status.ok()) {
+        uint64_t expected_offset = 0;
+        for (const IndexEntry& entry : index_entries) {
+          if (entry.block.offset != expected_offset ||
+              !RangeFits(entry.block.offset, entry.block.size,
+                         footer.filter_offset)) {
+            status = Status::Corruption(
+                "invalid sstable data block layout");
+            break;
+          }
+          expected_offset += entry.block.size;
+        }
+        if (status.ok() &&
+            (expected_offset != footer.filter_offset ||
+             (index_entries.empty() !=
+              (footer.entry_count == 0)))) {
+          status = Status::Corruption(
+              "sstable data block index mismatch");
+        }
+      }
+    }
+  } else if (status.ok()) {
+    status = Status::Corruption("invalid sstable magic");
   }
 
   if (!status.ok()) {
@@ -897,7 +1550,9 @@ Status SSTableReader::Open(
   impl->path = std::move(path);
   impl->fd = fd;
   impl->file_size = file_size;
+  impl->format_version = format_version;
   impl->footer = footer;
+  impl->time_meta = time_meta;
   impl->filter_payload = std::move(filter_payload);
   impl->index_entries = std::move(index_entries);
   impl->block_cache = std::move(block_cache);
@@ -943,7 +1598,7 @@ Status SSTableReader::Get(Slice user_key,
     return status;
   }
   std::vector<BlockEntry> entries;
-  status = DecodeDataPayload(Slice(*payload), &entries);
+  status = impl_->DecodeDataBlock(Slice(*payload), &entries);
   if (!status.ok()) {
     return status;
   }
@@ -982,6 +1637,14 @@ const std::string& SSTableReader::path() const {
   return impl_->path;
 }
 
+uint32_t SSTableReader::format_version() const {
+  return impl_->format_version;
+}
+
+const SSTableTimeMeta& SSTableReader::time_meta() const {
+  return impl_->time_meta;
+}
+
 struct SSTableReader::Iterator::Impl {
   explicit Impl(const SSTableReader::Impl* reader_impl)
       : reader(reader_impl) {}
@@ -1002,7 +1665,7 @@ struct SSTableReader::Iterator::Impl {
     if (!status.ok()) {
       return status;
     }
-    status = DecodeDataPayload(Slice(*payload), &entries);
+    status = reader->DecodeDataBlock(Slice(*payload), &entries);
     if (!status.ok()) {
       entries.clear();
       return status;
