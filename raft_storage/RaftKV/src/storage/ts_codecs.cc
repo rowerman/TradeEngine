@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 
 namespace raftkv {
@@ -301,6 +302,287 @@ Status DeltaOfDeltaDecoder::Decode(Slice encoded, size_t expected_count,
   }
   if (!reader.RemainingBitsAreZero()) {
     return Status::Corruption("non-zero padding bits in dod stream");
+  }
+  out->swap(values);
+  return Status::OK();
+}
+
+namespace {
+
+// 可移植 64 位前导零计数；输入为 0 时返回 64。
+size_t CountLeadingZeros64(uint64_t value) {
+  if (value == 0) {
+    return 64;
+  }
+  size_t zeros = 0;
+  for (int i = 63; i >= 0; --i) {
+    if (((value >> i) & 1ULL) != 0) {
+      break;
+    }
+    ++zeros;
+  }
+  return zeros;
+}
+
+// 可移植 64 位尾随零计数；输入为 0 时返回 64。
+size_t CountTrailingZeros64(uint64_t value) {
+  if (value == 0) {
+    return 64;
+  }
+  size_t zeros = 0;
+  while (((value >> zeros) & 1ULL) == 0) {
+    ++zeros;
+  }
+  return zeros;
+}
+
+// 通过 memcpy 将 double 位模式转换为 uint64_t，避免 UB。
+static_assert(sizeof(double) == sizeof(uint64_t),
+              "Gorilla codec requires 64-bit double");
+uint64_t DoubleToBits(double value) {
+  uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+// 通过 memcpy 将 uint64_t 位模式还原为 double，避免 UB。
+double BitsToDouble(uint64_t bits) {
+  double value = 0.0;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+}  // namespace
+
+void GorillaDoubleEncoder::Add(double value) {
+  AddBits(DoubleToBits(value));
+}
+
+void GorillaDoubleEncoder::AddBits(uint64_t bits) {
+  if (count_ == 0) {
+    // 首个值直接写 64 位原始位模式。
+    writer_.WriteBits(bits, 64);
+    prev_bits_ = bits;
+    count_ = 1;
+    return;
+  }
+  const uint64_t xor_val = bits ^ prev_bits_;
+  if (xor_val == 0) {
+    // 完全相同：仅写 1 位控制位 0。
+    writer_.WriteBit(false);
+    ++count_;
+    return;
+  }
+  // 存在差异：写控制位 1，并按 Gorilla XOR 规则编码有效位窗口。
+  writer_.WriteBit(true);
+  const uint32_t raw_leading =
+      static_cast<uint32_t>(CountLeadingZeros64(xor_val));
+  const uint32_t trailing =
+      static_cast<uint32_t>(CountTrailingZeros64(xor_val));
+  // 前导零限制在 5 位可表示范围 [0, 31]。
+  const uint32_t clamped_leading = std::min<uint32_t>(raw_leading, 31U);
+  if (has_prev_window_ && raw_leading >= prev_leading_ &&
+      trailing >= prev_trailing_) {
+    // 复用上一次窗口：控制位 10 + 窗口内 meaningful_bits 位。
+    writer_.WriteBit(false);
+    const int meaningful_bits =
+        64 - static_cast<int>(prev_leading_) -
+        static_cast<int>(prev_trailing_);
+    writer_.WriteBits(xor_val >> prev_trailing_, meaningful_bits);
+  } else {
+    // 建立新窗口：控制位 11 + 5 位前导零 + 6 位长度减一 + 有效位。
+    writer_.WriteBit(true);
+    const int meaningful_len =
+        64 - static_cast<int>(clamped_leading) -
+        static_cast<int>(trailing);
+    writer_.WriteBits(clamped_leading, 5);
+    writer_.WriteBits(static_cast<uint64_t>(meaningful_len - 1), 6);
+    writer_.WriteBits(xor_val >> trailing, meaningful_len);
+    prev_leading_ = clamped_leading;
+    prev_trailing_ = trailing;
+    has_prev_window_ = true;
+  }
+  prev_bits_ = bits;
+  ++count_;
+}
+
+void GorillaDoubleEncoder::Finish(std::string* output) {
+  if (output == nullptr) {
+    return;
+  }
+  writer_.Flush();
+  output->assign(writer_.buffer());
+}
+
+void GorillaDoubleEncoder::Reset() {
+  writer_.Reset();
+  count_ = 0;
+  prev_bits_ = 0;
+  prev_leading_ = 0;
+  prev_trailing_ = 0;
+  has_prev_window_ = false;
+}
+
+Status GorillaDoubleDecoder::DecodeBits(Slice encoded, size_t expected_count,
+                                        std::vector<uint64_t>* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument("output is null");
+  }
+  if (expected_count == 0) {
+    if (!encoded.empty()) {
+      return Status::Corruption("non-empty stream for zero count");
+    }
+    out->clear();
+    return Status::OK();
+  }
+  // 首个值占 8 字节；后续每个值至少占 1 位，据此做精确字节下界校验。
+  if (encoded.size() < 8) {
+    return Status::Corruption("truncated gorilla stream");
+  }
+  if (expected_count >= 2) {
+    const size_t rem = expected_count - 1;
+    const size_t min_extra_bytes = (rem / 8) + (rem % 8 != 0 ? 1 : 0);
+    if (encoded.size() - 8 < min_extra_bytes) {
+      return Status::Corruption("truncated gorilla stream");
+    }
+  }
+
+  BitReader reader(encoded);
+  std::vector<uint64_t> values;
+  // 限制预分配容量，防止恶意超大 expected_count 引发内存放大。
+  const size_t initial_reserve =
+      std::min(expected_count,
+               std::min(values.max_size(),
+                        std::max<size_t>(encoded.size(), 64)));
+  values.reserve(initial_reserve);
+
+  uint64_t prev_value = 0;
+  if (!reader.ReadBits(64, &prev_value)) {
+    return Status::Corruption("truncated gorilla stream");
+  }
+  values.push_back(prev_value);
+
+  uint32_t prev_leading = 0;
+  uint32_t prev_trailing = 0;
+  bool has_prev_window = false;
+
+  for (size_t i = 1; i < expected_count; ++i) {
+    bool xor_bit = false;
+    if (!reader.ReadBit(&xor_bit)) {
+      return Status::Corruption("truncated gorilla stream");
+    }
+    uint64_t value = prev_value;
+    if (xor_bit) {
+      bool new_window = false;
+      if (!reader.ReadBit(&new_window)) {
+        return Status::Corruption("truncated gorilla stream");
+      }
+      uint64_t field = 0;
+      uint64_t meaningful_bits = 0;
+      uint32_t leading = 0;
+      uint32_t trailing = 0;
+      if (new_window) {
+        // 新窗口：读取 5 位 leading 与 6 位长度减一。
+        uint64_t leading_bits = 0;
+        uint64_t len_minus_1 = 0;
+        if (!reader.ReadBits(5, &leading_bits) ||
+            !reader.ReadBits(6, &len_minus_1)) {
+          return Status::Corruption("truncated gorilla stream");
+        }
+        leading = static_cast<uint32_t>(leading_bits);
+        meaningful_bits = len_minus_1 + 1;
+        // leading + meaningful 不得超过 64，防止 trailing 下溢。
+        if (static_cast<uint64_t>(leading) + meaningful_bits > 64) {
+          return Status::Corruption("invalid gorilla window");
+        }
+        trailing = 64 - leading - static_cast<uint32_t>(meaningful_bits);
+        if (!reader.ReadBits(static_cast<int>(meaningful_bits), &field)) {
+          return Status::Corruption("truncated gorilla stream");
+        }
+        prev_leading = leading;
+        prev_trailing = trailing;
+        has_prev_window = true;
+      } else {
+        // 复用窗口：必须已存在前序窗口。
+        if (!has_prev_window) {
+          return Status::Corruption("gorilla reuse window without previous");
+        }
+        leading = prev_leading;
+        trailing = prev_trailing;
+        meaningful_bits = 64 - leading - trailing;
+        if (!reader.ReadBits(static_cast<int>(meaningful_bits), &field)) {
+          return Status::Corruption("truncated gorilla stream");
+        }
+      }
+      // trailing 已保证在 [0, 63]，左移安全。
+      value = prev_value ^ (field << trailing);
+    }
+    values.push_back(value);
+    prev_value = value;
+  }
+
+  // 只允许最后一个字节内不足 8 位的零填充。
+  if (reader.bits_remaining() >= 8 || !reader.RemainingBitsAreZero()) {
+    return Status::Corruption("invalid gorilla padding");
+  }
+  out->swap(values);
+  return Status::OK();
+}
+
+Status GorillaDoubleDecoder::Decode(Slice encoded, size_t expected_count,
+                                    std::vector<double>* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument("output is null");
+  }
+  std::vector<uint64_t> bits;
+  const Status status = DecodeBits(encoded, expected_count, &bits);
+  if (!status.ok()) {
+    return status;
+  }
+  std::vector<double> values;
+  values.reserve(bits.size());
+  for (uint64_t item : bits) {
+    values.push_back(BitsToDouble(item));
+  }
+  out->swap(values);
+  return Status::OK();
+}
+
+void GorillaInt64Encoder::Add(int64_t value) {
+  // 复用 GorillaDoubleEncoder 的无损位模式编码路径。
+  static_assert(sizeof(int64_t) == sizeof(uint64_t),
+                "Gorilla codec requires 64-bit int64_t");
+  uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  encoder_.Add(bits);
+}
+
+void GorillaInt64Encoder::Finish(std::string* output) {
+  encoder_.Finish(output);
+}
+
+void GorillaInt64Encoder::Reset() {
+  encoder_.Reset();
+}
+
+Status GorillaInt64Decoder::Decode(Slice encoded, size_t expected_count,
+                                   std::vector<int64_t>* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument("output is null");
+  }
+  std::vector<uint64_t> bits;
+  const Status status = DeltaOfDeltaDecoder::Decode(encoded, expected_count,
+                                                    &bits);
+  if (!status.ok()) {
+    return status;
+  }
+  // 仅在解码成功后构造输出并原子替换，失败时不修改 *out。
+  std::vector<int64_t> values;
+  values.reserve(bits.size());
+  for (uint64_t item : bits) {
+    int64_t value = 0;
+    std::memcpy(&value, &item, sizeof(value));
+    values.push_back(value);
   }
   out->swap(values);
   return Status::OK();

@@ -104,6 +104,74 @@ class DeltaOfDeltaDecoder {
                        std::vector<uint64_t>* out);
 };
 
+// Gorilla XOR 浮点编码器（按 uint64_t 位模式编码，不内嵌元素计数）。
+class GorillaDoubleEncoder {
+ public:
+  // 追加一个 double 值（通过位模式拷贝）。
+  void Add(double value);
+
+  // 追加一个原始 64 位位模式。
+  void AddBits(uint64_t bits);
+
+  // 将补齐后的位流覆盖写入 output；连续调用幂等。
+  // 若需继续 Add() 须先调用 Reset()。
+  void Finish(std::string* output);
+
+  // 返回已追加的值数量。
+  size_t count() const { return count_; }
+
+  // 清空编码状态以便复用。
+  void Reset();
+
+ private:
+  BitWriter writer_;
+  size_t count_ = 0;
+  uint64_t prev_bits_ = 0;
+  uint32_t prev_leading_ = 0;
+  uint32_t prev_trailing_ = 0;
+  bool has_prev_window_ = false;
+};
+
+// Gorilla XOR 浮点解码器（严格按位模式还原 double）。
+class GorillaDoubleDecoder {
+ public:
+  // 按 expected_count 解码为 double 序列；失败时不修改 *out。
+  static Status Decode(Slice encoded, size_t expected_count,
+                       std::vector<double>* out);
+
+  // 按 expected_count 解码为原始 64 位位模式；失败时不修改 *out。
+  static Status DecodeBits(Slice encoded, size_t expected_count,
+                           std::vector<uint64_t>* out);
+};
+
+// 定点 int64_t 时间序列编码器；直接复用 DeltaOfDeltaEncoder。
+class GorillaInt64Encoder {
+ public:
+  // 追加一个 int64_t 值（按位模式无损转换）。
+  void Add(int64_t value);
+
+  // 将补齐后的位流覆盖写入 output；连续调用幂等。
+  // 若需继续 Add() 须先调用 Reset()。
+  void Finish(std::string* output);
+
+  // 返回已追加的值数量。
+  size_t count() const { return encoder_.count(); }
+
+  // 清空编码状态以便复用。
+  void Reset();
+
+ private:
+  DeltaOfDeltaEncoder encoder_;
+};
+
+// 定点 int64_t 时间序列解码器；直接复用 DeltaOfDeltaDecoder。
+class GorillaInt64Decoder {
+ public:
+  // 按 expected_count 解码为 int64_t 序列；失败时不修改 *out。
+  static Status Decode(Slice encoded, size_t expected_count,
+                       std::vector<int64_t>* out);
+};
+
 }  // namespace raftkv
 
 #endif  // RAFTKV_STORAGE_TS_CODECS_H_

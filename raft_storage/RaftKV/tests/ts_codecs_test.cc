@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <random>
 #include <string>
@@ -447,6 +448,505 @@ TEST(TsCodecsTest, DeltaOfDeltaCorruptionHandling) {
     const std::string small(16, '\0');
     expect_corruption(Slice(small), std::numeric_limits<size_t>::max());
     expect_corruption(Slice(small), size_t{1} << 60);
+  }
+}
+
+// 通过 memcpy 获取 double 的精确位模式，避免浮点比较与 UB。
+uint64_t DoubleBits(double value) {
+  uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+// 使用 GorillaDoubleEncoder 编码任意位模式序列。
+std::string EncodeGorillaBits(const std::vector<uint64_t>& values) {
+  GorillaDoubleEncoder encoder;
+  for (uint64_t bits : values) {
+    encoder.AddBits(bits);
+  }
+  std::string encoded;
+  encoder.Finish(&encoded);
+  return encoded;
+}
+
+// 编码 double 序列并逐比特校验解码结果。
+void ExpectGorillaRoundTrip(const std::vector<double>& values) {
+  GorillaDoubleEncoder encoder;
+  for (double value : values) {
+    encoder.Add(value);
+  }
+  std::string encoded;
+  encoder.Finish(&encoded);
+
+  std::vector<double> decoded;
+  const Status status = GorillaDoubleDecoder::Decode(
+      Slice(encoded), values.size(), &decoded);
+  ASSERT_TRUE(status.ok()) << status.ToString();
+  ASSERT_EQ(decoded.size(), values.size());
+  for (size_t i = 0; i < values.size(); ++i) {
+    EXPECT_EQ(DoubleBits(decoded[i]), DoubleBits(values[i])) << "i=" << i;
+  }
+
+  std::vector<uint64_t> decoded_bits;
+  const Status bits_status = GorillaDoubleDecoder::DecodeBits(
+      Slice(encoded), values.size(), &decoded_bits);
+  ASSERT_TRUE(bits_status.ok()) << bits_status.ToString();
+  ASSERT_EQ(decoded_bits.size(), values.size());
+  for (size_t i = 0; i < values.size(); ++i) {
+    EXPECT_EQ(decoded_bits[i], DoubleBits(values[i])) << "i=" << i;
+  }
+}
+
+TEST(TsCodecsTest, GorillaDoubleEmptyAndSmall) {
+  GorillaDoubleEncoder encoder;
+  EXPECT_EQ(encoder.count(), 0U);
+  encoder.Finish(nullptr);
+
+  std::string encoded = "junk";
+  encoder.Finish(&encoded);
+  EXPECT_TRUE(encoded.empty());
+
+  // expected_count == 0 且空流：清空 out 并成功。
+  std::vector<double> out = {1.0, 2.0};
+  Status status = GorillaDoubleDecoder::Decode(Slice(""), 0, &out);
+  ASSERT_TRUE(status.ok()) << status.ToString();
+  EXPECT_TRUE(out.empty());
+
+  std::vector<uint64_t> out_bits = {7, 8};
+  status = GorillaDoubleDecoder::DecodeBits(Slice(""), 0, &out_bits);
+  ASSERT_TRUE(status.ok()) << status.ToString();
+  EXPECT_TRUE(out_bits.empty());
+
+  // 单元素与双元素往返。
+  ExpectGorillaRoundTrip({});
+  ExpectGorillaRoundTrip({0.0});
+  ExpectGorillaRoundTrip({42.75});
+  ExpectGorillaRoundTrip({1.5, -2.25});
+  ExpectGorillaRoundTrip({-2.25, 1.5});
+
+  // Finish 幂等与 Reset。
+  GorillaDoubleEncoder counter;
+  counter.Add(1.0);
+  counter.Add(2.0);
+  counter.Add(3.0);
+  EXPECT_EQ(counter.count(), 3U);
+  std::string first;
+  counter.Finish(&first);
+  std::string second;
+  counter.Finish(&second);
+  EXPECT_EQ(first, second);
+  EXPECT_EQ(counter.count(), 3U);
+  counter.Reset();
+  EXPECT_EQ(counter.count(), 0U);
+  std::string after_reset = "junk";
+  counter.Finish(&after_reset);
+  EXPECT_TRUE(after_reset.empty());
+}
+
+TEST(TsCodecsTest, GorillaDoubleZeroSignAlternation) {
+  // +0.0 与 -0.0 交替：必须逐比特保留符号位。
+  std::vector<uint64_t> patterns;
+  std::vector<double> values;
+  const double positive_zero = 0.0;
+  const double negative_zero = -0.0;
+  ASSERT_NE(DoubleBits(positive_zero), DoubleBits(negative_zero));
+  for (int i = 0; i < 200; ++i) {
+    const bool negative = (i % 2) != 0;
+    patterns.push_back(negative ? 0x8000000000000000ULL : 0x0000000000000000ULL);
+    values.push_back(negative ? negative_zero : positive_zero);
+  }
+  ExpectGorillaRoundTrip(values);
+
+  const std::string encoded = EncodeGorillaBits(patterns);
+  std::vector<uint64_t> decoded;
+  ASSERT_TRUE(GorillaDoubleDecoder::DecodeBits(Slice(encoded), patterns.size(),
+                                               &decoded)
+                  .ok());
+  EXPECT_EQ(decoded, patterns);
+  for (size_t i = 0; i < decoded.size(); ++i) {
+    const uint64_t sign = decoded[i] >> 63;
+    EXPECT_EQ(sign, static_cast<uint64_t>(i % 2)) << "i=" << i;
+  }
+  // 交替符号流压缩比应显著优于 8B/条。
+  EXPECT_LT(encoded.size() * 4U, patterns.size() * sizeof(uint64_t));
+}
+
+TEST(TsCodecsTest, GorillaDoubleNaNAndSpecialBitPatterns) {
+  const std::vector<uint64_t> patterns = {
+      0x7FF8000000000000ULL,  // quiet NaN
+      0x7FF0000000000001ULL,  // signaling NaN
+      0x7FF8DEADBEEF1234ULL,  // 自定义 payload NaN
+      0xFFF8000000000000ULL,  // 负 quiet NaN
+      0xFFF0000000000001ULL,  // 负 signaling NaN
+      0x7FF0000000000000ULL,  // +Inf
+      0xFFF0000000000000ULL,  // -Inf
+      0x0000000000000001ULL,  // 最小 subnormal
+      0x000FFFFFFFFFFFFFULL,  // 最大 subnormal
+      0x800FFFFFFFFFFFFFULL,  // 负最大 subnormal
+      0x0000000000000000ULL,  // +0.0
+      0x8000000000000000ULL,  // -0.0
+      0x7FEFFFFFFFFFFFFFULL,  // DBL_MAX
+      0xFFEFFFFFFFFFFFFFULL,  // -DBL_MAX
+      0x3FF0000000000000ULL,  // 1.0
+  };
+  std::vector<double> values;
+  for (uint64_t bits : patterns) {
+    double value = 0.0;
+    std::memcpy(&value, &bits, sizeof(value));
+    values.push_back(value);
+  }
+  ExpectGorillaRoundTrip(values);
+
+  // 逐位模式单独往返，确保任意 NaN payload 无损。
+  for (uint64_t bits : patterns) {
+    const std::string encoded = EncodeGorillaBits({bits});
+    std::vector<uint64_t> decoded;
+    ASSERT_TRUE(GorillaDoubleDecoder::DecodeBits(Slice(encoded), 1, &decoded)
+                    .ok());
+    ASSERT_EQ(decoded.size(), 1U);
+    EXPECT_EQ(decoded[0], bits);
+  }
+}
+
+TEST(TsCodecsTest, GorillaDoubleCompressionRepeatedAndJitter) {
+  // 大量重复价格：编码体积应远小于原始 8B/条。
+  std::vector<double> repeated(4000, 100.25);
+  GorillaDoubleEncoder encoder;
+  for (double value : repeated) {
+    encoder.Add(value);
+  }
+  std::string encoded;
+  encoder.Finish(&encoded);
+  EXPECT_LT(encoded.size() * 8U, repeated.size() * sizeof(uint64_t));
+  ExpectGorillaRoundTrip(repeated);
+
+  // 微幅波动价格序列：十进制 0.0001 在二进制下尾数几乎全翻转，
+  // 压缩后仅略小于原始大小，这里只断言严格变小。
+  std::vector<double> jitter;
+  jitter.reserve(2000);
+  for (int i = 0; i < 2000; ++i) {
+    const int offset = (i % 7) - 3;
+    jitter.push_back(100.0 + static_cast<double>(offset) * 0.0001);
+  }
+  GorillaDoubleEncoder jitter_encoder;
+  for (double value : jitter) {
+    jitter_encoder.Add(value);
+  }
+  std::string jitter_encoded;
+  jitter_encoder.Finish(&jitter_encoded);
+  EXPECT_LT(jitter_encoded.size(), jitter.size() * sizeof(uint64_t));
+  ExpectGorillaRoundTrip(jitter);
+
+  // 二进精确步长抖动序列：0.25 可精确表示，XOR 有效位很少，压缩率应优于 2x。
+  std::vector<double> dyadic;
+  dyadic.reserve(2000);
+  for (int i = 0; i < 2000; ++i) {
+    const int offset = (i % 7) - 3;
+    dyadic.push_back(100.0 + static_cast<double>(offset) * 0.25);
+  }
+  GorillaDoubleEncoder dyadic_encoder;
+  for (double value : dyadic) {
+    dyadic_encoder.Add(value);
+  }
+  std::string dyadic_encoded;
+  dyadic_encoder.Finish(&dyadic_encoded);
+  EXPECT_LT(dyadic_encoded.size() * 2U, dyadic.size() * sizeof(uint64_t));
+  ExpectGorillaRoundTrip(dyadic);
+}
+
+TEST(TsCodecsTest, GorillaDoubleWindowReuseAndClampPaths) {
+  // 窗口复用路径：第二个值建立窗口，第三个值完全落在同一窗口内。
+  {
+    const std::vector<uint64_t> values = {
+        0x0000000000000000ULL,
+        0x0F000000000000F0ULL,  // leading=4, trailing=4
+        0x0E000000000000E0ULL,  // 与上一值异或仍落在 [4, 60] 窗口内
+    };
+    const std::string encoded = EncodeGorillaBits(values);
+    std::vector<uint64_t> decoded;
+    ASSERT_TRUE(GorillaDoubleDecoder::DecodeBits(Slice(encoded), values.size(),
+                                                 &decoded)
+                    .ok());
+    EXPECT_EQ(decoded, values);
+  }
+
+  // leading > 31 钳制路径：xor == 1，raw_leading=63 -> clamped_leading=31。
+  {
+    const std::vector<uint64_t> values = {0x0000000000000000ULL,
+                                          0x0000000000000001ULL,
+                                          0x0000000000000000ULL,
+                                          0x0000000000000001ULL};
+    const std::string encoded = EncodeGorillaBits(values);
+    std::vector<uint64_t> decoded;
+    ASSERT_TRUE(GorillaDoubleDecoder::DecodeBits(Slice(encoded), values.size(),
+                                                 &decoded)
+                    .ok());
+    EXPECT_EQ(decoded, values);
+  }
+
+  // meaningful_len == 64 路径：异或值最高位与最低位均非零。
+  {
+    const std::vector<uint64_t> values = {
+        0x0000000000000000ULL,
+        0x8000000000000001ULL,
+        0x0000000000000000ULL,
+        0x8000000000000001ULL,
+    };
+    const std::string encoded = EncodeGorillaBits(values);
+    std::vector<uint64_t> decoded;
+    ASSERT_TRUE(GorillaDoubleDecoder::DecodeBits(Slice(encoded), values.size(),
+                                                 &decoded)
+                    .ok());
+    EXPECT_EQ(decoded, values);
+  }
+
+  // 同窗口内复用后再切换到新窗口。
+  {
+    const std::vector<uint64_t> values = {
+        0x123456789ABCDEF0ULL,
+        0x123456789ABCDEF1ULL,
+        0x123456789ABCDEF3ULL,
+        0x0000000000000000ULL,
+        0xFFFFFFFFFFFFFFFFULL,
+        0x0000000000000001ULL,
+    };
+    const std::string encoded = EncodeGorillaBits(values);
+    std::vector<uint64_t> decoded;
+    ASSERT_TRUE(GorillaDoubleDecoder::DecodeBits(Slice(encoded), values.size(),
+                                                 &decoded)
+                    .ok());
+    EXPECT_EQ(decoded, values);
+  }
+}
+
+TEST(TsCodecsTest, GorillaDoubleDecodeCorruption) {
+  auto expect_corruption_bits = [](Slice input, size_t expected_count) {
+    const std::vector<uint64_t> sentinel = {0x1111111111111111ULL,
+                                            0x2222222222222222ULL};
+    std::vector<uint64_t> out = sentinel;
+    const Status status =
+        GorillaDoubleDecoder::DecodeBits(input, expected_count, &out);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.code(), Code::kCorruption);
+    EXPECT_EQ(out, sentinel);
+  };
+  auto expect_corruption_double = [](Slice input, size_t expected_count) {
+    const std::vector<uint64_t> sentinel_bits = {0x1111111111111111ULL,
+                                                 0x2222222222222222ULL};
+    std::vector<double> out;
+    for (uint64_t bits : sentinel_bits) {
+      double value = 0.0;
+      std::memcpy(&value, &bits, sizeof(value));
+      out.push_back(value);
+    }
+    const Status status =
+        GorillaDoubleDecoder::Decode(input, expected_count, &out);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.code(), Code::kCorruption);
+    ASSERT_EQ(out.size(), sentinel_bits.size());
+    for (size_t i = 0; i < out.size(); ++i) {
+      EXPECT_EQ(DoubleBits(out[i]), sentinel_bits[i]);
+    }
+  };
+
+  // nullptr 输出参数。
+  EXPECT_EQ(GorillaDoubleDecoder::DecodeBits(Slice(""), 0, nullptr).code(),
+            Code::kInvalidArgument);
+  EXPECT_EQ(GorillaDoubleDecoder::Decode(Slice(""), 0, nullptr).code(),
+            Code::kInvalidArgument);
+
+  // expected_count == 0 搭配非空流。
+  {
+    const std::string non_empty(8, '\0');
+    expect_corruption_bits(Slice(non_empty), 0);
+  }
+
+  // 空流搭配 expected_count > 0。
+  expect_corruption_bits(Slice(""), 1);
+  expect_corruption_bits(Slice(""), 2);
+
+  // 字节下界截断：count==1 需 8B；count>=2 需 8B + ceil((count-1)/8)。
+  {
+    const std::string seven(7, '\0');
+    expect_corruption_bits(Slice(seven), 1);
+    const std::string eight(8, '\0');
+    expect_corruption_bits(Slice(eight), 2);
+  }
+
+  // 损坏流 1：控制位 10 但没有前序窗口（首个值后紧跟 "10"）。
+  {
+    std::string corrupted(9, '\0');
+    corrupted[8] = static_cast<char>(0x80);
+    expect_corruption_bits(Slice(corrupted), 2);
+    expect_corruption_double(Slice(corrupted), 2);
+  }
+
+  // 损坏流 2：leading=31 且 meaningful_len=64，leading+meaningful > 64。
+  {
+    std::string corrupted(10, '\0');
+    corrupted[8] = static_cast<char>(0xFF);
+    corrupted[9] = static_cast<char>(0xF8);
+    expect_corruption_bits(Slice(corrupted), 2);
+    expect_corruption_double(Slice(corrupted), 2);
+  }
+
+  // 损坏流 2b：leading=1 且 meaningful_len=64（1 + 64 = 65 > 64）。
+  {
+    std::string corrupted(10, '\0');
+    corrupted[8] = static_cast<char>(0xC3);
+    corrupted[9] = static_cast<char>(0xF8);
+    expect_corruption_bits(Slice(corrupted), 2);
+    expect_corruption_double(Slice(corrupted), 2);
+  }
+
+  // 损坏流 3：新窗口头部不完整（控制位 11 后位数不足）。
+  {
+    std::string corrupted(9, '\0');
+    corrupted[8] = static_cast<char>(0xC0);
+    expect_corruption_bits(Slice(corrupted), 2);
+  }
+
+  // 损坏流 4：合法流尾部被截断一个字节。
+  {
+    const std::vector<uint64_t> values = {
+        0x3FF8000000000000ULL,  // 1.5
+        0x4004000000000000ULL,  // 2.5
+    };
+    std::string valid = EncodeGorillaBits(values);
+    ASSERT_GT(valid.size(), 1U);
+    std::string truncated = valid.substr(0, valid.size() - 1);
+    expect_corruption_bits(Slice(truncated), values.size());
+    expect_corruption_double(Slice(truncated), values.size());
+  }
+
+  // 损坏流 5：非零填充位。
+  {
+    std::string corrupted = EncodeGorillaBits(
+        {0x3FF0000000000000ULL, 0x3FF0000000000000ULL});
+    ASSERT_EQ(corrupted.size(), 9U);
+    corrupted[8] = static_cast<char>(0x01);
+    expect_corruption_bits(Slice(corrupted), 2);
+    expect_corruption_double(Slice(corrupted), 2);
+  }
+
+  // 损坏流 6：多余尾字节（即使全为零也不允许）。
+  {
+    std::string valid = EncodeGorillaBits(
+        {0x3FF8000000000000ULL, 0x4004000000000000ULL});
+    valid.push_back('\0');
+    expect_corruption_bits(Slice(valid), 2);
+  }
+
+  // 恶意超大 expected_count 搭配小缓冲区，应快速判定截断而非分配内存。
+  {
+    const std::string small(9, '\0');
+    expect_corruption_bits(Slice(small), std::numeric_limits<size_t>::max());
+    expect_corruption_bits(Slice(small), size_t{1} << 60);
+  }
+}
+
+TEST(TsCodecsTest, GorillaInt64RoundTrip) {
+  auto encode = [](const std::vector<int64_t>& values) {
+    GorillaInt64Encoder encoder;
+    for (int64_t value : values) {
+      encoder.Add(value);
+    }
+    std::string encoded;
+    encoder.Finish(&encoded);
+    return encoded;
+  };
+  auto expect_round_trip = [](const std::vector<int64_t>& values) {
+    GorillaInt64Encoder encoder;
+    for (int64_t value : values) {
+      encoder.Add(value);
+    }
+    std::string encoded;
+    encoder.Finish(&encoded);
+    std::vector<int64_t> decoded;
+    const Status status =
+        GorillaInt64Decoder::Decode(Slice(encoded), values.size(), &decoded);
+    ASSERT_TRUE(status.ok()) << status.ToString();
+    EXPECT_EQ(decoded, values);
+  };
+
+  // 空与单元素。
+  {
+    GorillaInt64Encoder encoder;
+    EXPECT_EQ(encoder.count(), 0U);
+    encoder.Finish(nullptr);
+    std::string encoded = "junk";
+    encoder.Finish(&encoded);
+    EXPECT_TRUE(encoded.empty());
+
+    std::vector<int64_t> out = {1, 2, 3};
+    Status status = GorillaInt64Decoder::Decode(Slice(""), 0, &out);
+    ASSERT_TRUE(status.ok()) << status.ToString();
+    EXPECT_TRUE(out.empty());
+  }
+  expect_round_trip({});
+  expect_round_trip({0});
+  expect_round_trip({-1});
+  expect_round_trip({std::numeric_limits<int64_t>::min()});
+  expect_round_trip({std::numeric_limits<int64_t>::max()});
+  expect_round_trip({123456789});
+  expect_round_trip({-123456789, 987654321});
+
+  // INT64_MIN 与 INT64_MAX 交替。
+  {
+    std::vector<int64_t> alternating;
+    for (int i = 0; i < 100; ++i) {
+      alternating.push_back(
+          (i % 2 == 0) ? std::numeric_limits<int64_t>::min()
+                       : std::numeric_limits<int64_t>::max());
+    }
+    expect_round_trip(alternating);
+  }
+
+  // 重复定点成交量：应显著压缩。
+  {
+    std::vector<int64_t> volumes(1000, 500);
+    const std::string encoded = encode(volumes);
+    EXPECT_LT(encoded.size() * 4U, volumes.size() * sizeof(int64_t));
+    expect_round_trip(volumes);
+  }
+
+  // 微幅抖动价格。
+  {
+    std::vector<int64_t> prices;
+    std::mt19937_64 random(20261229ULL);
+    int64_t price = 1000000;
+    for (size_t i = 0; i < 1000; ++i) {
+      price += static_cast<int64_t>(random() % 21) - 10;
+      prices.push_back(price);
+    }
+    const std::string encoded = encode(prices);
+    EXPECT_LT(encoded.size() * 2U, prices.size() * sizeof(int64_t));
+    expect_round_trip(prices);
+  }
+
+  // count / Reset / 幂等 Finish 与错误处理。
+  {
+    GorillaInt64Encoder encoder;
+    encoder.Add(10);
+    encoder.Add(20);
+    EXPECT_EQ(encoder.count(), 2U);
+    std::string first;
+    encoder.Finish(&first);
+    std::string second;
+    encoder.Finish(&second);
+    EXPECT_EQ(first, second);
+    encoder.Reset();
+    EXPECT_EQ(encoder.count(), 0U);
+
+    EXPECT_EQ(GorillaInt64Decoder::Decode(Slice(""), 0, nullptr).code(),
+              Code::kInvalidArgument);
+
+    const std::vector<int64_t> sentinel = {11, 22};
+    std::vector<int64_t> out = sentinel;
+    const Status status = GorillaInt64Decoder::Decode(Slice("junk"), 3, &out);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.code(), Code::kCorruption);
+    EXPECT_EQ(out, sentinel);
   }
 }
 
