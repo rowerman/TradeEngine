@@ -1,5 +1,7 @@
 #include "raftkv/storage/lsm_tree.h"
 
+#include "raftkv/storage/ts_key_codec.h"
+
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -50,6 +52,31 @@ class TempDir {
 std::string KeyFor(int value) {
   const std::string digits = std::to_string(value);
   return "key-" + std::string(4 - digits.size(), '0') + digits;
+}
+
+
+std::string MakeTsKey(uint32_t symbol_id, uint64_t ts_ns,
+                      uint64_t seq = 0) {
+  return EncodeTsKey(TsKey{symbol_id, ts_ns, seq});
+}
+
+std::string MakeTsPrefixTimeBound(uint32_t symbol_id,
+                                  uint64_t ts_ns) {
+  std::string key = MakeTsKey(symbol_id, ts_ns, 0);
+  key.resize(kDefaultTsKeyPrefix.size() + 12);
+  return key;
+}
+
+LSMTreeReadStats StatsDelta(const LSMTreeReadStats& before,
+                            const LSMTreeReadStats& after) {
+  LSMTreeReadStats delta;
+  delta.files_scanned =
+      after.files_scanned - before.files_scanned;
+  delta.files_pruned_by_key =
+      after.files_pruned_by_key - before.files_pruned_by_key;
+  delta.files_pruned_by_time =
+      after.files_pruned_by_time - before.files_pruned_by_time;
+  return delta;
 }
 
 TEST(LSMTreeTest, SupportsPutGetDeleteAndOutputContracts) {
@@ -318,6 +345,204 @@ TEST(LSMTreeTest, RuntimeBloomSwitchDoesNotChangeLookupSemantics) {
       LSMTree::Open(directory.Path("db"), options, &reopened).ok());
   ASSERT_TRUE(reopened->Get(KeyFor(42), &value).ok());
   EXPECT_EQ(value, "value-42");
+}
+
+TEST(LSMTreeTest, PrunesSSTablesByKeyRange) {
+  TempDir directory;
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(LSMTree::Open(directory.Path("db"), &tree).ok());
+  for (int i = 0; i < 12; ++i) {
+    ASSERT_TRUE(
+        tree->Put(KeyFor(i), "value-" + std::to_string(i)).ok());
+    if (i == 3 || i == 7 || i == 11) {
+      ASSERT_TRUE(
+          tree->CreateCheckpoint(
+              directory.Path("cp-" + std::to_string(i))).ok());
+    }
+  }
+
+  std::string value;
+  LSMTreeReadStats before = tree->ReadStats();
+  ASSERT_TRUE(tree->Get(KeyFor(7), &value).ok());
+  EXPECT_EQ(value, "value-7");
+  LSMTreeReadStats delta =
+      StatsDelta(before, tree->ReadStats());
+  EXPECT_GT(delta.files_pruned_by_key, 0U);
+  EXPECT_EQ(delta.files_scanned, 1U);
+
+  // largest_key == key 的文件必须参与查找。
+  before = tree->ReadStats();
+  ASSERT_TRUE(tree->Get(KeyFor(3), &value).ok());
+  EXPECT_EQ(value, "value-3");
+  delta = StatsDelta(before, tree->ReadStats());
+  EXPECT_EQ(delta.files_scanned, 1U);
+
+  std::vector<std::pair<std::string, std::string>> rows;
+  before = tree->ReadStats();
+  ASSERT_TRUE(
+      tree->Scan(KeyFor(3), KeyFor(8), 100, &rows).ok());
+  delta = StatsDelta(before, tree->ReadStats());
+  EXPECT_GT(delta.files_pruned_by_key, 0U);
+  EXPECT_EQ(delta.files_pruned_by_time, 0U);
+  // largest_key == start_key(3) 的文件被包含，smallest_key ==
+  // end_key(8) 的文件被排除（半开区间）。
+  ASSERT_EQ(rows.size(), 5U);
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_EQ(rows[i].first, KeyFor(3 + i));
+    EXPECT_EQ(rows[i].second,
+              "value-" + std::to_string(3 + i));
+  }
+}
+
+TEST(LSMTreeTest, RejectsUnsupportedSSTableFormatVersion) {
+  TempDir directory;
+  LSMTOptions options;
+  options.sstable_format_version = 3;
+  std::unique_ptr<LSMTree> tree;
+  EXPECT_EQ(
+      LSMTree::Open(directory.Path("db"), options, &tree).code(),
+      Code::kInvalidArgument);
+}
+
+TEST(LSMTreeTest, PrunesByTimeForSingleSymbolScan) {
+  TempDir directory;
+  LSMTOptions options;
+  options.sstable_format_version = 2;
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(
+      LSMTree::Open(directory.Path("db"), options, &tree).ok());
+  // 文件键范围跨 sym=1..3，与 sym=2 的 Key 范围重叠。
+  ASSERT_TRUE(
+      tree->Put(MakeTsKey(1, 100, 0), "v1").ok());
+  ASSERT_TRUE(
+      tree->Put(MakeTsKey(3, 200, 0), "v3").ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp")).ok());
+
+  std::vector<std::pair<std::string, std::string>> rows;
+  const LSMTreeReadStats before = tree->ReadStats();
+  ASSERT_TRUE(
+      tree->Scan(MakeTsKey(2, 500, 0),
+                 MakeTsKey(2, 600, 0), 10, &rows).ok());
+  const LSMTreeReadStats delta =
+      StatsDelta(before, tree->ReadStats());
+  EXPECT_TRUE(rows.empty());
+  EXPECT_GT(delta.files_pruned_by_time, 0U);
+  EXPECT_EQ(delta.files_scanned, 0U);
+}
+
+TEST(LSMTreeTest, PrunesByUpperTimeBoundOnlyWhenExactOrZeroSeq) {
+  TempDir directory;
+  LSMTOptions options;
+  options.sstable_format_version = 2;
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(
+      LSMTree::Open(directory.Path("db"), options, &tree).ok());
+  ASSERT_TRUE(
+      tree->Put(MakeTsKey(1, 600, 0), "v1").ok());
+  ASSERT_TRUE(
+      tree->Put(MakeTsKey(2, 600, 0), "v2").ok());
+  ASSERT_TRUE(
+      tree->Put(MakeTsKey(3, 700, 0), "v3").ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp")).ok());
+
+  std::vector<std::pair<std::string, std::string>> rows;
+  LSMTreeReadStats before = tree->ReadStats();
+  ASSERT_TRUE(
+      tree->Scan(MakeTsKey(2, 500, 0),
+                 MakeTsPrefixTimeBound(2, 600), 10,
+                 &rows).ok());
+  LSMTreeReadStats delta =
+      StatsDelta(before, tree->ReadStats());
+  EXPECT_TRUE(rows.empty());
+  EXPECT_GT(delta.files_pruned_by_time, 0U);
+  EXPECT_EQ(delta.files_scanned, 0U);
+
+  // 完整 TsKey 且 seq > 0 时不排除同 ts 的更小 seq。
+  before = tree->ReadStats();
+  ASSERT_TRUE(
+      tree->Scan(MakeTsKey(2, 500, 0),
+                 MakeTsKey(2, 600, 1), 10, &rows).ok());
+  delta = StatsDelta(before, tree->ReadStats());
+  EXPECT_EQ(delta.files_pruned_by_time, 0U);
+  EXPECT_EQ(delta.files_scanned, 1U);
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0].first, MakeTsKey(2, 600, 0));
+  EXPECT_EQ(rows[0].second, "v2");
+}
+
+TEST(LSMTreeTest, CrossSymbolScanDoesNotPruneByTime) {
+  TempDir directory;
+  LSMTOptions options;
+  options.sstable_format_version = 2;
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(
+      LSMTree::Open(directory.Path("db"), options, &tree).ok());
+  ASSERT_TRUE(
+      tree->Put(MakeTsKey(1, 5000, 0), "v5000").ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp")).ok());
+
+  std::vector<std::pair<std::string, std::string>> rows;
+  const LSMTreeReadStats before = tree->ReadStats();
+  ASSERT_TRUE(
+      tree->Scan(MakeTsKey(1, 1000, 0),
+                 MakeTsKey(2, 2000, 0), 10, &rows).ok());
+  const LSMTreeReadStats delta =
+      StatsDelta(before, tree->ReadStats());
+  EXPECT_EQ(delta.files_pruned_by_time, 0U);
+  EXPECT_EQ(delta.files_scanned, 1U);
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0].first, MakeTsKey(1, 5000, 0));
+  EXPECT_EQ(rows[0].second, "v5000");
+}
+
+TEST(LSMTreeTest, V1SSTableNeverPrunedByTime) {
+  TempDir directory;
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(LSMTree::Open(directory.Path("db"), &tree).ok());
+  ASSERT_TRUE(
+      tree->Put(MakeTsKey(1, 100, 0), "v1").ok());
+  ASSERT_TRUE(
+      tree->Put(MakeTsKey(3, 200, 0), "v3").ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp")).ok());
+
+  std::vector<std::pair<std::string, std::string>> rows;
+  const LSMTreeReadStats before = tree->ReadStats();
+  ASSERT_TRUE(
+      tree->Scan(MakeTsKey(2, 500, 0),
+                 MakeTsKey(2, 600, 0), 10, &rows).ok());
+  const LSMTreeReadStats delta =
+      StatsDelta(before, tree->ReadStats());
+  EXPECT_TRUE(rows.empty());
+  EXPECT_EQ(delta.files_pruned_by_time, 0U);
+  EXPECT_EQ(delta.files_scanned, 1U);
+}
+
+TEST(LSMTreeTest, PrunesByTimeInGet) {
+  TempDir directory;
+  LSMTOptions options;
+  options.sstable_format_version = 2;
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(
+      LSMTree::Open(directory.Path("db"), options, &tree).ok());
+  ASSERT_TRUE(
+      tree->Put(MakeTsKey(1, 100, 0), "v1").ok());
+  ASSERT_TRUE(
+      tree->Put(MakeTsKey(3, 200, 0), "v3").ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp")).ok());
+
+  std::string value;
+  const LSMTreeReadStats before = tree->ReadStats();
+  EXPECT_EQ(tree->Get(MakeTsKey(2, 500, 0), &value).code(),
+            Code::kNotFound);
+  const LSMTreeReadStats delta =
+      StatsDelta(before, tree->ReadStats());
+  EXPECT_GT(delta.files_pruned_by_time, 0U);
+  EXPECT_EQ(delta.files_scanned, 0U);
 }
 
 }  // namespace

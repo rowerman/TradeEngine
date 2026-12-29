@@ -9,6 +9,7 @@
 
 #include "raftkv/common/status.h"
 #include "raftkv/storage/sstable.h"
+#include "raftkv/storage/ts_key_codec.h"
 
 namespace raftkv {
 
@@ -39,6 +40,15 @@ struct LSMTOptions {
   size_t max_immutable_memtables = 2;
   bool enable_bloom_filter = true;
   size_t sstable_block_size = kSSTableBlockSize;
+  uint32_t sstable_format_version = 1;
+  std::string ts_key_prefix = std::string(kDefaultTsKeyPrefix);
+};
+
+// 读取侧文件剪枝观测计数；用于测试与基准验证。
+struct LSMTreeReadStats {
+  uint64_t files_scanned = 0;
+  uint64_t files_pruned_by_key = 0;
+  uint64_t files_pruned_by_time = 0;
 };
 
 class LSMTree final : public StorageEngine {
@@ -73,6 +83,7 @@ class LSMTree final : public StorageEngine {
       const std::string& checkpoint_dir) override;
 
   const std::string& directory() const;
+  LSMTreeReadStats ReadStats() const;
 
  private:
   struct Impl;

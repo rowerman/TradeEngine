@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "raftkv/common/coding.h"
 #include "raftkv/storage/lru_cache.h"
 #include "raftkv/storage/memtable.h"
 #include "raftkv/storage/merging_iterator.h"
@@ -184,6 +185,83 @@ Status RenamePath(const std::string& source,
   return Status::OK();
 }
 
+// 判断文件 [smallest_key, largest_key] 是否与扫描区间
+// [start_key, end_key) 有重叠（end_key 为空表示无上界）。
+bool KeyOverlapsRange(const FileMetaData& meta,
+                      const std::string& start_key,
+                      const std::string& end_key) {
+  if (!start_key.empty() && meta.largest_key < start_key) {
+    return false;
+  }
+  if (!end_key.empty() && meta.smallest_key >= end_key) {
+    return false;
+  }
+  return true;
+}
+
+// 从完整时序 Key 或 prefix+symbol+ts 端点提取 ts；
+// is_exact_prefix_or_zero_seq 为 true 表示该端点严格排除
+// 所有 ts >= ts_ns 的 Key（prefix+12 或 seq == 0 的完整 Key）。
+bool ExtractTsTimeBound(Slice key, Slice prefix, uint64_t* ts_ns,
+                        bool* is_exact_prefix_or_zero_seq) {
+  if (ts_ns == nullptr || is_exact_prefix_or_zero_seq == nullptr) {
+    return false;
+  }
+  if (prefix.size() >
+      std::numeric_limits<size_t>::max() - kTsKeyFixedBodySize) {
+    return false;
+  }
+  const size_t prefix_len = prefix.size();
+  const size_t size = key.size();
+  if (size != prefix_len + 12 && size != prefix_len + 20) {
+    return false;
+  }
+  if (prefix_len != 0 &&
+      std::memcmp(key.data(), prefix.data(), prefix_len) != 0) {
+    return false;
+  }
+  const char* body = key.data() + prefix_len;
+  *ts_ns = DecodeBigEndian64(body + 4);
+  if (size == prefix_len + 12) {
+    *is_exact_prefix_or_zero_seq = true;
+    return true;
+  }
+  const uint64_t seq = DecodeBigEndian64(body + 12);
+  *is_exact_prefix_or_zero_seq = seq == 0;
+  return true;
+}
+
+// 仅当文件带时间元数据且查询限定在单一 symbol 时，才允许按
+// [min_ts_ns, max_ts_ns] 剪枝；跨 symbol 查询必须退化为 Key 剪枝。
+bool TimeRangeCanPrune(const FileMetaData& meta,
+                       uint32_t query_symbol,
+                       bool same_symbol,
+                       bool has_start_ts, uint64_t start_ts_ns,
+                       bool has_end_ts, uint64_t end_ts_ns,
+                       bool end_excludes_equal_ts) {
+  if (!meta.has_time_meta || !same_symbol) {
+    return false;
+  }
+  if (query_symbol < meta.min_symbol ||
+      query_symbol > meta.max_symbol) {
+    return true;
+  }
+  if (has_start_ts && meta.max_ts_ns < start_ts_ns) {
+    return true;
+  }
+  if (has_end_ts) {
+    if (end_excludes_equal_ts &&
+        meta.min_ts_ns >= end_ts_ns) {
+      return true;
+    }
+    if (!end_excludes_equal_ts &&
+        meta.min_ts_ns > end_ts_ns) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 struct ImmutableMemTable {
@@ -232,6 +310,10 @@ struct LSMTree::Impl {
   uint64_t next_wal_number = 1;
   uint64_t last_sequence = 0;
   Status fatal_status;
+  // 读取剪枝观测计数；随状态关闭/重新打开重置。
+  std::atomic<uint64_t> files_scanned{0};
+  std::atomic<uint64_t> files_pruned_by_key{0};
+  std::atomic<uint64_t> files_pruned_by_time{0};
 
   std::mutex reader_mutex;
   std::unordered_map<uint64_t,
@@ -565,6 +647,28 @@ Status LSMTree::Impl::GetLocked(
   for (uint32_t level = 0; level < kNumLevels; ++level) {
     for (const FileMetaData& metadata :
          version->levels[level]) {
+      if (key < metadata.smallest_key ||
+          key > metadata.largest_key) {
+        files_pruned_by_key.fetch_add(
+            1, std::memory_order_relaxed);
+        continue;
+      }
+      if (metadata.has_time_meta) {
+        uint32_t key_symbol = 0;
+        uint64_t key_ts_ns = 0;
+        if (ExtractTsSymbolAndTime(
+                Slice(key), Slice(options.ts_key_prefix),
+                &key_symbol, &key_ts_ns).ok() &&
+            (key_ts_ns < metadata.min_ts_ns ||
+             key_ts_ns > metadata.max_ts_ns ||
+             key_symbol < metadata.min_symbol ||
+             key_symbol > metadata.max_symbol)) {
+          files_pruned_by_time.fetch_add(
+              1, std::memory_order_relaxed);
+          continue;
+        }
+      }
+      files_scanned.fetch_add(1, std::memory_order_relaxed);
       std::shared_ptr<SSTableReader> reader;
       status = LoadReader(metadata.file_number, &reader);
       if (!status.ok()) {
@@ -616,9 +720,46 @@ Status LSMTree::Impl::ScanLocked(
     return Status::Corruption(
         "VersionSet has no current version");
   }
+  const Slice ts_prefix(options.ts_key_prefix);
+  bool same_symbol = false;
+  uint32_t query_symbol = 0;
+  if (!end_key.empty() &&
+      SameTsSymbolRange(Slice(start_key), Slice(end_key),
+                        ts_prefix, &query_symbol)) {
+    same_symbol = true;
+  }
+  bool has_start_ts = false;
+  uint64_t start_ts_ns = 0;
+  bool start_exact = false;
+  bool has_end_ts = false;
+  uint64_t end_ts_ns = 0;
+  bool end_excludes_equal_ts = false;
+  if (same_symbol) {
+    has_start_ts = ExtractTsTimeBound(
+        Slice(start_key), ts_prefix, &start_ts_ns,
+        &start_exact);
+    (void)start_exact;
+    has_end_ts = ExtractTsTimeBound(
+        Slice(end_key), ts_prefix, &end_ts_ns,
+        &end_excludes_equal_ts);
+  }
   for (uint32_t level = 0; level < kNumLevels; ++level) {
     for (const FileMetaData& metadata :
          version->levels[level]) {
+      if (!KeyOverlapsRange(metadata, start_key, end_key)) {
+        files_pruned_by_key.fetch_add(
+            1, std::memory_order_relaxed);
+        continue;
+      }
+      if (TimeRangeCanPrune(
+              metadata, query_symbol, same_symbol,
+              has_start_ts, start_ts_ns, has_end_ts,
+              end_ts_ns, end_excludes_equal_ts)) {
+        files_pruned_by_time.fetch_add(
+            1, std::memory_order_relaxed);
+        continue;
+      }
+      files_scanned.fetch_add(1, std::memory_order_relaxed);
       std::shared_ptr<SSTableReader> reader;
       Status status =
           LoadReader(metadata.file_number, &reader);
@@ -753,6 +894,9 @@ void LSMTree::Impl::CloseStateLocked() {
   next_wal_number = 1;
   last_sequence = 0;
   fatal_status = Status::OK();
+  files_scanned.store(0, std::memory_order_relaxed);
+  files_pruned_by_key.store(0, std::memory_order_relaxed);
+  files_pruned_by_time.store(0, std::memory_order_relaxed);
 }
 
 Status LSMTree::Impl::OpenStateLocked() {
@@ -761,6 +905,10 @@ Status LSMTree::Impl::OpenStateLocked() {
       options.enable_bloom_filter;
   version_options.sstable_options.block_size =
       options.sstable_block_size;
+  version_options.sstable_options.format_version =
+      options.sstable_format_version;
+  version_options.sstable_options.ts_key_prefix =
+      options.ts_key_prefix;
   Status status =
       VersionSet::Open(directory, version_options, &versions);
   if (!status.ok()) {
@@ -886,7 +1034,9 @@ Status LSMTree::Open(
       options.block_cache_capacity == 0 ||
       options.max_immutable_memtables == 0 ||
       options.sstable_block_size == 0 ||
-      options.sstable_block_size > kSSTableMaxBlockSize) {
+      options.sstable_block_size > kSSTableMaxBlockSize ||
+      (options.sstable_format_version != 1 &&
+       options.sstable_format_version != 2)) {
     return Status::InvalidArgument(
         "invalid LSMTree open arguments");
   }
@@ -974,6 +1124,19 @@ Status LSMTree::RestoreFromCheckpoint(
 
 const std::string& LSMTree::directory() const {
   return impl_->directory;
+}
+
+LSMTreeReadStats LSMTree::ReadStats() const {
+  std::shared_lock<std::shared_mutex> lock(
+      impl_->lifecycle_mutex);
+  LSMTreeReadStats stats;
+  stats.files_scanned =
+      impl_->files_scanned.load(std::memory_order_relaxed);
+  stats.files_pruned_by_key =
+      impl_->files_pruned_by_key.load(std::memory_order_relaxed);
+  stats.files_pruned_by_time =
+      impl_->files_pruned_by_time.load(std::memory_order_relaxed);
+  return stats;
 }
 
 }  // namespace raftkv
