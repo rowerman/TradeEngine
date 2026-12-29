@@ -78,14 +78,18 @@ ParseResult ToParseResult(LineResult result) {
 
 }  // namespace
 
-ParseResult TryParse(raftkv::Buffer* input,
+// 增量状态机核心：position 仅在局部推进，只有完整解析成功后才写输出与消费字节。
+ParseResult TryParse(std::string_view input,
                      RespValue* output,
+                     std::size_t* consumed_bytes,
                      const RespParserOptions& options) {
-  if (input == nullptr || output == nullptr) {
-    throw std::invalid_argument("RESP 输入和输出不能为空");
+  if (output == nullptr || consumed_bytes == nullptr) {
+    throw std::invalid_argument("RESP 输出和消费字节数不能为空");
   }
+  // 任何失败路径都保持消费字节数为 0。
+  *consumed_bytes = 0;
 
-  const std::string_view data(input->Peek(), input->ReadableBytes());
+  const std::string_view data = input;
   std::size_t position = 0;
   std::vector<ArrayFrame> array_stack;
   RespValue completed;
@@ -137,6 +141,7 @@ ParseResult TryParse(raftkv::Buffer* input,
           if (line_result != ParseResult::kOk) {
             return line_result;
           }
+          // 负数只允许 -1 表示空 Bulk，其余负数均为协议错误。
           if (ParseInteger(line, &number) != LineResult::kOk ||
               number < -1) {
             return ParseResult::kProtocolError;
@@ -146,15 +151,18 @@ ParseResult TryParse(raftkv::Buffer* input,
             has_completed = true;
             break;
           }
+          // 长度声明即校验上限，即使负载字节尚未到达也立即拒绝。
           if (static_cast<std::uint64_t>(number) >
               options.max_bulk_string_bytes) {
             return ParseResult::kProtocolError;
           }
 
           const std::size_t length = static_cast<std::size_t>(number);
+          // position 始终不大于 data.size()，减法不会下溢。
           if (length > data.size() - position) {
             return ParseResult::kIncomplete;
           }
+          // length <= data.size() - position，故 content_end 不会溢出。
           const std::size_t content_end = position + length;
           if (content_end == data.size()) {
             return ParseResult::kIncomplete;
@@ -217,8 +225,9 @@ ParseResult TryParse(raftkv::Buffer* input,
     }
 
     if (array_stack.empty()) {
+      // 仅在完整解析成功后提交结果与消费字节数。
       *output = std::move(completed);
-      input->Retrieve(position);
+      *consumed_bytes = position;
       return ParseResult::kOk;
     }
 
@@ -233,6 +242,22 @@ ParseResult TryParse(raftkv::Buffer* input,
       has_completed = true;
     }
   }
+}
+
+ParseResult TryParse(raftkv::Buffer* input,
+                     RespValue* output,
+                     const RespParserOptions& options) {
+  if (input == nullptr || output == nullptr) {
+    throw std::invalid_argument("RESP 输入和输出不能为空");
+  }
+
+  const std::string_view data(input->Peek(), input->ReadableBytes());
+  std::size_t consumed = 0;
+  const ParseResult result = TryParse(data, output, &consumed, options);
+  if (result == ParseResult::kOk) {
+    input->Retrieve(consumed);
+  }
+  return result;
 }
 
 }  // namespace raftproxy
