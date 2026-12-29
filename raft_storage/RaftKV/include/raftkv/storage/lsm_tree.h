@@ -42,6 +42,7 @@ struct LSMTOptions {
   size_t sstable_block_size = kSSTableBlockSize;
   uint32_t sstable_format_version = 1;
   std::string ts_key_prefix = std::string(kDefaultTsKeyPrefix);
+  uint64_t ttl_ns = 0;
 };
 
 // 读取侧文件剪枝观测计数；用于测试与基准验证。
@@ -81,6 +82,8 @@ class LSMTree final : public StorageEngine {
       const std::string& checkpoint_dir) override;
   Status RestoreFromCheckpoint(
       const std::string& checkpoint_dir) override;
+
+  Status AdvanceTtlWatermark(uint64_t watermark_ns);
 
   const std::string& directory() const;
   LSMTreeReadStats ReadStats() const;

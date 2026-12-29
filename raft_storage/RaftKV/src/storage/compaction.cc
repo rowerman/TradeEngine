@@ -1,6 +1,7 @@
 #include "compaction_internal.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -47,7 +48,104 @@ void RemoveOutputFiles(
   }
 }
 
+bool IsFileExpiredByTtl(const FileMetaData& meta,
+                        uint64_t ttl_watermark_ns,
+                        uint64_t ttl_ns) {
+  return ttl_ns > 0 &&
+         meta.has_time_meta &&
+         ttl_watermark_ns > meta.max_ts_ns &&
+         (ttl_watermark_ns - meta.max_ts_ns) > ttl_ns;
+}
+
+bool KeyRangesOverlap(const FileMetaData& a,
+                      const FileMetaData& b) {
+  return a.smallest_key <= b.largest_key &&
+         b.smallest_key <= a.largest_key;
+}
+
+bool IsOlderOrLower(uint32_t level_a,
+                    const FileMetaData& a,
+                    uint32_t level_b,
+                    const FileMetaData& b) {
+  if (level_b > level_a) {
+    return true;
+  }
+  return level_a == 0 && level_b == 0 &&
+         b.file_number < a.file_number;
+}
+
 }  // namespace
+
+std::vector<FileDeletion> CollectSafeTtlDeletions(
+    const Version& version,
+    uint64_t ttl_watermark_ns,
+    uint64_t ttl_ns) {
+  std::array<std::vector<bool>, kNumLevels> evict;
+  bool any_expired = false;
+  for (uint32_t level = 0; level < kNumLevels; ++level) {
+    const std::vector<FileMetaData>& files =
+        version.levels[level];
+    evict[level].assign(files.size(), false);
+    for (size_t index = 0; index < files.size(); ++index) {
+      if (IsFileExpiredByTtl(
+              files[index], ttl_watermark_ns, ttl_ns)) {
+        evict[level][index] = true;
+        any_expired = true;
+      }
+    }
+  }
+  if (!any_expired) {
+    return {};
+  }
+
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (uint32_t la = 0; la < kNumLevels; ++la) {
+      for (size_t ia = 0;
+           ia < version.levels[la].size(); ++ia) {
+        if (!evict[la][ia]) {
+          continue;
+        }
+        const FileMetaData& a = version.levels[la][ia];
+        bool blocked = false;
+        for (uint32_t lb = la;
+             lb < kNumLevels && !blocked; ++lb) {
+          for (size_t ib = 0;
+               ib < version.levels[lb].size(); ++ib) {
+            const FileMetaData& b =
+                version.levels[lb][ib];
+            if (!IsOlderOrLower(la, a, lb, b) ||
+                !KeyRangesOverlap(a, b)) {
+              continue;
+            }
+            if (!evict[lb][ib]) {
+              blocked = true;
+              break;
+            }
+          }
+        }
+        if (blocked) {
+          evict[la][ia] = false;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  std::vector<FileDeletion> deletions;
+  for (uint32_t level = 0; level < kNumLevels; ++level) {
+    for (size_t index = 0;
+         index < version.levels[level].size(); ++index) {
+      if (evict[level][index]) {
+        deletions.push_back(FileDeletion{
+            level,
+            version.levels[level][index].file_number});
+      }
+    }
+  }
+  return deletions;
+}
 
 Status RunCompaction(const std::string& directory,
                      const VersionPtr& input_version,

@@ -106,6 +106,29 @@ void Flush(VersionSet* versions,
   ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
 }
 
+FileMetaData BuildTimeTable(VersionSet* versions,
+                            const std::vector<InternalKey>& keys,
+                            bool has_time_meta,
+                            uint64_t max_ts_ns) {
+  FileMetaData metadata = BuildTable(versions, keys);
+  metadata.has_time_meta = has_time_meta;
+  if (has_time_meta) {
+    metadata.min_ts_ns = 0;
+    metadata.max_ts_ns = max_ts_ns;
+    metadata.min_symbol = 1;
+    metadata.max_symbol = 1;
+  }
+  return metadata;
+}
+
+void ApplyAdditions(VersionSet* versions,
+                    std::vector<FileAddition> additions) {
+  VersionEdit edit;
+  edit.added_files = std::move(additions);
+  ASSERT_TRUE(
+      versions->LogAndApply(std::move(edit)).ok());
+}
+
 const FileMetaData* FindFileMeta(const Version& version,
                                  uint64_t file_number) {
   for (uint32_t level = 0; level < kNumLevels; ++level) {
@@ -1077,6 +1100,316 @@ TEST(VersionSetTest, RejectsBackwardsTtlWatermarkInLogAndApply) {
   ASSERT_TRUE(
       VersionSet::Open(directory.path(), &versions).ok());
   EXPECT_EQ(versions->TtlWatermarkNs(), 200U);
+}
+
+TEST(VersionSetTest,
+     TtlEvictionKeepsExpiredTombstoneOverLiveL2Overlap) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.ttl_ns = 1000;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  FileMetaData l2_live = BuildTimeTable(
+      versions.get(),
+      {{"a", 1, ValueType::kValue},
+       {"c", 2, ValueType::kValue}},
+      true, 5000);
+  FileMetaData l0_tombstone = BuildTimeTable(
+      versions.get(),
+      {{"b", 3, ValueType::kDeletion}},
+      true, 100);
+  ApplyAdditions(versions.get(),
+                 {FileAddition{2, l2_live},
+                  FileAddition{0, l0_tombstone}});
+
+  ASSERT_TRUE(versions->AdvanceTtlWatermark(2000).ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr current = versions->CurrentVersion();
+  ASSERT_EQ(current->levels[0].size(), 1U);
+  EXPECT_EQ(current->levels[0][0].file_number,
+            l0_tombstone.file_number);
+  ASSERT_EQ(current->levels[2].size(), 1U);
+  EXPECT_EQ(current->levels[2][0].file_number,
+            l2_live.file_number);
+}
+
+TEST(VersionSetTest,
+     TtlEvictionKeepsExpiredTombstoneOverV1Overlap) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.ttl_ns = 1000;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  FileMetaData l2_v1 = BuildTimeTable(
+      versions.get(),
+      {{"a", 1, ValueType::kValue},
+       {"c", 2, ValueType::kValue}},
+      false, 0);
+  FileMetaData l0_tombstone = BuildTimeTable(
+      versions.get(),
+      {{"b", 3, ValueType::kDeletion}},
+      true, 100);
+  ApplyAdditions(versions.get(),
+                 {FileAddition{2, l2_v1},
+                  FileAddition{0, l0_tombstone}});
+
+  ASSERT_TRUE(versions->AdvanceTtlWatermark(2000).ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr current = versions->CurrentVersion();
+  ASSERT_EQ(current->levels[0].size(), 1U);
+  EXPECT_EQ(current->levels[0][0].file_number,
+            l0_tombstone.file_number);
+  ASSERT_EQ(current->levels[2].size(), 1U);
+  EXPECT_EQ(current->levels[2][0].file_number,
+            l2_v1.file_number);
+}
+
+TEST(VersionSetTest,
+     TtlEvictionKeepsExpiredChainBlockedByLiveL2) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.ttl_ns = 1000;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  FileMetaData l2_live = BuildTimeTable(
+      versions.get(),
+      {{"d", 1, ValueType::kValue}},
+      true, 5000);
+  FileMetaData l1_expired = BuildTimeTable(
+      versions.get(),
+      {{"a", 3, ValueType::kValue},
+       {"d", 4, ValueType::kValue}},
+      true, 200);
+  FileMetaData l0_tombstone = BuildTimeTable(
+      versions.get(),
+      {{"a", 5, ValueType::kDeletion}},
+      true, 100);
+  ApplyAdditions(versions.get(),
+                 {FileAddition{2, l2_live},
+                  FileAddition{1, l1_expired},
+                  FileAddition{0, l0_tombstone}});
+
+  ASSERT_TRUE(versions->AdvanceTtlWatermark(2000).ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr current = versions->CurrentVersion();
+  ASSERT_EQ(current->levels[0].size(), 1U);
+  ASSERT_EQ(current->levels[1].size(), 1U);
+  ASSERT_EQ(current->levels[2].size(), 1U);
+}
+
+TEST(VersionSetTest,
+     TtlEvictionDeletesExpiredChainAtomically) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.ttl_ns = 1000;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  FileMetaData l1_expired = BuildTimeTable(
+      versions.get(),
+      {{"a", 1, ValueType::kValue},
+       {"c", 2, ValueType::kValue}},
+      true, 200);
+  FileMetaData l0_tombstone = BuildTimeTable(
+      versions.get(),
+      {{"b", 3, ValueType::kDeletion}},
+      true, 100);
+  ApplyAdditions(versions.get(),
+                 {FileAddition{1, l1_expired},
+                  FileAddition{0, l0_tombstone}});
+
+  ASSERT_TRUE(versions->AdvanceTtlWatermark(2000).ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr current = versions->CurrentVersion();
+  EXPECT_TRUE(current->levels[0].empty());
+  EXPECT_TRUE(current->levels[1].empty());
+}
+
+TEST(VersionSetTest,
+     TtlEvictionKeepsNewerExpiredL0OverOlderLiveL0) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.ttl_ns = 1000;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  FileMetaData l0_old_live = BuildTimeTable(
+      versions.get(),
+      {{"a", 1, ValueType::kValue},
+       {"c", 2, ValueType::kValue}},
+      true, 5000);
+  FileMetaData l0_new_tombstone = BuildTimeTable(
+      versions.get(),
+      {{"b", 3, ValueType::kDeletion}},
+      true, 100);
+  ASSERT_GT(l0_new_tombstone.file_number,
+            l0_old_live.file_number);
+  ApplyAdditions(versions.get(),
+                 {FileAddition{0, l0_old_live},
+                  FileAddition{0, l0_new_tombstone}});
+
+  ASSERT_TRUE(versions->AdvanceTtlWatermark(2000).ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr current = versions->CurrentVersion();
+  ASSERT_EQ(current->levels[0].size(), 2U);
+  EXPECT_NE(FindFileMeta(*current,
+                         l0_old_live.file_number),
+            nullptr);
+  EXPECT_NE(FindFileMeta(*current,
+                         l0_new_tombstone.file_number),
+            nullptr);
+}
+
+TEST(VersionSetTest,
+     TtlEvictionAvoidsUnsignedOverflow) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.ttl_ns = UINT64_MAX;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  FileMetaData file = BuildTimeTable(
+      versions.get(),
+      {{"a", 1, ValueType::kValue}},
+      true, 1);
+  ApplyAdditions(versions.get(),
+                 {FileAddition{0, file}});
+
+  ASSERT_TRUE(versions->AdvanceTtlWatermark(1000).ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr current = versions->CurrentVersion();
+  ASSERT_EQ(current->levels[0].size(), 1U);
+  EXPECT_EQ(current->levels[0][0].file_number,
+            file.file_number);
+}
+
+TEST(VersionSetTest,
+     TtlEvictionNeverEvictsFileWithoutTimeMeta) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.ttl_ns = 100;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  FileMetaData file = BuildTimeTable(
+      versions.get(),
+      {{"a", 1, ValueType::kValue}},
+      false, 0);
+  ApplyAdditions(versions.get(),
+                 {FileAddition{0, file}});
+
+  ASSERT_TRUE(
+      versions->AdvanceTtlWatermark(1000000000).ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr current = versions->CurrentVersion();
+  ASSERT_EQ(current->levels[0].size(), 1U);
+  EXPECT_EQ(current->levels[0][0].file_number,
+            file.file_number);
+}
+
+TEST(VersionSetTest,
+     TtlEvictionEvictsExpiredL0WithDisjointLiveL2) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.ttl_ns = 1000;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  FileMetaData l2_live = BuildTimeTable(
+      versions.get(),
+      {{"z", 1, ValueType::kValue}},
+      true, 5000);
+  FileMetaData l0_tombstone = BuildTimeTable(
+      versions.get(),
+      {{"a", 2, ValueType::kDeletion}},
+      true, 100);
+  ApplyAdditions(versions.get(),
+                 {FileAddition{2, l2_live},
+                  FileAddition{0, l0_tombstone}});
+
+  ASSERT_TRUE(versions->AdvanceTtlWatermark(2000).ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr current = versions->CurrentVersion();
+  EXPECT_TRUE(current->levels[0].empty());
+  ASSERT_EQ(current->levels[2].size(), 1U);
+  EXPECT_EQ(current->levels[2][0].file_number,
+            l2_live.file_number);
+}
+
+TEST(VersionSetTest,
+     TtlEvictionUsesStrictExpirationBoundary) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.ttl_ns = 100;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  FileMetaData file = BuildTimeTable(
+      versions.get(),
+      {{"a", 1, ValueType::kValue}},
+      true, 1000);
+  ApplyAdditions(versions.get(),
+                 {FileAddition{0, file}});
+
+  ASSERT_TRUE(versions->AdvanceTtlWatermark(1100).ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+  {
+    const VersionPtr current = versions->CurrentVersion();
+    ASSERT_EQ(current->levels[0].size(), 1U);
+    EXPECT_EQ(current->levels[0][0].file_number,
+              file.file_number);
+  }
+
+  ASSERT_TRUE(versions->AdvanceTtlWatermark(1101).ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+  const VersionPtr current = versions->CurrentVersion();
+  EXPECT_TRUE(current->levels[0].empty());
+}
+
+TEST(VersionSetTest,
+     AdvanceTtlWatermarkRejectsBackwardsMovement) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.ttl_ns = 100;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  ASSERT_TRUE(versions->AdvanceTtlWatermark(100).ok());
+  EXPECT_EQ(versions->AdvanceTtlWatermark(99).code(),
+            Code::kInvalidArgument);
+  EXPECT_EQ(versions->TtlWatermarkNs(), 100U);
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
 }
 
 }  // namespace

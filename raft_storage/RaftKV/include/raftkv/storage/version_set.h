@@ -85,6 +85,7 @@ struct FlushRequest {
 
 struct VersionSetOptions {
   SSTableBuilderOptions sstable_options;
+  uint64_t ttl_ns = 0;
 };
 
 // 管理不可变 Version、MANIFEST、CURRENT 和文件编号。
@@ -106,6 +107,7 @@ class VersionSet {
   VersionPtr CurrentVersion() const;
   uint64_t LastSequence() const;
   uint64_t TtlWatermarkNs() const;
+  Status AdvanceTtlWatermark(uint64_t watermark_ns);
   uint64_t NextFileNumber() const;
 
   Status NewFileNumber(uint64_t* file_number);

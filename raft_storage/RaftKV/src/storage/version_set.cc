@@ -1043,6 +1043,8 @@ struct VersionSet::Impl {
   Status Recover();
   Status FlushMemTable(const FlushRequest& request);
   Status RunCompactions();
+  Status ApplyTtlEviction(bool* evicted);
+  Status LogAndApplyLocked(VersionEdit edit);
   Status CollectObsoleteFiles();
   void StartBackgroundWorker();
   void StopBackgroundWorker();
@@ -1577,6 +1579,45 @@ uint64_t VersionSet::TtlWatermarkNs() const {
       std::memory_order_acquire);
 }
 
+Status VersionSet::AdvanceTtlWatermark(uint64_t watermark_ns) {
+  if (impl_->options.ttl_ns > 0) {
+    const Status background = BackgroundStatus();
+    if (!background.ok()) {
+      return background;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(impl_->apply_mutex);
+    if (impl_->manifest_poisoned.load(std::memory_order_acquire)) {
+      return Status::IOError(
+          "VersionSet manifest is not writable");
+    }
+    const uint64_t current_watermark =
+        impl_->ttl_watermark_ns.load(std::memory_order_acquire);
+    if (watermark_ns < current_watermark) {
+      return Status::InvalidArgument(
+          "ttl watermark moved backwards");
+    }
+    if (watermark_ns > current_watermark) {
+      VersionEdit edit;
+      edit.has_ttl_watermark_ns = true;
+      edit.ttl_watermark_ns = watermark_ns;
+      const Status status =
+          impl_->LogAndApplyLocked(std::move(edit));
+      if (!status.ok()) {
+        return status;
+      }
+    }
+  }
+  if (impl_->options.ttl_ns > 0) {
+    const Status status = MaybeScheduleCompaction();
+    if (!status.ok()) {
+      return status;
+    }
+  }
+  return Status::OK();
+}
+
 uint64_t VersionSet::NextFileNumber() const {
   return impl_->next_file_number.load(std::memory_order_acquire);
 }
@@ -1610,14 +1651,14 @@ Status VersionSet::NewFileNumber(uint64_t* file_number) {
   return Status::OK();
 }
 
-Status VersionSet::LogAndApply(VersionEdit edit) {
-  std::lock_guard<std::mutex> lock(impl_->apply_mutex);
-  if (impl_->manifest_poisoned.load(std::memory_order_acquire)) {
+Status VersionSet::Impl::LogAndApplyLocked(VersionEdit edit) {
+  if (manifest_poisoned.load(std::memory_order_acquire)) {
     return Status::IOError(
         "VersionSet manifest is not writable");
   }
 
-  VersionPtr base = CurrentVersion();
+  VersionPtr base = std::atomic_load_explicit(
+      &current, std::memory_order_acquire);
   if (base == nullptr) {
     return Status::Corruption(
         "VersionSet has no current version");
@@ -1625,27 +1666,27 @@ Status VersionSet::LogAndApply(VersionEdit edit) {
   if (edit.has_last_sequence) {
     if (edit.last_sequence == kMaxSequenceNumber ||
         edit.last_sequence <
-            impl_->last_sequence.load(std::memory_order_acquire)) {
+            last_sequence.load(std::memory_order_acquire)) {
       return Status::InvalidArgument(
           "version edit last sequence is invalid");
     }
   }
   if (edit.has_ttl_watermark_ns &&
       edit.ttl_watermark_ns <
-          impl_->ttl_watermark_ns.load(std::memory_order_acquire)) {
+          ttl_watermark_ns.load(std::memory_order_acquire)) {
     return Status::InvalidArgument(
         "version edit ttl watermark moved backwards");
   }
 
   const uint64_t next_number =
-      impl_->next_file_number.load(std::memory_order_acquire);
+      next_file_number.load(std::memory_order_acquire);
   for (const FileAddition& addition : edit.added_files) {
     if (addition.metadata.file_number >= next_number) {
       return Status::InvalidArgument(
           "version edit uses an unallocated file number");
     }
     const std::string path = JoinPath(
-        impl_->directory,
+        directory,
         TableFileNameForNumber(addition.metadata.file_number));
     struct stat file_stat {};
     if (::stat(path.c_str(), &file_stat) < 0) {
@@ -1670,9 +1711,9 @@ Status VersionSet::LogAndApply(VersionEdit edit) {
   if (!status.ok()) {
     return status;
   }
-  status = AppendManifestRecord(impl_->manifest_fd, Slice(payload));
+  status = AppendManifestRecord(manifest_fd, Slice(payload));
   if (!status.ok()) {
-    impl_->manifest_poisoned.store(
+    manifest_poisoned.store(
         true, std::memory_order_release);
     return status;
   }
@@ -1680,19 +1721,62 @@ Status VersionSet::LogAndApply(VersionEdit edit) {
   VersionPtr next =
       std::make_shared<Version>(std::move(updated));
   VersionPtr previous = std::atomic_exchange_explicit(
-      &impl_->current, next, std::memory_order_acq_rel);
+      &current, next, std::memory_order_acq_rel);
   RetireVersion(
-      &impl_->retired_mutex, &impl_->retired_versions,
+      &retired_mutex, &retired_versions,
       std::move(previous));
   if (edit.has_last_sequence) {
-    impl_->last_sequence.store(
+    last_sequence.store(
         edit.last_sequence, std::memory_order_release);
   }
   if (edit.has_ttl_watermark_ns) {
-    impl_->ttl_watermark_ns.store(
+    ttl_watermark_ns.store(
         edit.ttl_watermark_ns, std::memory_order_release);
   }
   return Status::OK();
+}
+
+Status VersionSet::Impl::ApplyTtlEviction(bool* evicted) {
+  if (evicted != nullptr) {
+    *evicted = false;
+  }
+  std::lock_guard<std::mutex> lock(apply_mutex);
+  if (manifest_poisoned.load(std::memory_order_acquire)) {
+    return Status::IOError(
+        "VersionSet manifest is not writable");
+  }
+  VersionPtr base = std::atomic_load_explicit(
+      &current, std::memory_order_acquire);
+  if (base == nullptr) {
+    return Status::Corruption(
+        "VersionSet has no current version");
+  }
+  const uint64_t watermark =
+      ttl_watermark_ns.load(std::memory_order_acquire);
+  const uint64_t ttl_ns = options.ttl_ns;
+  if (ttl_ns == 0) {
+    return Status::OK();
+  }
+  std::vector<FileDeletion> deletions =
+      CollectSafeTtlDeletions(*base, watermark, ttl_ns);
+  if (deletions.empty()) {
+    return Status::OK();
+  }
+  VersionEdit edit;
+  edit.deleted_files = std::move(deletions);
+  const Status status = LogAndApplyLocked(std::move(edit));
+  if (!status.ok()) {
+    return status;
+  }
+  if (evicted != nullptr) {
+    *evicted = true;
+  }
+  return Status::OK();
+}
+
+Status VersionSet::LogAndApply(VersionEdit edit) {
+  std::lock_guard<std::mutex> lock(impl_->apply_mutex);
+  return impl_->LogAndApplyLocked(std::move(edit));
 }
 
 std::string VersionSet::TableFileName(
@@ -1878,6 +1962,22 @@ Status VersionSet::Impl::RunCompactions() {
     if (input_version == nullptr) {
       return Status::Corruption(
           "VersionSet has no current version");
+    }
+
+    if (options.ttl_ns > 0) {
+      bool evicted = false;
+      const Status ttl_status = ApplyTtlEviction(&evicted);
+      if (!ttl_status.ok()) {
+        return ttl_status;
+      }
+      if (evicted) {
+        const Status cleanup_status =
+            CollectObsoleteFiles();
+        if (!cleanup_status.ok()) {
+          return cleanup_status;
+        }
+        continue;
+      }
     }
 
     CompactionInput input;

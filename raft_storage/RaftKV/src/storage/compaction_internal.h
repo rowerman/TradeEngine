@@ -21,6 +21,11 @@ Status RunCompaction(const std::string& directory,
                      const CompactionInput& input,
                      VersionSet* version_set);
 
+std::vector<FileDeletion> CollectSafeTtlDeletions(
+    const Version& version,
+    uint64_t ttl_watermark_ns,
+    uint64_t ttl_ns);
+
 }  // namespace raftkv
 
 #endif  // RAFTKV_SRC_STORAGE_COMPACTION_INTERNAL_H_

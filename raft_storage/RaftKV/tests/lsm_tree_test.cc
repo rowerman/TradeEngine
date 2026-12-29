@@ -79,6 +79,22 @@ LSMTreeReadStats StatsDelta(const LSMTreeReadStats& before,
   return delta;
 }
 
+size_t SSTFileCount(const std::string& directory) {
+  size_t count = 0;
+  std::error_code error;
+  for (const auto& entry :
+       std::filesystem::directory_iterator(directory, error)) {
+    if (error) {
+      break;
+    }
+    if (entry.is_regular_file() &&
+        entry.path().extension() == ".sst") {
+      ++count;
+    }
+  }
+  return count;
+}
+
 TEST(LSMTreeTest, SupportsPutGetDeleteAndOutputContracts) {
   TempDir directory;
   std::unique_ptr<LSMTree> tree;
@@ -543,6 +559,81 @@ TEST(LSMTreeTest, PrunesByTimeInGet) {
       StatsDelta(before, tree->ReadStats());
   EXPECT_GT(delta.files_pruned_by_time, 0U);
   EXPECT_EQ(delta.files_scanned, 0U);
+}
+
+TEST(LSMTreeTest,
+     TtlEvictionDoesNotResurrectDeletedKeyAcrossReopen) {
+  TempDir directory;
+  LSMTOptions options;
+  options.sstable_format_version = 2;
+  options.ttl_ns = 100;
+  const std::string db_path = directory.Path("db");
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(
+      LSMTree::Open(db_path, options, &tree).ok());
+
+  const std::string deleted_key = MakeTsKey(1, 100, 0);
+  const std::string live_key = MakeTsKey(1, 5000, 0);
+  ASSERT_TRUE(tree->Put(deleted_key, "old").ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp1")).ok());
+  ASSERT_TRUE(tree->Put(live_key, "live").ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp2")).ok());
+  ASSERT_TRUE(tree->Put(MakeTsKey(1, 6000, 0), "live2").ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp3")).ok());
+  ASSERT_TRUE(tree->Put(MakeTsKey(1, 7000, 0), "live3").ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp4")).ok());
+
+  ASSERT_TRUE(tree->Delete(deleted_key).ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp5")).ok());
+
+  const std::string expired_key = MakeTsKey(2, 50, 0);
+  ASSERT_TRUE(tree->Put(expired_key, "expired").ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp-pre")).ok());
+  const size_t sst_before =
+      SSTFileCount(directory.Path("cp-pre"));
+
+  // L0 过期 Tombstone 被 L1 未过期重叠文件阻塞，不得误删；
+  // 无重叠活文件的过期 TS 文件应被 TTL 驱逐。
+  ASSERT_TRUE(tree->AdvanceTtlWatermark(300).ok());
+  ASSERT_TRUE(
+      tree->CreateCheckpoint(directory.Path("cp-post")).ok());
+  const size_t sst_after =
+      SSTFileCount(directory.Path("cp-post"));
+  EXPECT_LT(sst_after, sst_before);
+
+  std::string value;
+  EXPECT_EQ(
+      tree->Get(MakeTsKey(2, 50, 0), &value).code(),
+      Code::kNotFound);
+  tree.reset();
+
+  std::unique_ptr<LSMTree> reopened;
+  ASSERT_TRUE(
+      LSMTree::Open(db_path, options, &reopened).ok());
+  EXPECT_EQ(reopened->Get(deleted_key, &value).code(),
+            Code::kNotFound);
+  ASSERT_TRUE(reopened->Get(live_key, &value).ok());
+  EXPECT_EQ(value, "live");
+  EXPECT_EQ(
+      reopened->Get(expired_key, &value).code(),
+      Code::kNotFound);
+
+  ASSERT_TRUE(reopened->AdvanceTtlWatermark(300).ok());
+  reopened.reset();
+
+  std::unique_ptr<LSMTree> again;
+  ASSERT_TRUE(
+      LSMTree::Open(db_path, options, &again).ok());
+  EXPECT_EQ(again->Get(deleted_key, &value).code(),
+            Code::kNotFound);
+  ASSERT_TRUE(again->Get(live_key, &value).ok());
+  EXPECT_EQ(value, "live");
 }
 
 }  // namespace

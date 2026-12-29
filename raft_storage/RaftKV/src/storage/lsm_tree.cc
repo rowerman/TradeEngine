@@ -909,6 +909,7 @@ Status LSMTree::Impl::OpenStateLocked() {
       options.sstable_format_version;
   version_options.sstable_options.ts_key_prefix =
       options.ts_key_prefix;
+  version_options.ttl_ns = options.ttl_ns;
   Status status =
       VersionSet::Open(directory, version_options, &versions);
   if (!status.ok()) {
@@ -1120,6 +1121,25 @@ Status LSMTree::RestoreFromCheckpoint(
   std::unique_lock<std::shared_mutex> lock(
       impl_->lifecycle_mutex);
   return impl_->RestoreLocked(checkpoint_dir);
+}
+
+Status LSMTree::AdvanceTtlWatermark(uint64_t watermark_ns) {
+  std::unique_lock<std::shared_mutex> lock(
+      impl_->lifecycle_mutex);
+  if (!impl_->fatal_status.ok()) {
+    return impl_->fatal_status;
+  }
+  if (impl_->versions == nullptr) {
+    return Status::Corruption(
+        "LSMTree VersionSet is not initialized");
+  }
+  const Status background =
+      impl_->versions->BackgroundStatus();
+  if (!background.ok()) {
+    impl_->fatal_status = background;
+    return background;
+  }
+  return impl_->versions->AdvanceTtlWatermark(watermark_ns);
 }
 
 const std::string& LSMTree::directory() const {
