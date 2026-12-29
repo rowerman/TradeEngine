@@ -937,6 +937,32 @@ if(RAFTPROXY_USE_TE_NET)
         "TSAN_OPTIONS=suppressions=${RAFTPROXY_TSAN_SUPPRESSIONS}"
     )
   endif()
+
+  add_executable(te_net_fault_injection_test
+    tests/unit/te_net_fault_injection_test.cc
+  )
+  target_link_libraries(te_net_fault_injection_test PRIVATE
+    raftproxy_server
+    GTest::gtest_main
+  )
+
+  if(RAFTPROXY_TSAN_TEST_LAUNCHER)
+    set_property(TARGET te_net_fault_injection_test PROPERTY
+      CROSSCOMPILING_EMULATOR "${RAFTPROXY_TSAN_TEST_LAUNCHER}"
+    )
+  endif()
+
+  add_test(NAME te_net_fault_injection_test
+    COMMAND te_net_fault_injection_test
+  )
+  set_tests_properties(te_net_fault_injection_test PROPERTIES TIMEOUT 90)
+
+  if(ENABLE_TSAN)
+    set_tests_properties(te_net_fault_injection_test PROPERTIES
+      ENVIRONMENT
+        "TSAN_OPTIONS=suppressions=${RAFTPROXY_TSAN_SUPPRESSIONS}"
+    )
+  endif()
 endif()
 
 add_executable(command_dispatcher_test
