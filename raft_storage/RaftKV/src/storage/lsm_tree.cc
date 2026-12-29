@@ -805,12 +805,10 @@ Status LSMTree::Impl::RestoreLocked(
         "checkpoint directory is invalid");
   }
 
-  std::unique_ptr<VersionSet> validation;
-  Status status = VersionSet::Open(source.string(), &validation);
+  Status status = VersionSet::ValidateDirectory(source.string());
   if (!status.ok()) {
     return status;
   }
-  validation.reset();
 
   status = versions->WaitForBackgroundWork();
   if (!status.ok()) {

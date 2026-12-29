@@ -129,6 +129,26 @@ Status RunCompaction(const std::string& directory,
     metadata.file_size = file_size;
     metadata.smallest_key = smallest_key;
     metadata.largest_key = largest_key;
+    const SSTableBuilderOptions& sstable_options =
+        version_set->options().sstable_options;
+    if (sstable_options.format_version == 2 ||
+        sstable_options.compression != BlockCompressionType::kNone ||
+        sstable_options.enable_ts_columnar) {
+      // 直接读取 v2 SSTable 扩展块，保持 MANIFEST 元数据一致。
+      std::unique_ptr<SSTableReader> reader;
+      const Status read_status =
+          SSTableReader::Open(current_path, nullptr, &reader);
+      if (!read_status.ok()) {
+        return read_status;
+      }
+      const SSTableTimeMeta& time_meta = reader->time_meta();
+      metadata.has_time_meta = time_meta.has_time_meta;
+      metadata.min_ts_ns = time_meta.min_ts_ns;
+      metadata.max_ts_ns = time_meta.max_ts_ns;
+      metadata.min_symbol = time_meta.min_symbol;
+      metadata.max_symbol = time_meta.max_symbol;
+      metadata.tier = time_meta.tier;
+    }
     status = ValidateFileMetaData(metadata);
     if (!status.ok()) {
       return status;

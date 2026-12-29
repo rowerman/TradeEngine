@@ -23,12 +23,18 @@ inline constexpr uint64_t kL3MaxBytes = 1024ULL * 1024ULL * 1024ULL;
 inline constexpr uint64_t kTargetSSTableFileSize =
     2ULL * 1024ULL * 1024ULL;
 
-// 单个不可变 SSTable 的用户键范围与磁盘占用。
+// 单个不可变 SSTable 的用户键范围、磁盘占用与时间/标的元数据。
 struct FileMetaData {
   uint64_t file_number = 0;
   uint64_t file_size = 0;
   std::string smallest_key;
   std::string largest_key;
+  bool has_time_meta = false;
+  uint64_t min_ts_ns = 0;
+  uint64_t max_ts_ns = 0;
+  uint32_t min_symbol = 0;
+  uint32_t max_symbol = 0;
+  uint32_t tier = 0;
 };
 
 // 发布后不可再修改；读取方通过 shared_ptr<const Version> 延长生命周期。
@@ -56,6 +62,8 @@ struct VersionEdit {
   std::vector<FileDeletion> deleted_files;
   uint64_t last_sequence = 0;
   bool has_last_sequence = false;
+  bool has_ttl_watermark_ns = false;
+  uint64_t ttl_watermark_ns = 0;
 };
 
 // 校验单个文件的编号、大小、层范围和用户键范围。
@@ -88,6 +96,8 @@ class VersionSet {
   static Status Open(std::string directory,
                      VersionSetOptions options,
                      std::unique_ptr<VersionSet>* version_set);
+  // 只读校验目录可恢复性，不创建/改写任何文件。
+  static Status ValidateDirectory(const std::string& directory);
   ~VersionSet();
 
   VersionSet(const VersionSet&) = delete;
@@ -95,6 +105,7 @@ class VersionSet {
 
   VersionPtr CurrentVersion() const;
   uint64_t LastSequence() const;
+  uint64_t TtlWatermarkNs() const;
   uint64_t NextFileNumber() const;
 
   Status NewFileNumber(uint64_t* file_number);

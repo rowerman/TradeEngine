@@ -53,7 +53,10 @@ bool IsValidLevel(uint32_t level) {
 }
 
 inline constexpr uint32_t kManifestMagic = 0x314E414D;
-inline constexpr uint32_t kManifestFormatVersion = 1;
+inline constexpr uint32_t kManifestFormatVersionV1 = 1;
+inline constexpr uint32_t kManifestFormatVersionV2 = 2;
+inline constexpr uint32_t kManifestFormatVersion =
+    kManifestFormatVersionV2;
 inline constexpr uint8_t kManifestSnapshotRecord = 1;
 inline constexpr uint8_t kManifestEditRecord = 2;
 inline constexpr size_t kManifestFrameHeaderSize =
@@ -68,6 +71,8 @@ struct ManifestState {
   Version version;
   uint64_t next_file_number = 0;
   uint64_t last_sequence = 0;
+  uint64_t ttl_watermark_ns = 0;
+  uint32_t format_version = 0;
   size_t valid_bytes = 0;
   bool snapshot_seen = false;
 };
@@ -142,10 +147,22 @@ Status AppendFileMetadata(std::string* output,
   if (!status.ok()) {
     return status;
   }
-  return AppendLengthPrefixedString(output, metadata.largest_key);
+  status =
+      AppendLengthPrefixedString(output, metadata.largest_key);
+  if (!status.ok()) {
+    return status;
+  }
+  AppendUint8(output, metadata.has_time_meta ? 1U : 0U);
+  AppendUint64(output, metadata.min_ts_ns);
+  AppendUint64(output, metadata.max_ts_ns);
+  AppendUint32(output, metadata.min_symbol);
+  AppendUint32(output, metadata.max_symbol);
+  AppendUint32(output, metadata.tier);
+  return Status::OK();
 }
 
-Status DecodeFileMetadata(Slice* input,
+Status DecodeFileMetadata(uint32_t format_version,
+                          Slice* input,
                           FileMetaData* metadata) {
   FileMetaData decoded;
   if (!ReadUint64(input, &decoded.file_number) ||
@@ -162,6 +179,23 @@ Status DecodeFileMetadata(Slice* input,
       ReadLengthPrefixedString(input, &decoded.largest_key);
   if (!status.ok()) {
     return status;
+  }
+  if (format_version == kManifestFormatVersionV2) {
+    uint8_t has_time_meta = 0;
+    if (!ReadUint8(input, &has_time_meta) ||
+        !ReadUint64(input, &decoded.min_ts_ns) ||
+        !ReadUint64(input, &decoded.max_ts_ns) ||
+        !ReadUint32(input, &decoded.min_symbol) ||
+        !ReadUint32(input, &decoded.max_symbol) ||
+        !ReadUint32(input, &decoded.tier)) {
+      return Status::Corruption(
+          "truncated manifest file time metadata");
+    }
+    if (has_time_meta > 1) {
+      return Status::Corruption(
+          "invalid manifest file time metadata flag");
+    }
+    decoded.has_time_meta = has_time_meta == 1;
   }
   status = ValidateFileMetaData(decoded);
   if (!status.ok()) {
@@ -182,9 +216,10 @@ Status EncodeSnapshotPayload(const ManifestState& state,
   std::string encoded;
   AppendUint8(&encoded, kManifestSnapshotRecord);
   AppendUint32(&encoded, kManifestMagic);
-  AppendUint32(&encoded, kManifestFormatVersion);
+  AppendUint32(&encoded, kManifestFormatVersionV2);
   AppendUint64(&encoded, state.next_file_number);
   AppendUint64(&encoded, state.last_sequence);
+  AppendUint64(&encoded, state.ttl_watermark_ns);
   AppendUint32(&encoded,
                static_cast<uint32_t>(kNumLevels));
   for (uint32_t level = 0; level < kNumLevels; ++level) {
@@ -217,6 +252,11 @@ Status EncodeEditPayload(uint64_t next_file_number,
   std::string encoded;
   AppendUint8(&encoded, kManifestEditRecord);
   AppendUint64(&encoded, next_file_number);
+  AppendUint8(&encoded,
+              edit.has_ttl_watermark_ns ? 1U : 0U);
+  if (edit.has_ttl_watermark_ns) {
+    AppendUint64(&encoded, edit.ttl_watermark_ns);
+  }
   AppendUint8(&encoded,
               edit.has_last_sequence ? 1U : 0U);
   if (edit.has_last_sequence) {
@@ -299,14 +339,30 @@ Status DecodeSnapshotPayload(Slice* input,
   if (!ReadUint32(input, &magic) ||
       !ReadUint32(input, &format_version) ||
       !ReadUint64(input, &decoded.next_file_number) ||
-      !ReadUint64(input, &decoded.last_sequence) ||
-      !ReadUint32(input, &level_count)) {
+      !ReadUint64(input, &decoded.last_sequence)) {
     return Status::Corruption(
         "truncated manifest snapshot");
   }
-  if (magic != kManifestMagic ||
-      format_version != kManifestFormatVersion ||
-      level_count != kNumLevels ||
+  if (magic != kManifestMagic) {
+    return Status::Corruption(
+        "invalid manifest snapshot header");
+  }
+  if (format_version != kManifestFormatVersionV1 &&
+      format_version != kManifestFormatVersionV2) {
+    return Status::Corruption(
+        "unsupported manifest format version");
+  }
+  if (format_version == kManifestFormatVersionV2) {
+    if (!ReadUint64(input, &decoded.ttl_watermark_ns)) {
+      return Status::Corruption(
+          "truncated manifest snapshot");
+    }
+  }
+  if (!ReadUint32(input, &level_count)) {
+    return Status::Corruption(
+        "truncated manifest snapshot");
+  }
+  if (level_count != kNumLevels ||
       decoded.next_file_number == 0 ||
       decoded.last_sequence == kMaxSequenceNumber) {
     return Status::Corruption(
@@ -323,7 +379,7 @@ Status DecodeSnapshotPayload(Slice* input,
     for (uint32_t i = 0; i < file_count; ++i) {
       FileMetaData metadata;
       const Status status =
-          DecodeFileMetadata(input, &metadata);
+          DecodeFileMetadata(format_version, input, &metadata);
       if (!status.ok()) {
         return status;
       }
@@ -346,6 +402,7 @@ Status DecodeSnapshotPayload(Slice* input,
     return Status::Corruption(
         "invalid version in manifest snapshot");
   }
+  decoded.format_version = format_version;
   decoded.snapshot_seen = true;
   *state = std::move(decoded);
   return Status::OK();
@@ -357,12 +414,44 @@ Status DecodeEditPayload(Slice* input,
     return Status::Corruption(
         "manifest must start with a snapshot");
   }
+  if (state->format_version != kManifestFormatVersionV1 &&
+      state->format_version != kManifestFormatVersionV2) {
+    return Status::Corruption(
+        "unsupported manifest format version");
+  }
 
   uint64_t next_file_number = 0;
   uint8_t has_last_sequence = 0;
   VersionEdit edit;
-  if (!ReadUint64(input, &next_file_number) ||
-      !ReadUint8(input, &has_last_sequence)) {
+  if (!ReadUint64(input, &next_file_number)) {
+    return Status::Corruption(
+        "truncated manifest edit");
+  }
+  if (state->format_version == kManifestFormatVersionV2) {
+    uint8_t has_ttl_watermark_ns = 0;
+    if (!ReadUint8(input, &has_ttl_watermark_ns)) {
+      return Status::Corruption(
+          "truncated manifest ttl watermark flag");
+    }
+    if (has_ttl_watermark_ns > 1) {
+      return Status::Corruption(
+          "invalid manifest ttl watermark flag");
+    }
+    if (has_ttl_watermark_ns != 0) {
+      uint64_t ttl_watermark_ns = 0;
+      if (!ReadUint64(input, &ttl_watermark_ns)) {
+        return Status::Corruption(
+            "truncated manifest ttl watermark");
+      }
+      if (ttl_watermark_ns < state->ttl_watermark_ns) {
+        return Status::Corruption(
+            "manifest ttl watermark moved backwards");
+      }
+      edit.has_ttl_watermark_ns = true;
+      edit.ttl_watermark_ns = ttl_watermark_ns;
+    }
+  }
+  if (!ReadUint8(input, &has_last_sequence)) {
     return Status::Corruption(
         "truncated manifest edit");
   }
@@ -391,8 +480,8 @@ Status DecodeEditPayload(Slice* input,
     }
     for (uint32_t i = 0; i < addition_count; ++i) {
       FileMetaData metadata;
-      const Status status =
-          DecodeFileMetadata(input, &metadata);
+      const Status status = DecodeFileMetadata(
+          state->format_version, input, &metadata);
       if (!status.ok()) {
         return status;
       }
@@ -443,6 +532,9 @@ Status DecodeEditPayload(Slice* input,
   state->next_file_number = next_file_number;
   if (edit.has_last_sequence) {
     state->last_sequence = edit.last_sequence;
+  }
+  if (edit.has_ttl_watermark_ns) {
+    state->ttl_watermark_ns = edit.ttl_watermark_ns;
   }
   return Status::OK();
 }
@@ -964,6 +1056,7 @@ struct VersionSet::Impl {
   std::atomic<bool> manifest_poisoned{false};
   std::atomic<uint64_t> next_file_number{2};
   std::atomic<uint64_t> last_sequence{0};
+  std::atomic<uint64_t> ttl_watermark_ns{0};
   VersionPtr current;
 
   std::mutex apply_mutex;
@@ -1056,6 +1149,82 @@ Status VersionSet::Impl::Recover() {
     return status;
   }
 
+  uint64_t max_file_number = 0;
+  status = ScanMaxNumberedFile(directory, &max_file_number);
+  if (status.ok()) {
+    status = ValidateLiveTableFiles(state.version, directory);
+  }
+  if (!status.ok()) {
+    return status;
+  }
+
+  // v1 MANIFEST 恢复时原子升级为新 v2 MANIFEST，避免后续 v2 编辑混写旧文件。
+  if (state.format_version == kManifestFormatVersionV1) {
+    if (max_file_number == std::numeric_limits<uint64_t>::max() ||
+        state.next_file_number ==
+            std::numeric_limits<uint64_t>::max()) {
+      return Status::InvalidArgument(
+          "database file numbers are exhausted");
+    }
+    const uint64_t new_manifest_number =
+        std::max(state.next_file_number, max_file_number + 1);
+    if (new_manifest_number == 0 ||
+        new_manifest_number ==
+            std::numeric_limits<uint64_t>::max()) {
+      return Status::InvalidArgument(
+          "database file numbers are exhausted");
+    }
+    const std::string new_manifest_path = JoinPath(
+        directory,
+        ManifestFileNameForNumber(new_manifest_number));
+    manifest_fd = ::open(
+        new_manifest_path.c_str(),
+        O_RDWR | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0644);
+    if (manifest_fd < 0) {
+      return MakeIoError("create upgraded manifest");
+    }
+
+    state.next_file_number = new_manifest_number + 1;
+    state.format_version = kManifestFormatVersionV2;
+    std::string payload;
+    status = EncodeSnapshotPayload(state, &payload);
+    if (status.ok()) {
+      status = AppendManifestRecord(manifest_fd, Slice(payload));
+    }
+    if (status.ok()) {
+      status = SyncDirectory(directory);
+    }
+    if (status.ok()) {
+      status = WriteCurrentFile(directory, new_manifest_number);
+    }
+    if (!status.ok()) {
+      ::close(manifest_fd);
+      manifest_fd = -1;
+      std::error_code ignored;
+      std::filesystem::remove(new_manifest_path, ignored);
+      return status;
+    }
+
+    manifest_number = new_manifest_number;
+    // CURRENT 已原子切换，旧 v1 MANIFEST 可安全清理。
+    std::error_code ignored;
+    std::filesystem::remove(
+        manifest_path, ignored);
+    next_file_number.store(
+        state.next_file_number, std::memory_order_release);
+    last_sequence.store(
+        state.last_sequence, std::memory_order_release);
+    ttl_watermark_ns.store(
+        state.ttl_watermark_ns, std::memory_order_release);
+    current = std::make_shared<Version>(
+        std::move(state.version));
+    return Status::OK();
+  }
+
+  if (max_file_number == std::numeric_limits<uint64_t>::max()) {
+    return Status::InvalidArgument(
+        "database file numbers are exhausted");
+  }
   manifest_fd = ::open(
       manifest_path.c_str(), O_RDWR | O_APPEND | O_CLOEXEC);
   if (manifest_fd < 0) {
@@ -1076,23 +1245,14 @@ Status VersionSet::Impl::Recover() {
     }
   }
 
-  uint64_t max_file_number = 0;
-  status = ScanMaxNumberedFile(directory, &max_file_number);
-  if (status.ok()) {
-    status = ValidateLiveTableFiles(state.version, directory);
-  }
-  if (!status.ok()) {
-    ::close(manifest_fd);
-    manifest_fd = -1;
-    return status;
-  }
-
   manifest_number = active_manifest;
   next_file_number.store(
       std::max(state.next_file_number, max_file_number + 1),
       std::memory_order_release);
   last_sequence.store(
       state.last_sequence, std::memory_order_release);
+  ttl_watermark_ns.store(
+      state.ttl_watermark_ns, std::memory_order_release);
   current = std::make_shared<Version>(std::move(state.version));
   return Status::OK();
 }
@@ -1125,6 +1285,12 @@ Status ValidateFileMetaData(const FileMetaData& metadata) {
   if (metadata.smallest_key > metadata.largest_key) {
     return Status::InvalidArgument(
         "sstable user key range is reversed");
+  }
+  if (metadata.has_time_meta &&
+      (metadata.min_ts_ns > metadata.max_ts_ns ||
+       metadata.min_symbol > metadata.max_symbol)) {
+    return Status::InvalidArgument(
+        "sstable time metadata range is reversed");
   }
   return Status::OK();
 }
@@ -1335,6 +1501,63 @@ Status VersionSet::Open(
   return Status::OK();
 }
 
+Status VersionSet::ValidateDirectory(const std::string& directory) {
+  if (directory.empty()) {
+    return Status::InvalidArgument(
+        "database directory is empty");
+  }
+
+  uint64_t active_manifest = 0;
+  Status status =
+      ReadCurrentManifestNumber(directory, &active_manifest);
+  if (!status.ok()) {
+    return status;
+  }
+
+  const std::string manifest_path = JoinPath(
+      directory, ManifestFileNameForNumber(active_manifest));
+  std::string manifest_data;
+  status = ReadWholeFile(
+      manifest_path, kManifestMaxFileSize, &manifest_data);
+  if (!status.ok()) {
+    return status;
+  }
+
+  ManifestState state;
+  bool truncated_tail = false;
+  status = ParseManifest(
+      Slice(manifest_data), &state, &truncated_tail);
+  if (!status.ok()) {
+    return status;
+  }
+
+  uint64_t max_file_number = 0;
+  status = ScanMaxNumberedFile(directory, &max_file_number);
+  if (!status.ok()) {
+    return status;
+  }
+  if (max_file_number == std::numeric_limits<uint64_t>::max()) {
+    return Status::InvalidArgument(
+        "database file numbers are exhausted");
+  }
+  if (state.format_version == kManifestFormatVersionV1) {
+    if (state.next_file_number ==
+        std::numeric_limits<uint64_t>::max()) {
+      return Status::InvalidArgument(
+          "database file numbers are exhausted");
+    }
+    const uint64_t new_manifest_number =
+        std::max(state.next_file_number, max_file_number + 1);
+    if (new_manifest_number == 0 ||
+        new_manifest_number ==
+            std::numeric_limits<uint64_t>::max()) {
+      return Status::InvalidArgument(
+          "database file numbers are exhausted");
+    }
+  }
+  return ValidateLiveTableFiles(state.version, directory);
+}
+
 VersionSet::VersionSet(std::unique_ptr<Impl> impl)
     : impl_(std::move(impl)) {}
 
@@ -1347,6 +1570,11 @@ VersionPtr VersionSet::CurrentVersion() const {
 
 uint64_t VersionSet::LastSequence() const {
   return impl_->last_sequence.load(std::memory_order_acquire);
+}
+
+uint64_t VersionSet::TtlWatermarkNs() const {
+  return impl_->ttl_watermark_ns.load(
+      std::memory_order_acquire);
 }
 
 uint64_t VersionSet::NextFileNumber() const {
@@ -1402,6 +1630,12 @@ Status VersionSet::LogAndApply(VersionEdit edit) {
           "version edit last sequence is invalid");
     }
   }
+  if (edit.has_ttl_watermark_ns &&
+      edit.ttl_watermark_ns <
+          impl_->ttl_watermark_ns.load(std::memory_order_acquire)) {
+    return Status::InvalidArgument(
+        "version edit ttl watermark moved backwards");
+  }
 
   const uint64_t next_number =
       impl_->next_file_number.load(std::memory_order_acquire);
@@ -1453,6 +1687,10 @@ Status VersionSet::LogAndApply(VersionEdit edit) {
   if (edit.has_last_sequence) {
     impl_->last_sequence.store(
         edit.last_sequence, std::memory_order_release);
+  }
+  if (edit.has_ttl_watermark_ns) {
+    impl_->ttl_watermark_ns.store(
+        edit.ttl_watermark_ns, std::memory_order_release);
   }
   return Status::OK();
 }
@@ -1577,6 +1815,29 @@ Status VersionSet::Impl::FlushMemTable(
   metadata.file_size = file_size;
   metadata.smallest_key = std::move(smallest_key);
   metadata.largest_key = std::move(largest_key);
+  const SSTableBuilderOptions& sstable_options =
+      options.sstable_options;
+  const bool wrote_v2 =
+      sstable_options.format_version == 2 ||
+      sstable_options.compression != BlockCompressionType::kNone ||
+      sstable_options.enable_ts_columnar;
+  if (wrote_v2) {
+    // 以读取器解析到的 v2 扩展块为准，确保 MANIFEST 与 SSTable 元数据一致。
+    std::unique_ptr<SSTableReader> reader;
+    status = SSTableReader::Open(table_path, nullptr, &reader);
+    if (!status.ok()) {
+      std::error_code ignored;
+      std::filesystem::remove(table_path, ignored);
+      return status;
+    }
+    const SSTableTimeMeta& time_meta = reader->time_meta();
+    metadata.has_time_meta = time_meta.has_time_meta;
+    metadata.min_ts_ns = time_meta.min_ts_ns;
+    metadata.max_ts_ns = time_meta.max_ts_ns;
+    metadata.min_symbol = time_meta.min_symbol;
+    metadata.max_symbol = time_meta.max_symbol;
+    metadata.tier = time_meta.tier;
+  }
 
   VersionEdit edit;
   edit.added_files.push_back(
