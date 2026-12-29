@@ -1239,4 +1239,35 @@ if(RAFTPROXY_ENABLE_ADMIN_HTTP)
         "TSAN_OPTIONS=suppressions=${RAFTPROXY_TSAN_SUPPRESSIONS}"
     )
   endif()
+
+  add_executable(admin_http_test
+    tests/unit/admin_http_test.cc
+  )
+  target_link_libraries(admin_http_test PRIVATE
+    raftproxy_admin_endpoints
+    raftproxy_server
+    raftproxy_route
+    raftproxy_region_cache
+    raftproxy_storage_client
+    raftproxy_txn
+    raftproxy_coro
+    te::net
+    GTest::gtest_main
+  )
+
+  if(RAFTPROXY_TSAN_TEST_LAUNCHER)
+    set_property(TARGET admin_http_test PROPERTY
+      CROSSCOMPILING_EMULATOR "${RAFTPROXY_TSAN_TEST_LAUNCHER}"
+    )
+  endif()
+
+  add_test(NAME admin_http_test COMMAND admin_http_test)
+  set_tests_properties(admin_http_test PROPERTIES TIMEOUT 90)
+
+  if(ENABLE_TSAN)
+    set_tests_properties(admin_http_test PROPERTIES
+      ENVIRONMENT
+        "TSAN_OPTIONS=suppressions=${RAFTPROXY_TSAN_SUPPRESSIONS}"
+    )
+  endif()
 endif()
