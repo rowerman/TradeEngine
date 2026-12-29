@@ -2,7 +2,7 @@
 
 本清单将 `refine/20261225_raftproxy_ext` 拆分为 **5 个阶段（Phase 0–4）、18 个细粒度 Feature**，严格限定在既有 **`raft_storage/RaftProxy`（C++20）** 内部演进（复用已落地的 `common/net` 与 `common/coro`），遵守 **零改动 `RaftKV`/`RaftPD`/`common/*`、默认 `OFF` 开关安全接入** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）与 Phase 1（F1.1–F1.5）已完成并通过 `Gemini Helium (High)` 审查合入**，Phase 2–4 待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）、Phase 1（F1.1–F1.5）与 Phase 2（F2.1–F2.4）已完成并通过 `Gemini Helium (High)` 审查合入**，Phase 3–4 待开发（`[ ]`）。
 
 ---
 
@@ -65,25 +65,25 @@
 
 ## Phase 2：核心只读快照导出、管理 API、背压与 `te::coro` 复测
 
-### [ ] F2.1 核心模块导出线程安全只读快照与原子计数器
+### [x] F2.1 核心模块导出线程安全只读快照与原子计数器
 
 - **目标**：显式补齐缺失接口：`RegionCache::GetRegionSnapshots(offset, limit)`、`KvBackendClient::GetStoreSnapshots()`（暴露 `CircuitBreaker` 状态与计数）、`LockResolver::GetStatsSnapshot()`（原子计数）与 **`TsoClient::GetCachedTsoSnapshot()`**（后台更新原子缓存，无阻塞 RPC）。
 - **文件位置**：`include/raftproxy/route/region_cache.h`、`include/raftproxy/route/pd_client.h`、`include/raftproxy/storage_client/kv_backend_client.h`、`include/raftproxy/storage_client/circuit_breaker.h`、`include/raftproxy/txn/lock_resolver.h` 及对应 `.cc`
 - **测试验收**：并发读取快照与后台状态更新压测，TSan 零告警。
 
-### [ ] F2.2 四个纯只读 HTTP/JSON 管理端点
+### [x] F2.2 四个纯只读 HTTP/JSON 管理端点
 
 - **目标**：基于 F2.1 快照实现 `/api/v1/cluster`、`/api/v1/regions`、`/api/v1/locks`、`/api/v1/tso`（**移除 `?refresh=1` 同步 RPC**，严守零阻塞回调）。
 - **文件位置**：`raft_storage/RaftProxy/src/admin/admin_endpoints.cc`
 - **测试验收**：验证分页边界、熔断状态与锁计数实时反映、JSON 转义合法无阻塞。
 
-### [ ] F2.3 `RAFTPROXY_USE_TE_CORO` 优化后复测（拆分同/跨线程归因）
+### [x] F2.3 `RAFTPROXY_USE_TE_CORO` 优化后复测（拆分同/跨线程归因）
 
 - **目标**：复跑 `coro_migration_bench` 验证 Batch 16 收尾 `te_rpc_awaiter.h` 单控制块 16B SBO 收益，并单独归因跨线程路径 `std::make_shared<Completion>` 开销。
 - **文件位置**：`raft_storage/RaftProxy/results/te_coro_recheck_report.md`
 - **测试验收**：产出含 `rpc_c1/c16/c64` 与 P50/P99/P99.9 的完整复测报告及默认开关建议。
 
-### [ ] F2.4 `OnConnection` 逐连接高水位滞回背压
+### [x] F2.4 `OnConnection` 逐连接高水位滞回背压
 
 - **目标**：在 `TcpServer` 的 `OnConnection` 回调逐连接设置 `SetHighWaterMarkCallback()` 与 `SetWriteCompleteCallback()`，联动 `StopRead()` / `StartRead()` **与暂停后续 Pipeline 派发**。
 - **文件位置**：`raft_storage/RaftProxy/src/server/te_net_proxy_server.cc`
