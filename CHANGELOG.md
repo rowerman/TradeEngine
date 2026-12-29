@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **26 个演进批次**（合计 **438 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34`、Batch 21 之后的文档提交 `87a587d`、Batch 22 之后的文档提交 `7de09ca` 以及 Batch 23 与 Batch 24 之间的 `common_ds::DoubleBuffer` 内存序修复提交 `60af07b`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）、事件驱动量化回测引擎（`trade_engine/BacktestEngine`）、策略 SDK 与 Avellaneda-Stoikov 做市引擎（`trade_engine/MarketMaker`）、保证金、实时风险度与多资产清算引擎（`trade_engine/MarginClearing`）、旁路异常交易监控与合规审计引擎（`trade_engine/Surveillance`）以及 `RaftKV` 时序存储与压缩增强（`refine/20261225_raftkv_ts`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **27 个演进批次**（合计 **461 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34`、Batch 21 之后的文档提交 `87a587d`、Batch 22 之后的文档提交 `7de09ca` 以及 Batch 23 与 Batch 24 之间的 `common_ds::DoubleBuffer` 内存序修复提交 `60af07b`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）、事件驱动量化回测引擎（`trade_engine/BacktestEngine`）、策略 SDK 与 Avellaneda-Stoikov 做市引擎（`trade_engine/MarketMaker`）、保证金、实时风险度与多资产清算引擎（`trade_engine/MarginClearing`）、旁路异常交易监控与合规审计引擎（`trade_engine/Surveillance`）、`RaftKV` 时序存储与压缩增强（`refine/20261225_raftkv_ts`）以及 `RaftProxy` 协议增强、管理面与 `te::net` 接入（`refine/20261225_raftproxy_ext`）的完整历程。
 
 ## 演进路线总览
 
@@ -31,6 +31,7 @@ flowchart LR
     B23 --> B24["Batch 24: trade_engine/MarginClearing\n保证金与多资产清算引擎 (17)"]
     B24 --> B25["Batch 25: trade_engine/Surveillance\n旁路监控与合规审计引擎 (17)"]
     B25 --> B26["Batch 26: RaftKV\n时序存储与压缩增强 (22)"]
+    B26 --> B27["Batch 27: RaftProxy\n协议增强与 te::net 接入 (23)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -61,7 +62,8 @@ flowchart LR
 | **Batch 24** | `trade_engine/MarginClearing`（保证金、实时风险度与多资产清算引擎，F0.1–F4.3） | 2026-12-27 | 17 | `f9a6c60` → `a2bf0eb` |
 | **Batch 25** | `trade_engine/Surveillance`（旁路异常交易监控与合规审计引擎，F0.1–F4.2 + P2 清理） | 2026-12-27 | 17 | `f5c13e8` → `08ee5c6` |
 | **Batch 26** | `raft_storage/RaftKV`（时序存储与压缩增强，`refine/20261225_raftkv_ts`，F0.1–F4.2） | 2026-12-29 | 22 | `56a7dec` → `69710c0` |
-| **合计** | — | 2026-11-24 ~ 2026-12-29 | **438** | `a26864d` → `69710c0` |
+| **Batch 27** | `raft_storage/RaftProxy`（协议增强、管理面与 `te::net` 接入，`refine/20261225_raftproxy_ext`，F0.1–F4.3） | 2026-12-29 | 23 | `f0d8d75` → `9d85b20` |
+| **合计** | — | 2026-11-24 ~ 2026-12-29 | **461** | `a26864d` → `9d85b20` |
 
 ---
 
@@ -963,3 +965,50 @@ flowchart LR
 - **压缩对比（50,000 Ticks，4KB Block，raw `2,750,000 B`）**：`v1_none` `3,319,582 B`（`66.39 B/tick`，`1,189,880 ticks/s`）→ `v2_lz4` `2,221,175 B`（`44.42 B/tick`，**1.495× vs v1**，`1,122,065 ticks/s`）→ `v2_columnar` `1,251,192 B`（`25.02 B/tick`，**2.653× vs v1** / **2.198× vs raw**，`636,404 ticks/s`）；模拟 `FeedHub` JSON 对比（8,000 Ticks，`ts_compare_test`）**`10.34× vs raw text`** / **`4.25× vs binary v1`**。
 - **冷热分层 & 流式快照**：Compaction 热 L0 → 冷 L1 测试压缩比 **80,279 B → 9,323 B（节省 88.4%）**；256KB 重复快照 `snapshot_bundle` v2 压缩 **262,254 B → 1,242 B（~211×）**，固定 64KB 流式缓冲 + `.tmp` 原子 `rename`。
 - **剪枝扫描（8 个 v2 SSTable，200 次查询）**：窄窗单标的 **`2,512.21 QPS`**（avg `391` 行，P50 `348 µs` / P99 `634 µs`，`scanned=200` / `key_pruned=800` / `time_pruned=600`，每次仅读 1 文件）vs 宽窗全量 **`19.99 QPS`**（avg `50,000` 行，P50 `47.5 ms` / P99 `52.9 ms`，`scanned=1,600`）。
+
+---
+
+## Batch 27：`raft_storage/RaftProxy` — 协议增强、管理面与 `te::net` 接入（`refine/20261225_raftproxy_ext`）（23 commits）
+
+严格限定在既有 `raft_storage/RaftProxy`（**C++20**）内部演进，遵守 **零改动 `RaftKV`/`RaftPD`/`common/*`、默认 `OFF` 开关安全接入、完整保留既有 `SCAN` 契约** 约束，完成 Phase 0–4 全部 18 个特性并通过 `qodercn`（`DeepSeek-Flash`）+ `Gemini Helium (High)` 独立审查与 14 组全矩阵回归验收（详见 [raftproxy_ext_technical_design.md](refine/20261225_raftproxy_ext/raftproxy_ext_technical_design.md) 与 [raftproxy_ext_feature_record.md](refine/20261225_raftproxy_ext/raftproxy_ext_feature_record.md)）。
+
+### Phase 0 — 解耦分帧、可选开关与管理面骨架（4 commits）
+- `f0d8d75` (2026-12-29) `feat(raftproxy_ext): implement F0.1 decouple RespParser from raftkv::Buffer and tighten default limit`
+- `afc6782` (2026-12-29) `feat(raftproxy_ext): implement F0.2 RAFTPROXY_USE_TE_NET switch and dual-loop TeNetProxyServer`
+- `51d1c19` (2026-12-29) `feat(raftproxy_ext): implement F0.3 AdminHttpServer skeleton using te::net::HttpServer`
+- `cbed793` (2026-12-29) `docs(raftproxy_ext): mark Phase 0 features F0.1-F0.3 completed`
+
+### Phase 1 — RESP 协议扩展、顺序屏障 Pipeline 与安全治理（6 commits）
+- `c50969d` (2026-12-29) `feat(raftproxy_ext): implement F1.1 RESP PING, INFO, CLIENT LIST diagnostics commands`
+- `130bc7c` (2026-12-29) `feat(raftproxy_ext): implement F1.2 cursor-based RSCAN keeping SCAN compatible`
+- `8fd158c` (2026-12-29) `feat(raftproxy_ext): implement F1.3 barrier-ordered concurrent PipelineDispatcher`
+- `b3884ea` (2026-12-29) `feat(raftproxy_ext): implement F1.4 shared AuthGuard with MULTI rules`
+- `52baea8` (2026-12-29) `feat(raftproxy_ext): implement F1.5 SlowLog ring buffer, max connections, and idle timeout`
+- `962faa3` (2026-12-29) `docs(raftproxy_ext): mark Phase 1 features F1.1-F1.5 completed`
+
+### Phase 2 — 核心只读快照导出、管理 API、`te::coro` 复测与滞回背压（5 commits）
+- `88dbf57` (2026-12-29) `feat(raftproxy_ext): implement F2.1 thread-safe read-only snapshots and counters`
+- `92964e7` (2026-12-29) `feat(raftproxy_ext): implement F2.2 pure read-only HTTP/JSON admin endpoints`
+- `de5fa7d` (2026-12-29) `docs(raftproxy_ext): add F2.3 RAFTPROXY_USE_TE_CORO recheck benchmark report`
+- `412ac76` (2026-12-29) `feat(raftproxy_ext): implement F2.4 per-connection hysteresis backpressure`
+- `12c5973` (2026-12-29) `docs(raftproxy_ext): mark Phase 2 features F2.1-F2.4 completed`
+
+### Phase 3 — 带 `value` 扫描的 `KVQL` 与双 Loop 故障注入（4 commits，`qodercn` + `Gemini Helium (High)` 双重审查）
+- `f5ef745` (2026-12-29) `feat(raftproxy_ext): implement F3.1 ScatterGather::ExecuteScanEntries and non-recursive KVQL parser`
+- `ab6f980` (2026-12-29) `feat(raftproxy_ext): implement F3.2 KvqlExecutor and hotspot route refresh stress test`
+- `bbf6252` (2026-12-29) `feat(raftproxy_ext): implement F3.3 dual-loop fault injection end-to-end tests`
+- `6b6f5e7` (2026-12-29) `docs(raftproxy_ext): mark Phase 3 features F3.1-F3.3 completed`
+
+### Phase 4 — 单变量基准对比、管理面压测与全组合回归（4 commits，`qodercn` + `Gemini Helium (High)` 双重审查）
+- `2eaf940` (2026-12-29) `docs(raftproxy_ext): add F4.1 single-variable te::net proxy benchmark report`
+- `40855d2` (2026-12-29) `test(raftproxy_ext): implement F4.2 malformed HTTP and concurrent admin scrape tests`
+- `2854854` (2026-12-29) `test(raftproxy_ext): complete F4.3 4-combo sanitizer regression and fix proxy_config_test TSan launcher`
+- `9d85b20` (2026-12-29) `docs(raftproxy_ext): mark Phase 4 features F4.1-F4.3 completed`
+
+### 验证与基准摘要（[te_net_proxy_report.md](raft_storage/RaftProxy/results/te_net_proxy_report.md) / [phase4_regression_report.md](raft_storage/RaftProxy/results/phase4_regression_report.md)）
+
+- **全矩阵回归（14/14 全部通过，0 编译警告，0 Sanitizer 报告）**：`(RAFTPROXY_USE_TE_NET, RAFTPROXY_USE_TE_CORO)` 四种组合分别通过 Debug / ASan+UBSan / TSan（`(OFF,OFF)` 24/24、`(OFF,ON)` 25/25、`(ON,OFF)` 26/26、`(ON,ON)` 27/27），另有 `(ON,ON,ADMIN_HTTP=ON)` Debug / TSan 均 **30/30 通过**；回归中捕获并修复 `proxy_config_test` 遗漏 `RAFTPROXY_TSAN_TEST_LAUNCHER`（`setarch -R`）导致 Linux 6.8 ASLR 下 TSan 启动失败的问题。
+- **单变量基准（Release `-O3 -DNDEBUG`，6 进程中位数）**：
+  - `legacy_net` vs `te::net`（串行）：`d1_0us` QPS **-41.4%** / P50 **+72.1%**；`c16_500us` 高并发异步场景反超（QPS **+14.6%** / P50 **-11.7%** / P99 **-14.4%** / P99.9 **-16.4%**）；定位 `te::net::TcpConnection` 未开启 `TCP_NODELAY`（引发 `d16` 约 41 ms 延迟 ACK 尾延迟，`TCP_QUICKACK` 诊断已验证，并交叉标注 F2.3 开启 `TCP_NODELAY` 的小包 syscall 权衡）。
+  - `PipelineDispatcher` 隔离微基准（500 µs 延迟，需 `RAFTPROXY_USE_TE_CORO=ON` 激活）：纯只读 `depth=16` **+1442.8%（15.4×）**、`depth=64` **+5466.0%（55.7×）**；混合读写 `depth=16` **+427.5%**；严格读写交替 **+0.3%**（安全回落串行）。
+  - 默认开关建议：`RAFTPROXY_USE_TE_NET=OFF`、`RAFTPROXY_USE_TE_CORO=OFF`、`enable_concurrent_reads=true`（依赖 `RAFTPROXY_USE_TE_CORO=ON` 且需先接入生产 `Drain()` 路径）。

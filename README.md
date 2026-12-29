@@ -198,6 +198,18 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
+### `raft_storage/RaftProxy/` 协议增强、管理面与 `te::net` 接入（`refine/20261225_raftproxy_ext`）
+
+在既有 **C++20 `RaftProxy`** 内部完成 Phase 0–4（`F0.1`–`F4.3`）全部 18 个特性（零改动 `RaftKV`/`RaftPD`/`common/*`、默认 `OFF` 开关安全接入、完整保留既有 `SCAN` 兼容，详见 [raftproxy_ext_technical_design.md](refine/20261225_raftproxy_ext/raftproxy_ext_technical_design.md) 与 [raftproxy_ext_feature_record.md](refine/20261225_raftproxy_ext/raftproxy_ext_feature_record.md)）：
+
+- **零拷贝分帧、`te::net` 双 Loop 与管理面骨架（Phase 0）**：`RespParser` 新增 `std::string_view` 零拷贝解析核心并收紧默认 `max_bulk_string_bytes` 至 `16 MiB`；新增默认 `OFF` 开关 `RAFTPROXY_USE_TE_NET` 与基于 `weak_ptr` + 四步无 UAF 停机顺序的 `TeNetProxyServer`；新增独立开关 `RAFTPROXY_ENABLE_ADMIN_HTTP` 与默认绑定 `127.0.0.1` 的 `AdminHttpServer`（精确区分 `400`/`405`/`404`）。
+- **RESP 扩展、顺序屏障 Pipeline 与安全治理（Phase 1）**：扩展 `PING`/`INFO`/`CLIENT LIST` 与游标式 `RSCAN`（保留 4 参数 `SCAN` 不变）；实现严格只读白名单（`GET`/`MGET`/`PING`/`INFO`）+ 条数/字节双上限的 `PipelineDispatcher`；共享层常量时间比对 `AuthGuard`（`MULTI` 态拒绝 `AUTH`）；定长环形缓冲 `SlowLog`、最大连接数与空闲超时踢出。
+- **只读快照、管理 API、背压与 `te::coro` 复测（Phase 2）**：导出 `RegionCache`/`KvBackendClient`/`CircuitBreaker`/`LockResolver`/`TsoClient` 线程安全只读快照与原子计数，落地 `/api/v1/{cluster,regions,locks,tso}` 四个纯只读零阻塞端点；完成 `RAFTPROXY_USE_TE_CORO` 优化复测（[te_coro_recheck_report.md](raft_storage/RaftProxy/results/te_coro_recheck_report.md)）与 `OnConnection` 逐连接高水位滞回背压。
+- **`KVQL` 只读查询与故障注入（Phase 3）**：`ScatterGather::ExecuteScanEntries` 保留完整 `(key, value)`（明确无 `read_ts` 跨页快照语义与 MVCC 前缀隔离）；O(1) 迭代式非递归 `KvqlParser`（`GET`/`SCAN`/`SELECT ... BETWEEN [start, end)`）与 `KvqlExecutor`（含全 `0xFF` 前缀防回绕与 `NotLeader`/分裂热点压测）；双 Loop 端到端故障注入测试 `te_net_fault_injection_test`（宕机恢复、分裂重试、MVCC 锁冲突解析、骤断 + 四步停机交错）。
+- **单变量基准、管理面压测与全矩阵回归（Phase 4）**：产出公平口径单变量基准报告 [te_net_proxy_report.md](raft_storage/RaftProxy/results/te_net_proxy_report.md)（定位 `te::net::TcpConnection` 未开 `TCP_NODELAY` 及生产 `Drain()` 尚未接入 `PipelineDispatcher`；默认建议 `USE_TE_NET=OFF`、`USE_TE_CORO=OFF`、`enable_concurrent_reads=true`）、畸形 HTTP 与并发抓取压测 `admin_http_test`、以及 **14/14 全组合回归**（[phase4_regression_report.md](raft_storage/RaftProxy/results/phase4_regression_report.md)，0 编译警告、0 Sanitizer 报告，并修复 `proxy_config_test` 遗漏 `RAFTPROXY_TSAN_TEST_LAUNCHER`）。
+
+---
+
 ## 十一、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
@@ -361,6 +373,18 @@ ctest --test-dir build/raftkv-dev --output-on-failure
 # cmake -S raft_storage/RaftKV -B build/raftkv-release -G Ninja -DCMAKE_BUILD_TYPE=Release
 # cmake --build build/raftkv-release --target ts_storage_bench
 # ./build/raftkv-release/ts_storage_bench
+
+# 17. 构建并测试 RaftProxy（含可选 RAFTPROXY_USE_TE_NET / RAFTPROXY_USE_TE_CORO / RAFTPROXY_ENABLE_ADMIN_HTTP，均默认 OFF）
+cmake -S raft_storage/RaftProxy -B build/raftproxy-dev -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DRAFTPROXY_ENABLE_FULL_CLUSTER_TEST=OFF
+cmake --build build/raftproxy-dev --parallel
+ctest --test-dir build/raftproxy-dev --output-on-failure
+# 全开关 + TSan 联调示例：
+# cmake -S raft_storage/RaftProxy -B build/raftproxy-all-tsan -DCMAKE_BUILD_TYPE=Debug \
+#   -DENABLE_TSAN=ON -DRAFTPROXY_USE_TE_NET=ON -DRAFTPROXY_USE_TE_CORO=ON \
+#   -DRAFTPROXY_ENABLE_ADMIN_HTTP=ON -DRAFTPROXY_ENABLE_FULL_CLUSTER_TEST=OFF
+# cmake --build build/raftproxy-all-tsan --parallel
+# ctest --test-dir build/raftproxy-all-tsan --output-on-failure
 ```
 
 各子模块也可直接指定 `-S <layer>/<module>` 独立配置和运行其单元测试（如 `-S raft_storage/RaftKV`、`-S trade_engine/MatchEngine` 等）。
