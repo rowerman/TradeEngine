@@ -2,7 +2,7 @@
 
 本清单将 `refine/20261225_raftkv_ts` 拆分为 **5 个阶段（Phase 0–4）、16 个细粒度 Feature**，严格限定在既有 **`raft_storage/RaftKV`（C++17）** 内部演进，遵守 **零 C++20 污染、保留 `Crc32()` 不变、兼容 v1 SSTable/MANIFEST/Snapshot、防 TTL 幽灵复活** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）与 Phase 1（F1.1–F1.4）已完成并通过审查提交**，Phase 2–4 待开发。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）、Phase 1（F1.1–F1.4）与 Phase 2（F2.1–F2.5）已完成并通过审查提交**，Phase 3–4 待开发。
 
 ---
 
@@ -58,31 +58,31 @@
 
 ## Phase 2：MANIFEST v2、范围剪枝、防复活 TTL 与 `Scan` 增强
 
-### [ ] F2.1 `MANIFEST` v2 与 `SSTableTimeMeta` 持久化（兼容 v1）
+### [x] F2.1 `MANIFEST` v2 与 `SSTableTimeMeta` 持久化（兼容 v1）（commit `6f12436`）
 
 - **目标**：升级 `kManifestFormatVersion = 2` 持久化 `has_time_meta`/`min_ts_ns`/`max_ts_ns`/`min_symbol`/`max_symbol`/`tier` 及 `ttl_watermark_ns`；**解码器向后兼容 v1 MANIFEST**（自动填默认值）。
 - **文件位置**：`raft_storage/RaftKV/include/raftkv/storage/version_set.h`、`src/storage/version_set.cc`
 - **测试验收**：旧 v1 MANIFEST 恢复升级至 v2 后重启读取一致，无 trailing bytes 误报。
 
-### [ ] F2.2 基础 `[smallest_key, largest_key]` 与单 symbol 时间剪枝
+### [x] F2.2 基础 `[smallest_key, largest_key]` 与单 symbol 时间剪枝（commit `86e2f6a`）
 
 - **目标**：先补齐既有 `LSMTree::GetLocked`/`ScanLocked` 缺失的文件 `[smallest_key, largest_key]` 范围剪枝；**仅当 `start_key` 与 `end_key` 属同一 `symbol_id` 且 `has_time_meta == true` 时**启用 `[min_ts_ns, max_ts_ns]` 剪枝。
 - **文件位置**：`raft_storage/RaftKV/src/storage/lsm_tree.cc`
 - **测试验收**：验证跨 symbol 查询不误剪枝、单 symbol 窄时间窗跳过全部无关 SSTable 文件。
 
-### [ ] F2.3 防“幽灵复活”的确定性 TTL 整表淘汰
+### [x] F2.3 防“幽灵复活”的确定性 TTL 整表淘汰（commit `63d34f9`）
 
 - **目标**：严禁使用本地 `wall_clock`；仅当 `has_time_meta == true && ttl_watermark_ns > max_ts_ns && (ttl_watermark_ns - max_ts_ns) > ttl_ns`（防无符号加法溢出）**且更老/更底层中不存在任何与本文件 `[smallest_key, largest_key]` 重叠的残留文件**（除非已过期的重叠文件在**同一次原子 `VersionEdit`** 中一并删除；`has_time_meta == false` 的 v1 文件一律视为不可删除的活跃重叠文件）（多副本 watermark 命令驱动留待后续批次）。
 - **文件位置**：`raft_storage/RaftKV/src/storage/compaction.cc`、`src/storage/version_set.cc`、`src/storage/lsm_tree.cc`
 - **测试验收**：构造 L0 过期 Tombstone + L2 含同 symbol 旧值/他 symbol 新值的场景，断言**不触发误删、旧数据绝不复活**；无底层重叠过期文件则成功零 Tombstone 淘汰。
 
-### [ ] F2.4 冷热分层标记与定向 Compaction 压缩
+### [x] F2.4 冷热分层标记与定向 Compaction 压缩（commit `91f3a43`）
 
 - **目标**：基于 `tier` 标记对热层保留低延迟模式、对冷层在 Compaction 中自动重压缩为 `kMiniLz4`/`kTsColumnar`。
 - **文件位置**：`raft_storage/RaftKV/src/storage/version_set.cc`、`src/storage/lsm_tree.cc`
 - **测试验收**：热→冷流转压缩率明显提升且读写结果透明一致。
 
-### [ ] F2.5 增强既有 `StorageEngine::Scan()`（快照减锁）
+### [x] F2.5 增强既有 `StorageEngine::Scan()`（快照减锁）（commit `195f6ee`）
 
 - **目标**：不新增重复 `RangeScan` API，直接增强既有 `Scan(start_key, end_key, limit, out)`：**在持有 `shared_lock(lifecycle_mutex)` 期间完成 `{active_memtable, immutables, version, snapshot_seq = last_sequence}` 快照并提前获取全部目标 `shared_ptr<SSTableReader>` 后再释放锁**（防并发 `RestoreFromCheckpoint` UAF）；同步为 `MergingIterator` 增加 `max_sequence = snapshot_seq` 过滤防止并发 `Put()` 撕裂快照。
 - **文件位置**：`raft_storage/RaftKV/include/raftkv/storage/lsm_tree.h`、`src/storage/lsm_tree.cc`
