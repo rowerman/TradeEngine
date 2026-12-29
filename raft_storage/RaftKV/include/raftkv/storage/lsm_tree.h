@@ -43,6 +43,10 @@ struct LSMTOptions {
   uint32_t sstable_format_version = 1;
   std::string ts_key_prefix = std::string(kDefaultTsKeyPrefix);
   uint64_t ttl_ns = 0;
+  bool enable_tiered_compaction = false;
+  uint32_t cold_tier_min_level = 2;
+  BlockCompressionType cold_compression = BlockCompressionType::kMiniLz4;
+  bool cold_enable_ts_columnar = true;
 };
 
 // 读取侧文件剪枝观测计数；用于测试与基准验证。

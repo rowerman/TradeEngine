@@ -1464,7 +1464,13 @@ Status VersionSet::Open(
   if (version_set == nullptr || directory.empty() ||
       options.sstable_options.block_size == 0 ||
       options.sstable_options.block_size >
-          kSSTableMaxBlockSize) {
+          kSSTableMaxBlockSize ||
+      (options.cold_compression != BlockCompressionType::kNone &&
+       options.cold_compression !=
+           BlockCompressionType::kMiniLz4) ||
+      (options.enable_tiered_compaction &&
+       (options.cold_tier_min_level == 0 ||
+        options.cold_tier_min_level >= kNumLevels))) {
     return Status::InvalidArgument(
         "invalid VersionSet open arguments");
   }
@@ -1859,7 +1865,13 @@ Status VersionSet::Impl::FlushMemTable(
   const std::string table_path =
       owner->TableFileName(file_number);
 
-  SSTableBuilder builder(table_path, options.sstable_options);
+  SSTableBuilderOptions flush_options = options.sstable_options;
+  if (options.enable_tiered_compaction) {
+    flush_options.tier = 0;
+    flush_options.compression = BlockCompressionType::kNone;
+    flush_options.enable_ts_columnar = false;
+  }
+  SSTableBuilder builder(table_path, flush_options);
   std::string smallest_key;
   std::string largest_key;
   bool has_entry = false;
@@ -1899,12 +1911,10 @@ Status VersionSet::Impl::FlushMemTable(
   metadata.file_size = file_size;
   metadata.smallest_key = std::move(smallest_key);
   metadata.largest_key = std::move(largest_key);
-  const SSTableBuilderOptions& sstable_options =
-      options.sstable_options;
   const bool wrote_v2 =
-      sstable_options.format_version == 2 ||
-      sstable_options.compression != BlockCompressionType::kNone ||
-      sstable_options.enable_ts_columnar;
+      flush_options.format_version == 2 ||
+      flush_options.compression != BlockCompressionType::kNone ||
+      flush_options.enable_ts_columnar;
   if (wrote_v2) {
     // 以读取器解析到的 v2 扩展块为准，确保 MANIFEST 与 SSTable 元数据一致。
     std::unique_ptr<SSTableReader> reader;

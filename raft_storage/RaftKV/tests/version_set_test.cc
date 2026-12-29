@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -23,6 +24,7 @@
 #include "raftkv/storage/memtable.h"
 #include "raftkv/storage/merging_iterator.h"
 #include "raftkv/storage/sstable.h"
+#include "raftkv/storage/ts_block.h"
 #include "raftkv/storage/ts_key_codec.h"
 
 namespace raftkv {
@@ -127,6 +129,46 @@ void ApplyAdditions(VersionSet* versions,
   edit.added_files = std::move(additions);
   ASSERT_TRUE(
       versions->LogAndApply(std::move(edit)).ok());
+}
+
+FileMetaData BuildCustomTable(
+    VersionSet* versions,
+    const std::vector<InternalKey>& keys,
+    const std::vector<std::string>& values,
+    const SSTableBuilderOptions& options) {
+  EXPECT_EQ(keys.size(), values.size());
+  EXPECT_FALSE(keys.empty());
+  uint64_t file_number = 0;
+  EXPECT_TRUE(versions->NewFileNumber(&file_number).ok());
+  const std::string path = versions->TableFileName(file_number);
+  SSTableBuilder builder(path, options);
+  for (size_t i = 0; i < keys.size(); ++i) {
+    EXPECT_TRUE(builder.Add(keys[i], Slice(values[i])).ok());
+  }
+  EXPECT_TRUE(builder.Finish().ok());
+
+  FileMetaData metadata;
+  metadata.file_number = file_number;
+  metadata.file_size = std::filesystem::file_size(path);
+  metadata.smallest_key = keys.front().user_key;
+  metadata.largest_key = keys.back().user_key;
+  if (options.format_version == 2 ||
+      options.compression != BlockCompressionType::kNone ||
+      options.enable_ts_columnar) {
+    std::unique_ptr<SSTableReader> reader;
+    EXPECT_TRUE(
+        SSTableReader::Open(path, nullptr, &reader).ok());
+    if (reader != nullptr) {
+      const SSTableTimeMeta& time_meta = reader->time_meta();
+      metadata.has_time_meta = time_meta.has_time_meta;
+      metadata.min_ts_ns = time_meta.min_ts_ns;
+      metadata.max_ts_ns = time_meta.max_ts_ns;
+      metadata.min_symbol = time_meta.min_symbol;
+      metadata.max_symbol = time_meta.max_symbol;
+      metadata.tier = time_meta.tier;
+    }
+  }
+  return metadata;
 }
 
 const FileMetaData* FindFileMeta(const Version& version,
@@ -1410,6 +1452,480 @@ TEST(VersionSetTest,
             Code::kInvalidArgument);
   EXPECT_EQ(versions->TtlWatermarkNs(), 100U);
   ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+}
+
+TEST(VersionSetTest,
+     TieredCompactionHotToColdImprovesCompressionAndPreservesData) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.enable_tiered_compaction = true;
+  options.cold_tier_min_level = 1;
+  options.cold_compression = BlockCompressionType::kMiniLz4;
+  options.cold_enable_ts_columnar = true;
+  options.sstable_options.format_version = 2;
+  options.sstable_options.compression = BlockCompressionType::kNone;
+  options.sstable_options.enable_ts_columnar = false;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  constexpr uint32_t kSymbol = 7;
+  constexpr size_t kEntriesPerFile = 300;
+  std::vector<std::pair<std::string, std::string>> expected;
+  expected.reserve(
+      static_cast<size_t>(kL0CompactionTrigger) * kEntriesPerFile);
+  uint64_t sequence = 1;
+
+  auto generate_batch =
+      [&](int file_index, std::vector<InternalKey>* keys,
+          std::vector<std::string>* values) {
+        keys->clear();
+        values->clear();
+        for (size_t i = 0; i < kEntriesPerFile; ++i) {
+          const uint64_t ts =
+              (static_cast<uint64_t>(file_index) *
+                   kEntriesPerFile +
+               i + 1) *
+              1000000ULL;
+          const std::string key = EncodeTsKey(
+              TsKey{kSymbol, ts, sequence});
+          TickValue tick;
+          tick.price =
+              100.25 + static_cast<double>(i % 8) * 0.25;
+          tick.bid = tick.price - 0.01;
+          tick.ask = tick.price + 0.01;
+          tick.volume = 1000 + static_cast<int64_t>(i);
+          const std::string value = EncodeTickValue(tick);
+          keys->push_back(InternalKey{
+              key, sequence, ValueType::kValue});
+          values->push_back(value);
+          expected.emplace_back(key, value);
+          ++sequence;
+        }
+      };
+
+  // 前 3 次 Flush 验证热层文件为低延迟无压缩模式（tier=0）。
+  for (int file = 0; file < 3; ++file) {
+    std::vector<InternalKey> keys;
+    std::vector<std::string> values;
+    generate_batch(file, &keys, &values);
+    auto table = std::make_shared<MemTable>();
+    for (size_t i = 0; i < keys.size(); ++i) {
+      ASSERT_TRUE(
+          table
+              ->Add(keys[i].sequence, keys[i].type,
+                    Slice(keys[i].user_key), Slice(values[i]))
+              .ok());
+    }
+    ASSERT_TRUE(
+        versions
+            ->MaybeScheduleFlush(FlushRequest{table, ""})
+            .ok());
+    ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+  }
+  const VersionPtr l0_before = versions->CurrentVersion();
+  ASSERT_EQ(l0_before->levels[0].size(), 3U);
+  for (const FileMetaData& metadata :
+       l0_before->levels[0]) {
+    EXPECT_EQ(metadata.tier, 0U);
+    EXPECT_TRUE(metadata.has_time_meta);
+  }
+
+  // 第 4 个热层文件显式写入，便于在触发 Compaction 前精确统计
+  // 全部 4 个热层文件的磁盘字节数。
+  SSTableBuilderOptions hot_options;
+  hot_options.format_version = 2;
+  hot_options.tier = 0;
+  hot_options.compression = BlockCompressionType::kNone;
+  hot_options.enable_ts_columnar = false;
+  std::vector<InternalKey> fourth_keys;
+  std::vector<std::string> fourth_values;
+  generate_batch(3, &fourth_keys, &fourth_values);
+  ApplyAdditions(
+      versions.get(),
+      {FileAddition{0, BuildCustomTable(versions.get(),
+                                        fourth_keys,
+                                        fourth_values,
+                                        hot_options)}});
+
+  const VersionPtr l0 = versions->CurrentVersion();
+  ASSERT_EQ(l0->levels[0].size(), kL0CompactionTrigger);
+  uint64_t total_hot_bytes = 0;
+  for (const FileMetaData& metadata : l0->levels[0]) {
+    EXPECT_EQ(metadata.tier, 0U);
+    EXPECT_TRUE(metadata.has_time_meta);
+    total_hot_bytes += metadata.file_size;
+  }
+  ASSERT_GT(total_hot_bytes, 0U);
+
+  ASSERT_TRUE(versions->MaybeScheduleCompaction().ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr compacted = versions->CurrentVersion();
+  EXPECT_TRUE(compacted->levels[0].empty());
+  ASSERT_FALSE(compacted->levels[1].empty());
+  uint64_t total_cold_bytes = 0;
+  for (const FileMetaData& metadata :
+       compacted->levels[1]) {
+    EXPECT_EQ(metadata.tier, 1U);
+    EXPECT_TRUE(metadata.has_time_meta);
+    total_cold_bytes += metadata.file_size;
+  }
+  ASSERT_GT(total_cold_bytes, 0U);
+  EXPECT_LT(total_cold_bytes * 100U, total_hot_bytes * 60U);
+
+  auto verify_cold_readers = [&](const Version& version) {
+    std::map<std::string, std::string> collected;
+    uint64_t bytes = 0;
+    for (const FileMetaData& metadata :
+         version.levels[1]) {
+      EXPECT_EQ(metadata.tier, 1U);
+      EXPECT_TRUE(metadata.has_time_meta);
+      bytes += metadata.file_size;
+      std::unique_ptr<SSTableReader> reader;
+      ASSERT_TRUE(
+          SSTableReader::Open(
+              versions->TableFileName(metadata.file_number),
+              nullptr, &reader)
+              .ok());
+      EXPECT_EQ(reader->format_version(), 2U);
+      EXPECT_TRUE(reader->time_meta().has_time_meta);
+      EXPECT_EQ(reader->time_meta().tier, 1U);
+      auto iterator = reader->NewIterator();
+      for (iterator->SeekToFirst(); iterator->Valid();
+           iterator->Next()) {
+        ASSERT_EQ(iterator->key().type, ValueType::kValue);
+        collected[iterator->key().user_key] =
+            iterator->value().ToString();
+      }
+      ASSERT_TRUE(iterator->status().ok());
+    }
+    EXPECT_EQ(bytes, total_cold_bytes);
+    ASSERT_EQ(collected.size(), expected.size());
+    for (const auto& entry : expected) {
+      auto found = collected.find(entry.first);
+      ASSERT_NE(found, collected.end());
+      EXPECT_EQ(found->second, entry.second);
+    }
+  };
+  verify_cold_readers(*compacted);
+
+  versions.reset();
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+  const VersionPtr reopened = versions->CurrentVersion();
+  EXPECT_TRUE(reopened->levels[0].empty());
+  ASSERT_EQ(reopened->levels[1].size(),
+            compacted->levels[1].size());
+  verify_cold_readers(*reopened);
+}
+
+TEST(VersionSetTest,
+     TieredCompactionKeepsHotL1AndUpgradesColdL2) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.enable_tiered_compaction = true;
+  options.cold_tier_min_level = 2;
+  options.cold_compression = BlockCompressionType::kMiniLz4;
+  options.cold_enable_ts_columnar = true;
+  options.sstable_options.format_version = 1;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  SSTableBuilderOptions hot_options;
+  std::vector<std::pair<std::string, std::string>> expected;
+  uint64_t sequence = 1;
+  auto add_hot_file = [&](int file_index, size_t entries,
+                          size_t value_size) {
+    std::vector<InternalKey> keys;
+    std::vector<std::string> values;
+    for (size_t j = 0; j < entries; ++j) {
+      const uint64_t ts =
+          (static_cast<uint64_t>(file_index) * entries +
+           j + 1) *
+          1000000ULL;
+      const std::string key =
+          EncodeTsKey(TsKey{9, ts, sequence});
+      std::string value;
+      if (value_size == 0) {
+        value = "hot-" + std::to_string(sequence);
+      } else {
+        value.assign(
+            value_size,
+            static_cast<char>('a' + (file_index % 26)));
+      }
+      keys.push_back(InternalKey{
+          key, sequence, ValueType::kValue});
+      values.push_back(value);
+      expected.emplace_back(key, value);
+      ++sequence;
+    }
+    ApplyAdditions(
+        versions.get(),
+        {FileAddition{
+            0, BuildCustomTable(versions.get(), keys, values,
+                                hot_options)}});
+  };
+
+  // 小体积文件 L0 -> L1：保持 v1 热层（tier=0，无压缩）。
+  for (int file = 0; file < 4; ++file) {
+    add_hot_file(file, 4, 0);
+  }
+  ASSERT_TRUE(versions->MaybeScheduleCompaction().ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+  const VersionPtr l1_hot = versions->CurrentVersion();
+  EXPECT_TRUE(l1_hot->levels[0].empty());
+  ASSERT_FALSE(l1_hot->levels[1].empty());
+  for (const FileMetaData& metadata :
+       l1_hot->levels[1]) {
+    EXPECT_EQ(metadata.tier, 0U);
+    std::unique_ptr<SSTableReader> reader;
+    ASSERT_TRUE(
+        SSTableReader::Open(
+            versions->TableFileName(metadata.file_number),
+            nullptr, &reader)
+            .ok());
+    EXPECT_EQ(reader->format_version(), 1U);
+  }
+
+  // 追加超过 L1 容量上限的数据，触发 L1 -> L2：
+  // 热层 v1 文件在 L2 升级为 v2 冷层压缩文件。
+  for (int file = 4; file < 8; ++file) {
+    add_hot_file(file, 4, 700U * 1024U);
+  }
+  ASSERT_TRUE(versions->MaybeScheduleCompaction().ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr after = versions->CurrentVersion();
+  EXPECT_TRUE(after->levels[0].empty());
+  ASSERT_FALSE(after->levels[1].empty());
+  ASSERT_FALSE(after->levels[2].empty());
+  for (const FileMetaData& metadata :
+       after->levels[1]) {
+    EXPECT_EQ(metadata.tier, 0U);
+    std::unique_ptr<SSTableReader> reader;
+    ASSERT_TRUE(
+        SSTableReader::Open(
+            versions->TableFileName(metadata.file_number),
+            nullptr, &reader)
+            .ok());
+    EXPECT_EQ(reader->format_version(), 1U);
+  }
+  for (const FileMetaData& metadata :
+       after->levels[2]) {
+    EXPECT_EQ(metadata.tier, 1U);
+    std::unique_ptr<SSTableReader> reader;
+    ASSERT_TRUE(
+        SSTableReader::Open(
+            versions->TableFileName(metadata.file_number),
+            nullptr, &reader)
+            .ok());
+    EXPECT_EQ(reader->format_version(), 2U);
+    EXPECT_EQ(reader->time_meta().tier, 1U);
+    EXPECT_TRUE(reader->time_meta().has_time_meta);
+  }
+
+  std::map<std::string, std::string> collected;
+  for (uint32_t level : {1U, 2U}) {
+    for (const FileMetaData& metadata :
+         after->levels[level]) {
+      std::unique_ptr<SSTableReader> reader;
+      ASSERT_TRUE(
+          SSTableReader::Open(
+              versions->TableFileName(metadata.file_number),
+              nullptr, &reader)
+              .ok());
+      auto iterator = reader->NewIterator();
+      for (iterator->SeekToFirst(); iterator->Valid();
+           iterator->Next()) {
+        collected[iterator->key().user_key] =
+            iterator->value().ToString();
+      }
+      ASSERT_TRUE(iterator->status().ok());
+    }
+  }
+  ASSERT_EQ(collected.size(), expected.size());
+  for (const auto& entry : expected) {
+    auto found = collected.find(entry.first);
+    ASSERT_NE(found, collected.end());
+    EXPECT_EQ(found->second, entry.second);
+  }
+}
+
+TEST(VersionSetTest,
+     TieredCompactionColdNonTsAndTombstonesPreserveExactEntries) {
+  TempDir directory;
+  VersionSetOptions options;
+  options.enable_tiered_compaction = true;
+  options.cold_tier_min_level = 1;
+  options.cold_compression = BlockCompressionType::kMiniLz4;
+  options.cold_enable_ts_columnar = true;
+  options.sstable_options.format_version = 2;
+  options.sstable_options.compression = BlockCompressionType::kNone;
+  options.sstable_options.enable_ts_columnar = false;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(directory.path(), options, &versions)
+          .ok());
+
+  SSTableBuilderOptions hot_options;
+  hot_options.format_version = 2;
+  hot_options.tier = 0;
+  hot_options.compression = BlockCompressionType::kNone;
+  hot_options.enable_ts_columnar = false;
+
+  struct ExpectedEntry {
+    ValueType type;
+    std::string value;
+  };
+  std::map<std::string, ExpectedEntry> expected;
+  uint64_t sequence = 1;
+  for (int file = 0;
+       file < static_cast<int>(kL0CompactionTrigger);
+       ++file) {
+    std::vector<InternalKey> keys;
+    std::vector<std::string> values;
+    for (int j = 0; j < 4; ++j) {
+      const uint32_t index =
+          static_cast<uint32_t>(file * 4 + j);
+      std::string key = "non-ts-";
+      key.push_back(static_cast<char>('a' + index));
+      const bool tombstone = (index % 3 == 1);
+      const ValueType type =
+          tombstone ? ValueType::kDeletion
+                    : ValueType::kValue;
+      const std::string value =
+          tombstone ? std::string()
+                    : "value-" + std::to_string(sequence);
+      keys.push_back(
+          InternalKey{key, sequence, type});
+      values.push_back(value);
+      expected[key] = ExpectedEntry{type, value};
+      ++sequence;
+    }
+    ApplyAdditions(
+        versions.get(),
+        {FileAddition{
+            0, BuildCustomTable(versions.get(), keys, values,
+                                hot_options)}});
+  }
+  ASSERT_TRUE(versions->MaybeScheduleCompaction().ok());
+  ASSERT_TRUE(versions->WaitForBackgroundWork().ok());
+
+  const VersionPtr compacted = versions->CurrentVersion();
+  EXPECT_TRUE(compacted->levels[0].empty());
+  ASSERT_FALSE(compacted->levels[1].empty());
+  std::map<std::string, ExpectedEntry> collected;
+  bool saw_tombstone = false;
+  for (const FileMetaData& metadata :
+       compacted->levels[1]) {
+    EXPECT_EQ(metadata.tier, 1U);
+    EXPECT_FALSE(metadata.has_time_meta);
+    std::unique_ptr<SSTableReader> reader;
+    ASSERT_TRUE(
+        SSTableReader::Open(
+            versions->TableFileName(metadata.file_number),
+            nullptr, &reader)
+            .ok());
+    EXPECT_EQ(reader->format_version(), 2U);
+    EXPECT_FALSE(reader->time_meta().has_time_meta);
+    EXPECT_EQ(reader->time_meta().tier, 1U);
+    auto iterator = reader->NewIterator();
+    for (iterator->SeekToFirst(); iterator->Valid();
+         iterator->Next()) {
+      const InternalKey& key = iterator->key();
+      collected[key.user_key] =
+          ExpectedEntry{key.type,
+                        iterator->value().ToString()};
+      if (key.type == ValueType::kDeletion) {
+        saw_tombstone = true;
+      }
+    }
+    ASSERT_TRUE(iterator->status().ok());
+  }
+  EXPECT_TRUE(saw_tombstone);
+  ASSERT_EQ(collected.size(), expected.size());
+  for (const auto& entry : expected) {
+    auto found = collected.find(entry.first);
+    ASSERT_NE(found, collected.end());
+    EXPECT_EQ(found->second.type, entry.second.type);
+    EXPECT_EQ(found->second.value, entry.second.value);
+  }
+}
+
+TEST(VersionSetTest, RejectsInvalidTieredCompactionOptions) {
+  {
+    TempDir directory;
+    VersionSetOptions options;
+    options.enable_tiered_compaction = true;
+    options.cold_tier_min_level = 0;
+    std::unique_ptr<VersionSet> versions;
+    EXPECT_EQ(
+        VersionSet::Open(directory.path(), options, &versions)
+            .code(),
+        Code::kInvalidArgument);
+  }
+  {
+    TempDir directory;
+    VersionSetOptions options;
+    options.enable_tiered_compaction = true;
+    options.cold_tier_min_level = kNumLevels;
+    std::unique_ptr<VersionSet> versions;
+    EXPECT_EQ(
+        VersionSet::Open(directory.path(), options, &versions)
+            .code(),
+        Code::kInvalidArgument);
+  }
+  {
+    TempDir directory;
+    VersionSetOptions options;
+    options.enable_tiered_compaction = true;
+    options.cold_compression =
+        static_cast<BlockCompressionType>(9);
+    std::unique_ptr<VersionSet> versions;
+    EXPECT_EQ(
+        VersionSet::Open(directory.path(), options, &versions)
+            .code(),
+        Code::kInvalidArgument);
+  }
+  {
+    TempDir directory;
+    VersionSetOptions options;
+    options.enable_tiered_compaction = true;
+    options.cold_compression =
+        BlockCompressionType::kTsColumnar;
+    std::unique_ptr<VersionSet> versions;
+    EXPECT_EQ(
+        VersionSet::Open(directory.path(), options, &versions)
+            .code(),
+        Code::kInvalidArgument);
+  }
+  {
+    TempDir directory;
+    VersionSetOptions options;
+    options.enable_tiered_compaction = false;
+    options.cold_compression =
+        static_cast<BlockCompressionType>(9);
+    std::unique_ptr<VersionSet> versions;
+    EXPECT_EQ(
+        VersionSet::Open(directory.path(), options, &versions)
+            .code(),
+        Code::kInvalidArgument);
+  }
+  {
+    TempDir directory;
+    VersionSetOptions options;
+    options.enable_tiered_compaction = false;
+    options.cold_tier_min_level = 0;
+    std::unique_ptr<VersionSet> versions;
+    EXPECT_TRUE(
+        VersionSet::Open(directory.path(), options, &versions)
+            .ok());
+  }
 }
 
 }  // namespace

@@ -910,6 +910,14 @@ Status LSMTree::Impl::OpenStateLocked() {
   version_options.sstable_options.ts_key_prefix =
       options.ts_key_prefix;
   version_options.ttl_ns = options.ttl_ns;
+  version_options.enable_tiered_compaction =
+      options.enable_tiered_compaction;
+  version_options.cold_tier_min_level =
+      options.cold_tier_min_level;
+  version_options.cold_compression =
+      options.cold_compression;
+  version_options.cold_enable_ts_columnar =
+      options.cold_enable_ts_columnar;
   Status status =
       VersionSet::Open(directory, version_options, &versions);
   if (!status.ok()) {
@@ -1037,7 +1045,13 @@ Status LSMTree::Open(
       options.sstable_block_size == 0 ||
       options.sstable_block_size > kSSTableMaxBlockSize ||
       (options.sstable_format_version != 1 &&
-       options.sstable_format_version != 2)) {
+       options.sstable_format_version != 2) ||
+      (options.cold_compression != BlockCompressionType::kNone &&
+       options.cold_compression !=
+           BlockCompressionType::kMiniLz4) ||
+      (options.enable_tiered_compaction &&
+       (options.cold_tier_min_level == 0 ||
+        options.cold_tier_min_level >= kNumLevels))) {
     return Status::InvalidArgument(
         "invalid LSMTree open arguments");
   }

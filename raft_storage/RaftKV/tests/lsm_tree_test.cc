@@ -1,6 +1,8 @@
 #include "raftkv/storage/lsm_tree.h"
 
+#include "raftkv/storage/ts_block.h"
 #include "raftkv/storage/ts_key_codec.h"
+#include "raftkv/storage/version_set.h"
 
 #include <gtest/gtest.h>
 
@@ -634,6 +636,99 @@ TEST(LSMTreeTest,
             Code::kNotFound);
   ASSERT_TRUE(again->Get(live_key, &value).ok());
   EXPECT_EQ(value, "live");
+}
+
+TEST(LSMTreeTest, RejectsInvalidTieredCompactionOptionsAndForwardsToL1) {
+  {
+    TempDir directory;
+    LSMTOptions options;
+    options.enable_tiered_compaction = true;
+    options.cold_tier_min_level = 0;
+    std::unique_ptr<LSMTree> tree;
+    EXPECT_EQ(
+        LSMTree::Open(directory.Path("db"), options, &tree).code(),
+        Code::kInvalidArgument);
+  }
+  {
+    TempDir directory;
+    LSMTOptions options;
+    options.enable_tiered_compaction = true;
+    options.cold_tier_min_level = kNumLevels;
+    std::unique_ptr<LSMTree> tree;
+    EXPECT_EQ(
+        LSMTree::Open(directory.Path("db"), options, &tree).code(),
+        Code::kInvalidArgument);
+  }
+  {
+    TempDir directory;
+    LSMTOptions options;
+    options.enable_tiered_compaction = true;
+    options.cold_compression =
+        BlockCompressionType::kTsColumnar;
+    std::unique_ptr<LSMTree> tree;
+    EXPECT_EQ(
+        LSMTree::Open(directory.Path("db"), options, &tree).code(),
+        Code::kInvalidArgument);
+  }
+
+  TempDir directory;
+  const std::string db_path = directory.Path("db");
+  LSMTOptions options;
+  options.enable_tiered_compaction = true;
+  options.cold_tier_min_level = 1;
+  options.sstable_format_version = 2;
+  options.cold_compression = BlockCompressionType::kMiniLz4;
+  options.cold_enable_ts_columnar = true;
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(
+      LSMTree::Open(db_path, options, &tree).ok());
+
+  std::vector<std::pair<std::string, std::string>> expected;
+  for (int file = 0; file < 4; ++file) {
+    for (int i = 0; i < 8; ++i) {
+      const uint64_t ts =
+          (static_cast<uint64_t>(file) * 8 + i + 1) * 1000000ULL;
+      const std::string key =
+          MakeTsKey(5, ts, static_cast<uint64_t>(i));
+      TickValue tick;
+      tick.price = 10.5 + static_cast<double>(i);
+      tick.bid = tick.price - 0.01;
+      tick.ask = tick.price + 0.01;
+      tick.volume = 100 + i;
+      const std::string value = EncodeTickValue(tick);
+      ASSERT_TRUE(tree->Put(key, value).ok());
+      expected.emplace_back(key, value);
+    }
+    ASSERT_TRUE(
+        tree->CreateCheckpoint(
+            directory.Path("cp-" + std::to_string(file)))
+            .ok());
+  }
+
+  std::string value;
+  for (const auto& entry : expected) {
+    ASSERT_TRUE(tree->Get(entry.first, &value).ok());
+    EXPECT_EQ(value, entry.second);
+  }
+  tree.reset();
+
+  VersionSetOptions version_options;
+  version_options.enable_tiered_compaction = true;
+  version_options.cold_tier_min_level = 1;
+  version_options.cold_compression =
+      BlockCompressionType::kMiniLz4;
+  version_options.cold_enable_ts_columnar = true;
+  version_options.sstable_options.format_version = 2;
+  std::unique_ptr<VersionSet> versions;
+  ASSERT_TRUE(
+      VersionSet::Open(db_path, version_options, &versions).ok());
+  const VersionPtr current = versions->CurrentVersion();
+  EXPECT_TRUE(current->levels[0].empty());
+  ASSERT_FALSE(current->levels[1].empty());
+  for (const FileMetaData& metadata : current->levels[1]) {
+    EXPECT_EQ(metadata.tier, 1U);
+    EXPECT_TRUE(metadata.has_time_meta);
+  }
 }
 
 }  // namespace

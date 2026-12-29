@@ -74,6 +74,26 @@ bool IsOlderOrLower(uint32_t level_a,
          b.file_number < a.file_number;
 }
 
+SSTableBuilderOptions CompactionOutputOptions(
+    const VersionSetOptions& options,
+    uint32_t target_level) {
+  SSTableBuilderOptions output = options.sstable_options;
+  if (!options.enable_tiered_compaction) {
+    return output;
+  }
+  if (target_level >= options.cold_tier_min_level) {
+    output.format_version = 2;
+    output.tier = 1;
+    output.compression = options.cold_compression;
+    output.enable_ts_columnar = options.cold_enable_ts_columnar;
+  } else {
+    output.tier = 0;
+    output.compression = BlockCompressionType::kNone;
+    output.enable_ts_columnar = false;
+  }
+  return output;
+}
+
 }  // namespace
 
 std::vector<FileDeletion> CollectSafeTtlDeletions(
@@ -196,6 +216,10 @@ Status RunCompaction(const std::string& directory,
         FileDeletion{input.target_level, metadata.file_number});
   }
 
+  const SSTableBuilderOptions output_options =
+      CompactionOutputOptions(version_set->options(),
+                              input.target_level);
+
   std::vector<std::string> output_paths;
   std::unique_ptr<SSTableBuilder> builder;
   std::string current_path;
@@ -227,11 +251,11 @@ Status RunCompaction(const std::string& directory,
     metadata.file_size = file_size;
     metadata.smallest_key = smallest_key;
     metadata.largest_key = largest_key;
-    const SSTableBuilderOptions& sstable_options =
-        version_set->options().sstable_options;
-    if (sstable_options.format_version == 2 ||
-        sstable_options.compression != BlockCompressionType::kNone ||
-        sstable_options.enable_ts_columnar) {
+    const bool wrote_v2 =
+        output_options.format_version == 2 ||
+        output_options.compression != BlockCompressionType::kNone ||
+        output_options.enable_ts_columnar;
+    if (wrote_v2) {
       // 直接读取 v2 SSTable 扩展块，保持 MANIFEST 元数据一致。
       std::unique_ptr<SSTableReader> reader;
       const Status read_status =
@@ -288,7 +312,7 @@ Status RunCompaction(const std::string& directory,
         current_path =
             version_set->TableFileName(current_file_number);
         builder = std::make_unique<SSTableBuilder>(
-            current_path, version_set->options().sstable_options);
+            current_path, output_options);
         output_paths.push_back(current_path);
       }
 
@@ -313,6 +337,7 @@ Status RunCompaction(const std::string& directory,
     status = finish_output();
   }
   if (!status.ok()) {
+    builder.reset();
     RemoveOutputFiles(output_paths);
     return status;
   }

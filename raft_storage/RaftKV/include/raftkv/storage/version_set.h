@@ -86,6 +86,10 @@ struct FlushRequest {
 struct VersionSetOptions {
   SSTableBuilderOptions sstable_options;
   uint64_t ttl_ns = 0;
+  bool enable_tiered_compaction = false;
+  uint32_t cold_tier_min_level = 2;
+  BlockCompressionType cold_compression = BlockCompressionType::kMiniLz4;
+  bool cold_enable_ts_columnar = true;
 };
 
 // 管理不可变 Version、MANIFEST、CURRENT 和文件编号。
