@@ -1011,6 +1011,42 @@ if(ENABLE_TSAN)
   )
 endif()
 
+add_library(raftproxy_query_executor STATIC
+  src/query/kvql_executor.cc
+)
+target_include_directories(raftproxy_query_executor PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_link_libraries(raftproxy_query_executor PUBLIC
+  raftproxy_options
+  raftproxy_query
+  raftproxy_server
+)
+
+add_executable(kvql_and_hotspot_test
+  tests/unit/kvql_and_hotspot_test.cc
+)
+target_link_libraries(kvql_and_hotspot_test PRIVATE
+  raftproxy_query_executor
+  GTest::gtest_main
+)
+
+if(RAFTPROXY_TSAN_TEST_LAUNCHER)
+  set_property(TARGET kvql_and_hotspot_test PROPERTY
+    CROSSCOMPILING_EMULATOR "${RAFTPROXY_TSAN_TEST_LAUNCHER}"
+  )
+endif()
+
+add_test(NAME kvql_and_hotspot_test COMMAND kvql_and_hotspot_test)
+set_tests_properties(kvql_and_hotspot_test PROPERTIES TIMEOUT 60)
+
+if(ENABLE_TSAN)
+  set_tests_properties(kvql_and_hotspot_test PROPERTIES
+    ENVIRONMENT
+      "TSAN_OPTIONS=suppressions=${RAFTPROXY_TSAN_SUPPRESSIONS}"
+  )
+endif()
+
 add_executable(rate_limiter_test
   tests/unit/rate_limiter_test.cc
 )
