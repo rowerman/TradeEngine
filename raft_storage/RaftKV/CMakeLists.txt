@@ -309,6 +309,12 @@ target_link_libraries(common_coding_test PRIVATE
   GTest::gtest_main
 )
 
+add_executable(crc32c_test tests/crc32c_test.cc)
+target_link_libraries(crc32c_test PRIVATE
+  raftkv_common
+  GTest::gtest_main
+)
+
 add_executable(common_logger_test tests/common_logger_test.cc)
 target_link_libraries(common_logger_test PRIVATE
   raftkv_common
@@ -569,6 +575,9 @@ if(RAFTKV_TSAN_TEST_LAUNCHER)
   set_property(TARGET common_coding_test PROPERTY CROSSCOMPILING_EMULATOR
     "${RAFTKV_TSAN_TEST_LAUNCHER}"
   )
+  set_property(TARGET crc32c_test PROPERTY CROSSCOMPILING_EMULATOR
+    "${RAFTKV_TSAN_TEST_LAUNCHER}"
+  )
   set_property(TARGET common_logger_test PROPERTY CROSSCOMPILING_EMULATOR
     "${RAFTKV_TSAN_TEST_LAUNCHER}"
   )
@@ -680,6 +689,7 @@ gtest_discover_tests(benchmark_runner_test)
 gtest_discover_tests(server_config_test)
 gtest_discover_tests(common_test)
 gtest_discover_tests(common_coding_test)
+gtest_discover_tests(crc32c_test)
 gtest_discover_tests(common_logger_test)
 gtest_discover_tests(common_mpsc_queue_test)
 gtest_discover_tests(config_file_test)
