@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <exception>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -126,6 +127,10 @@ ClientSession::ClientSession(
   }
 }
 
+void ClientSession::SetAuthToken(std::string token) {
+  auth_guard_.SetRequiredToken(std::move(token));
+}
+
 Task<RespValue> ClientSession::Execute(
     const RespValue& command) {
   try {
@@ -142,6 +147,19 @@ Task<RespValue> ClientSession::Execute(
     }
 
     const std::string name = UpperAscii(command.elements[0].text);
+
+    // 鉴权优先于事务控制命令，事务内 AUTH 会标记 dirty。
+    bool auth_dirty = false;
+    std::optional<RespValue> auth_response =
+        auth_guard_.AuthorizeCommand(
+            name, command, transaction_active(), &auth_dirty);
+    if (auth_dirty) {
+      dirty_ = true;
+    }
+    if (auth_response.has_value()) {
+      co_return std::move(*auth_response);
+    }
+
     const bool begins_transaction =
         name == "MULTI" || name == "BEGIN";
     const bool ends_transaction =

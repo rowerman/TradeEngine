@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "raftproxy/server/auth_guard.h"
 #include "raftproxy/server/client_session.h"
 #include "raftproxy/server/command_executor.h"
 #include "raftproxy/txn/mvcc_codec.h"
@@ -384,6 +385,154 @@ TEST(ClientSessionTest, RejectsInvalidConstructionAndCommandState) {
   RespValue discard =
       RunTask(session.Execute(Command({"DISCARD"})));
   EXPECT_EQ(discard.type, RespType::kError);
+}
+
+TEST(ConstantTimeEqualsTest, MatchesAndRejectsSafely) {
+  EXPECT_TRUE(ConstantTimeEquals("secret", "secret"));
+  EXPECT_FALSE(ConstantTimeEquals("secret", "SeCrEt"));
+  EXPECT_FALSE(ConstantTimeEquals("secret", "xecrXt"));
+  EXPECT_FALSE(ConstantTimeEquals("secret", "secret1"));
+  EXPECT_FALSE(ConstantTimeEquals("secret1", "secret"));
+  EXPECT_TRUE(ConstantTimeEquals("", ""));
+  EXPECT_FALSE(ConstantTimeEquals("", "a"));
+
+  const std::string with_zero("a\0b", 3);
+  const std::string with_zero_diff("a\0c", 3);
+  EXPECT_TRUE(ConstantTimeEquals(with_zero, std::string("a\0b", 3)));
+  EXPECT_FALSE(ConstantTimeEquals(with_zero, with_zero_diff));
+}
+
+TEST(AuthGuardTest, DisabledByDefault) {
+  AuthGuard guard;
+  EXPECT_FALSE(guard.enabled());
+  EXPECT_TRUE(guard.is_authenticated());
+  EXPECT_FALSE(
+      guard.AuthorizeCommand("GET", Command({"GET", "k"}), false, nullptr)
+          .has_value());
+  RespValue auth = guard.HandleAuthCommand(Command({"AUTH", "any"}));
+  EXPECT_EQ(auth.type, RespType::kError);
+  EXPECT_TRUE(auth.text.starts_with("ERR Client sent AUTH"));
+}
+
+TEST(AuthGuardTest, RejectsUnauthenticatedCommands) {
+  AuthGuard guard("secret");
+  EXPECT_TRUE(guard.enabled());
+  EXPECT_FALSE(guard.is_authenticated());
+
+  for (const char* name : {"GET", "SET", "INFO", "CLIENT", "MULTI", "BEGIN"}) {
+    auto response = guard.AuthorizeCommand(
+        name, Command({name, "k"}), false, nullptr);
+    ASSERT_TRUE(response.has_value()) << name;
+    EXPECT_EQ(response->type, RespType::kError) << name;
+    EXPECT_TRUE(response->text.starts_with("NOAUTH")) << name;
+  }
+
+  auto ping = guard.AuthorizeCommand("PING", Command({"PING"}), false, nullptr);
+  EXPECT_FALSE(ping.has_value());
+
+  auto wrong_args = guard.AuthorizeCommand(
+      "AUTH", Command({"AUTH"}), false, nullptr);
+  ASSERT_TRUE(wrong_args.has_value());
+  EXPECT_EQ(wrong_args->type, RespType::kError);
+  EXPECT_TRUE(wrong_args->text.starts_with("ERR wrong number of arguments"));
+
+  auto wrong_password = guard.AuthorizeCommand(
+      "AUTH", Command({"AUTH", "wrong"}), false, nullptr);
+  ASSERT_TRUE(wrong_password.has_value());
+  EXPECT_EQ(wrong_password->type, RespType::kError);
+  EXPECT_TRUE(wrong_password->text.starts_with("WRONGPASS"));
+  EXPECT_FALSE(guard.is_authenticated());
+
+  auto authorized = guard.AuthorizeCommand(
+      "AUTH", Command({"AUTH", "secret"}), false, nullptr);
+  ASSERT_TRUE(authorized.has_value());
+  EXPECT_EQ(authorized->type, RespType::kSimpleString);
+  EXPECT_EQ(authorized->text, "OK");
+  EXPECT_TRUE(guard.is_authenticated());
+
+  EXPECT_FALSE(
+      guard.AuthorizeCommand("GET", Command({"GET", "k"}), false, nullptr)
+          .has_value());
+  EXPECT_FALSE(
+      guard.AuthorizeCommand("SET", Command({"SET", "k", "v"}), false, nullptr)
+          .has_value());
+}
+
+TEST(ClientSessionTest, AuthRequiredForSessionCommands) {
+  SessionFixture fixture;
+  fixture.session.SetAuthToken("secret");
+  EXPECT_FALSE(fixture.session.is_authenticated());
+
+  for (const auto& command :
+       {Command({"GET", "a"}), Command({"SET", "a", "1"}), Command({"MULTI"})}) {
+    RespValue response = RunTask(fixture.session.Execute(command));
+    EXPECT_EQ(response.type, RespType::kError);
+    EXPECT_TRUE(response.text.starts_with("NOAUTH"));
+  }
+  EXPECT_FALSE(fixture.session.transaction_active());
+  EXPECT_EQ(fixture.executor.calls, 0U);
+
+  // PING 未认证仍转发到命令执行器。
+  RespValue ping = RunTask(fixture.session.Execute(Command({"PING"})));
+  EXPECT_EQ(ping.type, RespType::kSimpleString);
+  EXPECT_EQ(ping.text, "KV");
+  EXPECT_EQ(fixture.executor.calls, 1U);
+
+  RespValue wrong = RunTask(
+      fixture.session.Execute(Command({"AUTH", "wrong"})));
+  EXPECT_EQ(wrong.type, RespType::kError);
+  EXPECT_TRUE(wrong.text.starts_with("WRONGPASS"));
+  EXPECT_FALSE(fixture.session.is_authenticated());
+  RespValue still_denied = RunTask(
+      fixture.session.Execute(Command({"GET", "a"})));
+  EXPECT_TRUE(still_denied.text.starts_with("NOAUTH"));
+
+  RespValue ok = RunTask(
+      fixture.session.Execute(Command({"AUTH", "secret"})));
+  EXPECT_EQ(ok.type, RespType::kSimpleString);
+  EXPECT_EQ(ok.text, "OK");
+  EXPECT_TRUE(fixture.session.is_authenticated());
+
+  RespValue get = RunTask(fixture.session.Execute(Command({"GET", "a"})));
+  EXPECT_EQ(get.type, RespType::kSimpleString);
+  EXPECT_EQ(get.text, "KV");
+  RespValue set = RunTask(
+      fixture.session.Execute(Command({"SET", "a", "1"})));
+  EXPECT_EQ(set.text, "KV");
+  EXPECT_EQ(fixture.executor.calls, 3U);
+
+  RespValue multi = RunTask(fixture.session.Execute(Command({"MULTI"})));
+  EXPECT_EQ(multi.text, "OK");
+  EXPECT_TRUE(fixture.session.transaction_active());
+}
+
+TEST(ClientSessionTest, AuthRejectedInsideMultiMarksDirty) {
+  SessionFixture fixture;
+  fixture.session.SetAuthToken("secret");
+  RunTask(fixture.session.Execute(Command({"AUTH", "secret"})));
+  RunTask(fixture.session.Execute(Command({"MULTI"})));
+
+  RespValue rejected = RunTask(
+      fixture.session.Execute(Command({"AUTH", "secret"})));
+  EXPECT_EQ(rejected.type, RespType::kError);
+  EXPECT_EQ(rejected.text, "ERR AUTH is not allowed in MULTI");
+  EXPECT_TRUE(fixture.session.transaction_dirty());
+
+  RespValue aborted = RunTask(fixture.session.Execute(Command({"EXEC"})));
+  EXPECT_EQ(aborted.type, RespType::kError);
+  EXPECT_TRUE(aborted.text.starts_with("EXECABORT"));
+  EXPECT_FALSE(fixture.session.transaction_active());
+
+  // 错密码的 AUTH 在 MULTI 中同样被拒绝并标记 dirty。
+  RunTask(fixture.session.Execute(Command({"MULTI"})));
+  RespValue wrong = RunTask(
+      fixture.session.Execute(Command({"AUTH", "wrong"})));
+  EXPECT_EQ(wrong.type, RespType::kError);
+  EXPECT_EQ(wrong.text, "ERR AUTH is not allowed in MULTI");
+  EXPECT_TRUE(fixture.session.transaction_dirty());
+  RespValue wrong_aborted =
+      RunTask(fixture.session.Execute(Command({"EXEC"})));
+  EXPECT_TRUE(wrong_aborted.text.starts_with("EXECABORT"));
 }
 
 }  // namespace

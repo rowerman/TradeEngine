@@ -4,8 +4,10 @@
 #include <cstddef>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "raftproxy/server/auth_guard.h"
 #include "raftproxy/server/command_executor.h"
 #include "raftproxy/server/session_handler.h"
 #include "raftproxy/txn/txn_context.h"
@@ -27,6 +29,11 @@ class ClientSession final : public SessionHandler {
   ClientSession& operator=(const ClientSession&) = delete;
 
   Task<RespValue> Execute(const RespValue& command) override;
+
+  void SetAuthToken(std::string token);
+  bool is_authenticated() const noexcept {
+    return auth_guard_.is_authenticated();
+  }
 
   bool transaction_active() const noexcept {
     return transaction_ != nullptr;
@@ -50,6 +57,7 @@ class ClientSession final : public SessionHandler {
   std::unique_ptr<TxnContext> transaction_;
   std::vector<RespValue> queued_commands_;
   bool dirty_ = false;
+  AuthGuard auth_guard_;
 };
 
 }  // namespace raftproxy
