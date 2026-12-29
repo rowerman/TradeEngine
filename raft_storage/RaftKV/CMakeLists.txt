@@ -105,6 +105,7 @@ add_library(raftkv_common STATIC
   src/common/config_file.cc
   src/common/crc32.cc
   src/common/logger.cc
+  src/common/mini_lz4.cc
 )
 target_include_directories(raftkv_common PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -311,6 +312,12 @@ target_link_libraries(common_coding_test PRIVATE
 
 add_executable(crc32c_test tests/crc32c_test.cc)
 target_link_libraries(crc32c_test PRIVATE
+  raftkv_common
+  GTest::gtest_main
+)
+
+add_executable(mini_lz4_test tests/mini_lz4_test.cc)
+target_link_libraries(mini_lz4_test PRIVATE
   raftkv_common
   GTest::gtest_main
 )
@@ -578,6 +585,9 @@ if(RAFTKV_TSAN_TEST_LAUNCHER)
   set_property(TARGET crc32c_test PROPERTY CROSSCOMPILING_EMULATOR
     "${RAFTKV_TSAN_TEST_LAUNCHER}"
   )
+  set_property(TARGET mini_lz4_test PROPERTY CROSSCOMPILING_EMULATOR
+    "${RAFTKV_TSAN_TEST_LAUNCHER}"
+  )
   set_property(TARGET common_logger_test PROPERTY CROSSCOMPILING_EMULATOR
     "${RAFTKV_TSAN_TEST_LAUNCHER}"
   )
@@ -690,6 +700,7 @@ gtest_discover_tests(server_config_test)
 gtest_discover_tests(common_test)
 gtest_discover_tests(common_coding_test)
 gtest_discover_tests(crc32c_test)
+gtest_discover_tests(mini_lz4_test)
 gtest_discover_tests(common_logger_test)
 gtest_discover_tests(common_mpsc_queue_test)
 gtest_discover_tests(config_file_test)
