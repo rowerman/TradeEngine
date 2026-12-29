@@ -8,9 +8,11 @@ namespace raftkv {
 
 MergingIterator::MergingIterator(
     std::vector<std::unique_ptr<StorageIterator>> children,
-    DeletionOutputPolicy deletion_policy)
+    DeletionOutputPolicy deletion_policy,
+    uint64_t max_sequence)
     : children_(std::move(children)),
-      deletion_policy_(deletion_policy) {
+      deletion_policy_(deletion_policy),
+      max_sequence_(max_sequence) {
   heap_.reserve(children_.size());
 }
 
@@ -124,6 +126,19 @@ void MergingIterator::Advance() {
   has_current_ = false;
 
   while (!heap_.empty()) {
+    while (!heap_.empty() &&
+           heap_.front()->key().sequence > max_sequence_) {
+      StorageIterator* child = HeapPop();
+      child->Next();
+      if (!CaptureStatus(child)) {
+        return;
+      }
+      HeapPush(child);
+    }
+    if (heap_.empty()) {
+      return;
+    }
+
     InternalKey candidate_key = heap_.front()->key();
     std::string candidate_value =
         heap_.front()->value().ToString();

@@ -286,11 +286,17 @@ struct LSMTree::Impl {
       std::shared_ptr<SSTableReader>* reader);
   Status GetLocked(const std::string& key,
                    std::string* value);
-  Status ScanLocked(
+  struct ScanSnapshot {
+    std::shared_ptr<const MemTable> active_memtable;
+    std::vector<std::shared_ptr<const MemTable>> immutables;
+    VersionPtr version;
+    uint64_t snapshot_seq = 0;
+    std::vector<std::shared_ptr<SSTableReader>> readers;
+  };
+  Status CaptureScanSnapshotLocked(
       const std::string& start_key,
       const std::string& end_key,
-      size_t limit,
-      std::vector<std::pair<std::string, std::string>>* out);
+      ScanSnapshot* snapshot);
   Status FlushActiveLocked();
   Status CreateCheckpointLocked(
       const std::string& checkpoint_dir);
@@ -692,34 +698,32 @@ Status LSMTree::Impl::GetLocked(
   return Status::NotFound("key not found");
 }
 
-Status LSMTree::Impl::ScanLocked(
+Status LSMTree::Impl::CaptureScanSnapshotLocked(
     const std::string& start_key,
     const std::string& end_key,
-    size_t limit,
-    std::vector<std::pair<std::string, std::string>>* out) {
-  if (!end_key.empty() && start_key >= end_key) {
-    return Status::InvalidArgument(
-        "scan range is empty or reversed");
+    ScanSnapshot* snapshot) {
+  if (snapshot == nullptr) {
+    return Status::InvalidArgument("scan snapshot is null");
+  }
+  if (active_memtable == nullptr || versions == nullptr) {
+    return Status::Corruption("storage state is not open");
   }
 
-  std::vector<std::pair<std::string, std::string>> rows;
-  if (limit == 0) {
-    out->swap(rows);
-    return Status::OK();
-  }
-
-  std::vector<std::shared_ptr<SSTableReader>> scan_readers;
-  std::vector<std::unique_ptr<StorageIterator>> children;
-  children.push_back(active_memtable->NewIterator());
+  snapshot->active_memtable = active_memtable;
+  snapshot->immutables.clear();
+  snapshot->immutables.reserve(immutables.size());
   for (const ImmutableMemTable& immutable : immutables) {
-    children.push_back(immutable.table->NewIterator());
+    snapshot->immutables.push_back(immutable.table);
   }
-
-  const VersionPtr version = versions->CurrentVersion();
-  if (version == nullptr) {
+  snapshot->version = versions->CurrentVersion();
+  if (snapshot->version == nullptr) {
     return Status::Corruption(
         "VersionSet has no current version");
   }
+  snapshot->snapshot_seq = last_sequence;
+  snapshot->readers.clear();
+
+  const VersionPtr& version = snapshot->version;
   const Slice ts_prefix(options.ts_key_prefix);
   bool same_symbol = false;
   uint32_t query_symbol = 0;
@@ -766,31 +770,9 @@ Status LSMTree::Impl::ScanLocked(
       if (!status.ok()) {
         return status;
       }
-      children.push_back(reader->NewIterator());
-      scan_readers.push_back(std::move(reader));
+      snapshot->readers.push_back(std::move(reader));
     }
   }
-
-  MergingIterator iterator(std::move(children));
-  iterator.Seek(Slice(start_key));
-  if (!iterator.status().ok()) {
-    return iterator.status();
-  }
-  while (iterator.Valid() && rows.size() < limit) {
-    if (!end_key.empty() &&
-        iterator.key().user_key >= end_key) {
-      break;
-    }
-    rows.emplace_back(
-        iterator.key().user_key,
-        iterator.value().ToString());
-    iterator.Next();
-  }
-  if (!iterator.status().ok()) {
-    return iterator.status();
-  }
-
-  out->swap(rows);
   return Status::OK();
 }
 
@@ -1117,10 +1099,64 @@ Status LSMTree::Scan(
   if (out == nullptr) {
     return Status::InvalidArgument("scan output is null");
   }
-  std::shared_lock<std::shared_mutex> lock(
-      impl_->lifecycle_mutex);
-  return impl_->ScanLocked(
-      start_key, end_key, limit, out);
+  if (!end_key.empty() && start_key >= end_key) {
+    return Status::InvalidArgument(
+        "scan range is empty or reversed");
+  }
+  if (limit == 0) {
+    out->clear();
+    return Status::OK();
+  }
+
+  Impl::ScanSnapshot snapshot;
+  {
+    std::shared_lock<std::shared_mutex> lock(
+        impl_->lifecycle_mutex);
+    Status status = impl_->CaptureScanSnapshotLocked(
+        start_key, end_key, &snapshot);
+    if (!status.ok()) {
+      return status;
+    }
+  }
+
+  // snapshot 先于 children/iterator 声明，确保子迭代器先销毁。
+  std::vector<std::unique_ptr<StorageIterator>> children;
+  children.reserve(1U + snapshot.immutables.size() +
+                   snapshot.readers.size());
+  children.push_back(snapshot.active_memtable->NewIterator());
+  for (const std::shared_ptr<const MemTable>& immutable :
+       snapshot.immutables) {
+    children.push_back(immutable->NewIterator());
+  }
+  for (const std::shared_ptr<SSTableReader>& reader :
+       snapshot.readers) {
+    children.push_back(reader->NewIterator());
+  }
+
+  MergingIterator iterator(
+      std::move(children), DeletionOutputPolicy::kHide,
+      snapshot.snapshot_seq);
+  iterator.Seek(Slice(start_key));
+  if (!iterator.status().ok()) {
+    return iterator.status();
+  }
+  std::vector<std::pair<std::string, std::string>> rows;
+  while (iterator.Valid() && rows.size() < limit) {
+    if (!end_key.empty() &&
+        iterator.key().user_key >= end_key) {
+      break;
+    }
+    rows.emplace_back(
+        iterator.key().user_key,
+        iterator.value().ToString());
+    iterator.Next();
+  }
+  if (!iterator.status().ok()) {
+    return iterator.status();
+  }
+
+  out->swap(rows);
+  return Status::OK();
 }
 
 Status LSMTree::CreateCheckpoint(

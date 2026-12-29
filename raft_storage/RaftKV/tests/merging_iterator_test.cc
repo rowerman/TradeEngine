@@ -581,5 +581,284 @@ TEST(MergingIteratorTest,
   EXPECT_EQ(iterator.status(), Status::OK());
 }
 
+TEST(MergingIteratorTest, MaxSequenceSkipsFutureValues) {
+  std::vector<std::unique_ptr<MemTable>> tables;
+  tables.push_back(std::make_unique<MemTable>());
+  tables.push_back(std::make_unique<MemTable>());
+  ASSERT_TRUE(tables[0]
+                  ->Add(3, ValueType::kValue, Slice("a"),
+                        Slice("old-a"))
+                  .ok());
+  ASSERT_TRUE(tables[0]
+                  ->Add(4, ValueType::kValue, Slice("b"),
+                        Slice("old-b"))
+                  .ok());
+  ASSERT_TRUE(tables[1]
+                  ->Add(10, ValueType::kValue, Slice("a"),
+                        Slice("future-a"))
+                  .ok());
+  ASSERT_TRUE(tables[1]
+                  ->Add(11, ValueType::kValue, Slice("c"),
+                        Slice("future-c"))
+                  .ok());
+
+  MergingIterator iterator(
+      NewChildren(tables), DeletionOutputPolicy::kHide, 5);
+  iterator.SeekToFirst();
+  ASSERT_TRUE(iterator.status().ok());
+
+  const std::vector<std::pair<std::string, std::string>>
+      expected = {
+          {"a", "old-a"},
+          {"b", "old-b"},
+      };
+  EXPECT_EQ(CollectVisible(&iterator), expected);
+  EXPECT_EQ(iterator.status(), Status::OK());
+}
+
+TEST(MergingIteratorTest,
+     MaxSequenceSkipsFutureDeletionRevealingOlderValue) {
+  std::vector<std::unique_ptr<MemTable>> tables;
+  tables.push_back(std::make_unique<MemTable>());
+  tables.push_back(std::make_unique<MemTable>());
+  ASSERT_TRUE(tables[0]
+                  ->Add(3, ValueType::kValue, Slice("a"),
+                        Slice("old-a"))
+                  .ok());
+  ASSERT_TRUE(tables[1]
+                  ->Add(10, ValueType::kDeletion, Slice("a"),
+                        Slice())
+                  .ok());
+
+  MergingIterator iterator(
+      NewChildren(tables), DeletionOutputPolicy::kHide, 5);
+  iterator.SeekToFirst();
+  ASSERT_TRUE(iterator.status().ok());
+
+  const std::vector<std::pair<std::string, std::string>>
+      expected = {
+          {"a", "old-a"},
+      };
+  EXPECT_EQ(CollectVisible(&iterator), expected);
+  EXPECT_EQ(iterator.status(), Status::OK());
+}
+
+TEST(MergingIteratorTest,
+     MaxSequenceKeepsOlderDeletionHidingOlderValue) {
+  std::vector<std::unique_ptr<MemTable>> tables;
+  tables.push_back(std::make_unique<MemTable>());
+  ASSERT_TRUE(tables[0]
+                  ->Add(2, ValueType::kValue, Slice("a"),
+                        Slice("old-a"))
+                  .ok());
+  ASSERT_TRUE(tables[0]
+                  ->Add(4, ValueType::kDeletion, Slice("a"),
+                        Slice())
+                  .ok());
+
+  MergingIterator iterator(
+      NewChildren(tables), DeletionOutputPolicy::kHide, 5);
+  iterator.SeekToFirst();
+  ASSERT_TRUE(iterator.status().ok());
+  EXPECT_TRUE(CollectVisible(&iterator).empty());
+  EXPECT_EQ(iterator.status(), Status::OK());
+}
+
+TEST(MergingIteratorTest,
+     MaxSequenceZeroAllowsSequenceZeroOnly) {
+  std::vector<std::unique_ptr<MemTable>> tables;
+  tables.push_back(std::make_unique<MemTable>());
+  tables.push_back(std::make_unique<MemTable>());
+  tables.push_back(std::make_unique<MemTable>());
+  ASSERT_TRUE(tables[0]
+                  ->Add(0, ValueType::kValue, Slice("a"),
+                        Slice("zero-a"))
+                  .ok());
+  ASSERT_TRUE(tables[0]
+                  ->Add(1, ValueType::kValue, Slice("b"),
+                        Slice("one-b"))
+                  .ok());
+  ASSERT_TRUE(tables[1]
+                  ->Add(0, ValueType::kValue, Slice("c"),
+                        Slice("zero-c"))
+                  .ok());
+  ASSERT_TRUE(tables[1]
+                  ->Add(2, ValueType::kValue, Slice("d"),
+                        Slice("two-d"))
+                  .ok());
+  ASSERT_TRUE(tables[2]
+                  ->Add(1, ValueType::kDeletion, Slice("c"),
+                        Slice())
+                  .ok());
+  ASSERT_TRUE(tables[2]
+                  ->Add(3, ValueType::kDeletion, Slice("a"),
+                        Slice())
+                  .ok());
+
+  MergingIterator iterator(
+      NewChildren(tables), DeletionOutputPolicy::kHide, 0);
+  iterator.SeekToFirst();
+  ASSERT_TRUE(iterator.status().ok());
+
+  const std::vector<std::pair<std::string, std::string>>
+      expected = {
+          {"a", "zero-a"},
+          {"c", "zero-c"},
+      };
+  EXPECT_EQ(CollectVisible(&iterator), expected);
+  EXPECT_EQ(iterator.status(), Status::OK());
+}
+
+TEST(MergingIteratorTest,
+     DefaultMaxSequenceKeepsMaximumSequenceBehavior) {
+  std::vector<std::unique_ptr<MemTable>> tables;
+  tables.push_back(std::make_unique<MemTable>());
+  tables.push_back(std::make_unique<MemTable>());
+  ASSERT_TRUE(tables[0]
+                  ->Add(7, ValueType::kValue, Slice("a"),
+                        Slice("older"))
+                  .ok());
+  ASSERT_TRUE(tables[1]
+                  ->Add(9, ValueType::kValue, Slice("a"),
+                        Slice("newer"))
+                  .ok());
+
+  MergingIterator iterator(NewChildren(tables),
+                           DeletionOutputPolicy::kHide);
+  iterator.SeekToFirst();
+  ASSERT_TRUE(iterator.status().ok());
+  const std::vector<std::pair<std::string, std::string>>
+      expected = {
+          {"a", "newer"},
+      };
+  EXPECT_EQ(CollectVisible(&iterator), expected);
+  EXPECT_EQ(iterator.status(), Status::OK());
+}
+
+TEST(MergingIteratorTest, SeekWithMaxSequenceSkipsFutureVersions) {
+  std::vector<std::unique_ptr<MemTable>> tables;
+  tables.push_back(std::make_unique<MemTable>());
+  tables.push_back(std::make_unique<MemTable>());
+  ASSERT_TRUE(tables[0]
+                  ->Add(3, ValueType::kValue, Slice("a"),
+                        Slice("old-a"))
+                  .ok());
+  ASSERT_TRUE(tables[0]
+                  ->Add(4, ValueType::kValue, Slice("b"),
+                        Slice("old-b"))
+                  .ok());
+  ASSERT_TRUE(tables[1]
+                  ->Add(10, ValueType::kDeletion, Slice("a"),
+                        Slice())
+                  .ok());
+  ASSERT_TRUE(tables[1]
+                  ->Add(11, ValueType::kValue, Slice("b"),
+                        Slice("future-b"))
+                  .ok());
+
+  MergingIterator iterator(
+      NewChildren(tables), DeletionOutputPolicy::kHide, 5);
+  iterator.Seek(Slice("a"));
+  ASSERT_TRUE(iterator.status().ok());
+  std::vector<std::pair<std::string, std::string>> expected = {
+      {"a", "old-a"},
+      {"b", "old-b"},
+  };
+  EXPECT_EQ(CollectVisible(&iterator), expected);
+  EXPECT_EQ(iterator.status(), Status::OK());
+
+  iterator.Seek(Slice("b"));
+  ASSERT_TRUE(iterator.status().ok());
+  expected = {
+      {"b", "old-b"},
+  };
+  EXPECT_EQ(CollectVisible(&iterator), expected);
+  EXPECT_EQ(iterator.status(), Status::OK());
+}
+
+TEST(MergingIteratorTest,
+     MaxSequencePropagatesChildNextErrorDuringSkip) {
+  class FutureFailIterator : public StorageIterator {
+   public:
+    FutureFailIterator()
+        : key_{"a", 10, ValueType::kValue} {}
+
+    bool Valid() const override { return valid_; }
+
+    void SeekToFirst() override {
+      valid_ = true;
+      status_ = Status::OK();
+    }
+
+    void Seek(Slice user_key) override {
+      (void)user_key;
+      SeekToFirst();
+    }
+
+    void Seek(const InternalKey& target) override {
+      (void)target;
+      SeekToFirst();
+    }
+
+    void Next() override {
+      valid_ = false;
+      status_ = Status::IOError("injected io error");
+    }
+
+    const InternalKey& key() const override { return key_; }
+    Slice value() const override { return Slice("future"); }
+    const Status& status() const override { return status_; }
+
+   private:
+    bool valid_ = false;
+    Status status_;
+    InternalKey key_;
+  };
+
+  std::vector<std::unique_ptr<StorageIterator>> children;
+  children.push_back(std::make_unique<FutureFailIterator>());
+  MergingIterator iterator(
+      std::move(children), DeletionOutputPolicy::kHide, 5);
+  iterator.SeekToFirst();
+  EXPECT_FALSE(iterator.Valid());
+  EXPECT_EQ(iterator.status(),
+            Status::IOError("injected io error"));
+}
+
+TEST(MergingIteratorTest,
+     MaxSequenceSkipRerunsAfterHiddenDeletion) {
+  std::vector<std::unique_ptr<MemTable>> tables;
+  tables.push_back(std::make_unique<MemTable>());
+  tables.push_back(std::make_unique<MemTable>());
+  ASSERT_TRUE(tables[0]
+                  ->Add(2, ValueType::kValue, Slice("a"),
+                        Slice("old-a"))
+                  .ok());
+  ASSERT_TRUE(tables[0]
+                  ->Add(3, ValueType::kValue, Slice("b"),
+                        Slice("old-b"))
+                  .ok());
+  ASSERT_TRUE(tables[1]
+                  ->Add(4, ValueType::kDeletion, Slice("a"),
+                        Slice())
+                  .ok());
+  ASSERT_TRUE(tables[1]
+                  ->Add(10, ValueType::kValue, Slice("b"),
+                        Slice("future-b"))
+                  .ok());
+
+  MergingIterator iterator(
+      NewChildren(tables), DeletionOutputPolicy::kHide, 5);
+  iterator.SeekToFirst();
+  ASSERT_TRUE(iterator.status().ok());
+
+  const std::vector<std::pair<std::string, std::string>>
+      expected = {
+          {"b", "old-b"},
+      };
+  EXPECT_EQ(CollectVisible(&iterator), expected);
+  EXPECT_EQ(iterator.status(), Status::OK());
+}
+
 }  // namespace
 }  // namespace raftkv

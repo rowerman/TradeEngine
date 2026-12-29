@@ -1,6 +1,7 @@
 #ifndef RAFTKV_STORAGE_MERGING_ITERATOR_H_
 #define RAFTKV_STORAGE_MERGING_ITERATOR_H_
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,7 +21,8 @@ class MergingIterator : public StorageIterator {
   explicit MergingIterator(
       std::vector<std::unique_ptr<StorageIterator>> children,
       DeletionOutputPolicy deletion_policy =
-          DeletionOutputPolicy::kHide);
+          DeletionOutputPolicy::kHide,
+      uint64_t max_sequence = kMaxSequenceNumber);
   ~MergingIterator() override;
 
   MergingIterator(const MergingIterator&) = delete;
@@ -54,6 +56,7 @@ class MergingIterator : public StorageIterator {
   Status status_;
   bool has_current_ = false;
   DeletionOutputPolicy deletion_policy_;
+  uint64_t max_sequence_;
 };
 
 }  // namespace raftkv

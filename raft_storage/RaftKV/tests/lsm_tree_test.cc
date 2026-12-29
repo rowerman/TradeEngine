@@ -731,5 +731,326 @@ TEST(LSMTreeTest, RejectsInvalidTieredCompactionOptionsAndForwardsToL1) {
   }
 }
 
+TEST(LSMTreeTest,
+     ScansMergeOverwritesAndDeletesAcrossMemTablesAndSSTables) {
+  TempDir directory;
+  LSMTOptions options;
+  options.memtable_size_limit = 256;
+  options.max_immutable_memtables = 2;
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(
+      LSMTree::Open(directory.Path("db"), options, &tree).ok());
+
+  constexpr int kKeyCount = 50;
+  constexpr int kRounds = 5;
+  const std::string padding(120, 'p');
+  std::map<std::string, std::string> expected;
+
+  for (int round = 0; round < kRounds; ++round) {
+    for (int i = 0; i < kKeyCount; ++i) {
+      const std::string key = KeyFor(i);
+      if ((i + round) % 7 == 3) {
+        ASSERT_TRUE(tree->Delete(key).ok());
+        expected.erase(key);
+      } else {
+        const std::string value = key + ":r" +
+                                  std::to_string(round) + ":" +
+                                  padding;
+        ASSERT_TRUE(tree->Put(key, value).ok());
+        expected[key] = value;
+      }
+    }
+    if (round % 2 == 1) {
+      ASSERT_TRUE(
+          tree->CreateCheckpoint(
+              directory.Path("cp-" + std::to_string(round)))
+              .ok());
+    }
+  }
+
+  std::vector<std::pair<std::string, std::string>> rows;
+  ASSERT_TRUE(tree->Scan("", "", 1000, &rows).ok());
+  std::vector<std::pair<std::string, std::string>>
+      expected_rows(expected.begin(), expected.end());
+  EXPECT_EQ(rows, expected_rows);
+
+  const std::string start = KeyFor(10);
+  const std::string end = KeyFor(30);
+  ASSERT_TRUE(tree->Scan(start, end, 1000, &rows).ok());
+  std::vector<std::pair<std::string, std::string>>
+      expected_range;
+  for (const auto& entry : expected_rows) {
+    if (entry.first >= start && entry.first < end) {
+      expected_range.push_back(entry);
+    }
+  }
+  EXPECT_EQ(rows, expected_range);
+
+  ASSERT_TRUE(tree->Scan(start, end, 4, &rows).ok());
+  ASSERT_EQ(rows.size(), 4U);
+  for (size_t i = 0; i < rows.size(); ++i) {
+    EXPECT_EQ(rows[i], expected_range[i]);
+  }
+}
+
+TEST(LSMTreeTest,
+     ConcurrentScansObserveConsistentSortedSnapshots) {
+  TempDir directory;
+  LSMTOptions options;
+  options.memtable_size_limit = 512;
+  options.max_immutable_memtables = 2;
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(
+      LSMTree::Open(directory.Path("db"), options, &tree).ok());
+
+  constexpr int kKeyCount = 64;
+  constexpr int kWriteCount = 2400;
+  constexpr int kReaderCount = 3;
+  constexpr int kScansPerReader = 300;
+  const std::string padding(96, 'x');
+
+  std::atomic<int> failures{0};
+  std::atomic<int> writes_done{0};
+  std::atomic<int> scans_done{0};
+  std::atomic<bool> writer_done{false};
+
+  std::thread writer([&] {
+    for (int i = 0; i < kWriteCount; ++i) {
+      const std::string key =
+          KeyFor(static_cast<int>(i % kKeyCount));
+      Status status;
+      if (i % 11 == 0) {
+        status = tree->Delete(key);
+      } else {
+        status = tree->Put(
+            key, key + ":v:" + std::to_string(i) + ":" +
+                     padding);
+      }
+      if (!status.ok()) {
+        ++failures;
+      } else {
+        ++writes_done;
+      }
+    }
+    writer_done.store(true, std::memory_order_release);
+  });
+
+  std::vector<std::thread> readers;
+  for (int reader = 0; reader < kReaderCount; ++reader) {
+    readers.emplace_back([&, reader] {
+      size_t iteration = 0;
+      while (iteration < kScansPerReader ||
+             !writer_done.load(std::memory_order_acquire)) {
+        const int start_index =
+            static_cast<int>(
+                (iteration * 7 + reader * 13) %
+                (kKeyCount - 16));
+        const std::string start = KeyFor(start_index);
+        const std::string end =
+            KeyFor(start_index + 12);
+        const size_t limit = (iteration % 5 == 0) ? 1000 : 8;
+        std::vector<std::pair<std::string, std::string>> rows;
+        const Status status =
+            tree->Scan(start, end, limit, &rows);
+        if (!status.ok()) {
+          ++failures;
+          ++iteration;
+          continue;
+        }
+        if (rows.size() > limit) {
+          ++failures;
+        }
+        int prev_round = -1;
+        int first_round = -1;
+        int last_round = -1;
+        for (size_t i = 0; i < rows.size(); ++i) {
+          const std::string& key = rows[i].first;
+          if (key < start || key >= end) {
+            ++failures;
+          }
+          if (i > 0 && !(rows[i - 1].first < key)) {
+            ++failures;
+          }
+          const std::string expected_prefix = key + ":";
+          if (rows[i].second.compare(
+                  0, expected_prefix.size(),
+                  expected_prefix) != 0) {
+            ++failures;
+          }
+          const std::string value_prefix = key + ":v:";
+          if (rows[i].second.compare(
+                  0, value_prefix.size(),
+                  value_prefix) != 0) {
+            ++failures;
+            continue;
+          }
+          const size_t colon =
+              rows[i].second.find(':', value_prefix.size());
+          if (colon == std::string::npos ||
+              colon == value_prefix.size()) {
+            ++failures;
+            continue;
+          }
+          int write_index = 0;
+          bool parsed = true;
+          for (size_t pos = value_prefix.size();
+               pos < colon; ++pos) {
+            const char ch = rows[i].second[pos];
+            if (ch < '0' || ch > '9') {
+              parsed = false;
+              break;
+            }
+            write_index = write_index * 10 + (ch - '0');
+          }
+          if (!parsed) {
+            ++failures;
+            continue;
+          }
+          const int round = write_index / kKeyCount;
+          if (first_round == -1) {
+            first_round = round;
+          }
+          if (prev_round != -1 && round > prev_round) {
+            ++failures;
+          }
+          prev_round = round;
+          last_round = round;
+        }
+        if (first_round != -1 &&
+            first_round - last_round > 1) {
+          ++failures;
+        }
+        ++scans_done;
+        ++iteration;
+      }
+    });
+  }
+  writer.join();
+  for (std::thread& reader : readers) {
+    reader.join();
+  }
+
+  EXPECT_EQ(failures.load(), 0);
+  EXPECT_EQ(writes_done.load(), kWriteCount);
+  EXPECT_GT(scans_done.load(), 0);
+}
+
+TEST(LSMTreeTest,
+     ConcurrentScansSurviveCheckpointRestoreCycles) {
+  TempDir directory;
+  const std::string db_path = directory.Path("db");
+  LSMTOptions options;
+  options.memtable_size_limit = 512;
+  options.max_immutable_memtables = 2;
+  std::unique_ptr<LSMTree> tree;
+  ASSERT_TRUE(LSMTree::Open(db_path, options, &tree).ok());
+
+  constexpr int kKeyCount = 32;
+  for (int i = 0; i < kKeyCount; ++i) {
+    const std::string key = KeyFor(i);
+    ASSERT_TRUE(tree->Put(key, key + ":seed:" +
+                                  std::string(64, 's'))
+                    .ok());
+  }
+  const std::string seed_checkpoint =
+      directory.Path("seed-cp");
+  ASSERT_TRUE(tree->CreateCheckpoint(seed_checkpoint).ok());
+  // 检查点文件与活跃库存在硬链接，先复制为独立基线快照。
+  const std::string pristine_checkpoint =
+      directory.Path("pristine-cp");
+  std::error_code copy_error;
+  std::filesystem::copy(
+      seed_checkpoint, pristine_checkpoint,
+      std::filesystem::copy_options::recursive, copy_error);
+  ASSERT_FALSE(copy_error) << copy_error.message();
+
+  std::atomic<int> failures{0};
+  std::atomic<bool> stop{false};
+  std::atomic<int> scans_done{0};
+
+  std::thread writer([&] {
+    int i = 0;
+    while (!stop.load(std::memory_order_acquire)) {
+      const std::string key =
+          KeyFor(i % kKeyCount);
+      Status status;
+      if (i % 9 == 0) {
+        status = tree->Delete(key);
+      } else {
+        status = tree->Put(
+            key, key + ":w:" + std::to_string(i) + ":" +
+                     std::string(64, 'w'));
+      }
+      if (!status.ok()) {
+        ++failures;
+      }
+      ++i;
+      if (i >= 1200) {
+        break;
+      }
+    }
+  });
+
+  std::vector<std::thread> readers;
+  for (int reader = 0; reader < 2; ++reader) {
+    readers.emplace_back([&, reader] {
+      size_t iteration = 0;
+      while (iteration < 200 || !stop.load(std::memory_order_acquire)) {
+        std::vector<std::pair<std::string, std::string>> rows;
+        const Status status = tree->Scan("", "", 1000, &rows);
+        if (!status.ok()) {
+          ++failures;
+          ++iteration;
+          continue;
+        }
+        for (size_t i = 0; i < rows.size(); ++i) {
+          const std::string& key = rows[i].first;
+          if (i > 0 && !(rows[i - 1].first < key)) {
+            ++failures;
+          }
+          const std::string expected_prefix = key + ":";
+          if (rows[i].second.compare(
+                  0, expected_prefix.size(),
+                  expected_prefix) != 0) {
+            ++failures;
+          }
+        }
+        ++scans_done;
+        ++iteration;
+      }
+    });
+  }
+
+  for (int cycle = 0; cycle < 8; ++cycle) {
+    const std::string restore_source =
+        directory.Path("restore-cp-" +
+                       std::to_string(cycle));
+    std::error_code error;
+    std::filesystem::copy(
+        pristine_checkpoint, restore_source,
+        std::filesystem::copy_options::recursive, error);
+    EXPECT_FALSE(error) << error.message();
+    if (error) {
+      stop.store(true, std::memory_order_release);
+      break;
+    }
+    const Status restore_status =
+        tree->RestoreFromCheckpoint(restore_source);
+    EXPECT_TRUE(restore_status.ok());
+    if (!restore_status.ok()) {
+      stop.store(true, std::memory_order_release);
+      break;
+    }
+  }
+  stop.store(true, std::memory_order_release);
+  writer.join();
+  for (std::thread& reader : readers) {
+    reader.join();
+  }
+
+  EXPECT_EQ(failures.load(), 0);
+  EXPECT_GT(scans_done.load(), 0);
+}
+
 }  // namespace
 }  // namespace raftkv
