@@ -496,6 +496,12 @@ target_link_libraries(ts_block_test PRIVATE
   GTest::gtest_main
 )
 
+add_executable(ts_compare_test tests/ts_compare_test.cc)
+target_link_libraries(ts_compare_test PRIVATE
+  raftkv_storage
+  GTest::gtest_main
+)
+
 add_executable(ts_storage_bench tests/ts_storage_bench.cc)
 target_link_libraries(ts_storage_bench PRIVATE
   raftkv_storage
@@ -695,6 +701,9 @@ if(RAFTKV_TSAN_TEST_LAUNCHER)
   set_property(TARGET ts_block_test PROPERTY CROSSCOMPILING_EMULATOR
     "${RAFTKV_TSAN_TEST_LAUNCHER}"
   )
+  set_property(TARGET ts_compare_test PROPERTY CROSSCOMPILING_EMULATOR
+    "${RAFTKV_TSAN_TEST_LAUNCHER}"
+  )
   set_property(TARGET ts_storage_bench PROPERTY CROSSCOMPILING_EMULATOR
     "${RAFTKV_TSAN_TEST_LAUNCHER}"
   )
@@ -766,6 +775,7 @@ gtest_discover_tests(lsm_tree_test)
 gtest_discover_tests(ts_key_codec_test)
 gtest_discover_tests(ts_codecs_test)
 gtest_discover_tests(ts_block_test)
+gtest_discover_tests(ts_compare_test)
 gtest_discover_tests(raft_log_test)
 gtest_discover_tests(raft_transport_test)
 gtest_discover_tests(raft_node_test)
