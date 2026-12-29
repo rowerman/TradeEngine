@@ -565,7 +565,7 @@ TEST(TsCompareTest, PrunedSingleSymbolScanReadsFewerFilesAndIsFaster) {
     std::unique_ptr<SSTableReader> reader;
     status = SSTableReader::Open(path, nullptr, &reader);
     ASSERT_TRUE(status.ok()) << status.ToString();
-    const SSTableTimeMeta& time_meta = reader->time_meta();
+    const SSTableTimeMeta time_meta = reader->time_meta();
     ASSERT_TRUE(time_meta.has_time_meta);
     reader.reset();
 
