@@ -1,7 +1,12 @@
 #include "raftproxy/route/pd_client.h"
 
+#include <atomic>
 #include <charconv>
+#include <chrono>
+#include <coroutine>
+#include <exception>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -328,7 +333,8 @@ class PdClient::Impl {
   uint32_t max_redirects_;
 };
 
-class TsoClient::Impl {
+class TsoClient::Impl
+    : public std::enable_shared_from_this<TsoClient::Impl> {
  public:
   Impl(raftkv::EventLoop* loop, PdClientOptions options)
       : channel_(loop, options.rpc_timeout_ms,
@@ -347,6 +353,209 @@ class TsoClient::Impl {
   }
 
   Task<StatusOr<uint64_t>> GetTimestamp() {
+    const auto start = std::chrono::steady_clock::now();
+    StatusOr<uint64_t> result = co_await GetTimestampOnce();
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start);
+    if (result.ok()) {
+      const uint64_t latency_us =
+          elapsed.count() > 0
+              ? static_cast<uint64_t>(elapsed.count())
+              : 0;
+      const auto now_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::system_clock::now().time_since_epoch());
+      // 同一把锁内更新缓存与成功计数，保证快照 valid/successes 一致。
+      std::lock_guard<std::mutex> lock(snapshot_mutex_);
+      snapshot_valid_ = true;
+      last_tso_ = result.value();
+      last_latency_us_ = latency_us;
+      updated_at_unix_ms_ =
+          now_ms.count() > 0 ? static_cast<uint64_t>(now_ms.count()) : 0;
+      ++fetch_successes_;
+    } else {
+      std::lock_guard<std::mutex> lock(snapshot_mutex_);
+      ++fetch_failures_;
+    }
+    co_return result;
+  }
+
+  TsoSnapshot GetCachedTsoSnapshot() const {
+    TsoSnapshot snapshot;
+    // 锁内读取全部字段，提供一致的多字段快照。
+    std::lock_guard<std::mutex> lock(snapshot_mutex_);
+    snapshot.valid = snapshot_valid_;
+    snapshot.last_tso = last_tso_;
+    snapshot.last_latency_us = last_latency_us_;
+    snapshot.updated_at_unix_ms = updated_at_unix_ms_;
+    snapshot.fetch_successes = fetch_successes_;
+    snapshot.fetch_failures = fetch_failures_;
+    return snapshot;
+  }
+
+  void StartBackgroundRefresh(uint64_t interval_ms) {
+    if (interval_ms == 0) {
+      throw std::invalid_argument("TSO 后台刷新间隔不能为 0");
+    }
+    std::lock_guard<std::mutex> lock(background_mutex_);
+    if (background_state_ != nullptr &&
+        background_state_->active.load(std::memory_order_acquire)) {
+      return;
+    }
+    auto state = std::make_shared<BackgroundState>();
+    state->interval_ms = interval_ms;
+    // 先成功排期再发布状态，避免回调观察到半初始化代际或异常后卡死。
+    ScheduleBackgroundTimerLocked(state, 0);
+    if (!state->timer_scheduled) {
+      throw std::runtime_error("TSO 后台刷新定时器创建失败");
+    }
+    background_state_ = state;
+  }
+
+  void StopBackgroundRefresh() {
+    std::shared_ptr<BackgroundState> state;
+    raftkv::TimerId timer_id = 0;
+    bool cancel_timer = false;
+    {
+      std::lock_guard<std::mutex> lock(background_mutex_);
+      state = std::move(background_state_);
+      if (state != nullptr) {
+        state->active.store(false, std::memory_order_release);
+        if (state->timer_scheduled) {
+          timer_id = state->timer_id;
+          cancel_timer = timer_id != 0;
+          state->timer_scheduled = false;
+          state->timer_id = 0;
+        }
+      }
+    }
+    // TimerQueue::CancelTimer 线程安全；取消已触发定时器无害。
+    if (cancel_timer) {
+      (void)channel_.loop()->CancelTimer(timer_id);
+    }
+  }
+
+  bool HasInFlightBackgroundRefresh() const {
+    return in_flight_ticks_.load(std::memory_order_acquire) > 0;
+  }
+
+ private:
+  // 单次刷新代际状态；除 active 外均由 background_mutex_ 保护。
+  struct BackgroundState {
+    std::atomic<bool> active{true};
+    uint64_t interval_ms = 0;
+    raftkv::TimerId timer_id = 0;
+    bool timer_scheduled = false;
+  };
+
+  // 自毁式 fire-and-forget 协程：首尾均不挂起，结束时帧自动销毁。
+  struct DetachedTick {
+    struct promise_type {
+      DetachedTick get_return_object() noexcept { return {}; }
+      std::suspend_never initial_suspend() noexcept { return {}; }
+      std::suspend_never final_suspend() noexcept { return {}; }
+      void return_void() noexcept {}
+      void unhandled_exception() noexcept { std::terminate(); }
+    };
+  };
+
+  // 预约下一次刷新；空闲等待期间只保存 weak_ptr，不形成引用环。
+  void ScheduleBackgroundTimerLocked(
+      const std::shared_ptr<BackgroundState>& state,
+      uint64_t delay_ms) {
+    std::weak_ptr<Impl> weak_self = shared_from_this();
+    std::weak_ptr<BackgroundState> weak_state = state;
+    state->timer_id = channel_.loop()->RunAfter(
+        delay_ms, [weak_self, weak_state] {
+          std::shared_ptr<Impl> self = weak_self.lock();
+          if (self == nullptr) {
+            return;
+          }
+          std::shared_ptr<BackgroundState> locked_state =
+              weak_state.lock();
+          if (locked_state == nullptr) {
+            return;
+          }
+          self->OnBackgroundTimer(std::move(self),
+                                  std::move(locked_state));
+        });
+    state->timer_scheduled = state->timer_id != 0;
+  }
+
+  void OnBackgroundTimer(std::shared_ptr<Impl> self,
+                         std::shared_ptr<BackgroundState> state) {
+    {
+      std::lock_guard<std::mutex> lock(self->background_mutex_);
+      if (!state->active.load(std::memory_order_acquire) ||
+          self->background_state_ != state) {
+        return;
+      }
+      state->timer_scheduled = false;
+      state->timer_id = 0;
+      self->in_flight_ticks_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    try {
+      self->channel_.loop()->QueueInLoop([self, state]() mutable {
+        try {
+          RunDetachedTick(self, state);
+        } catch (...) {
+          // 协程帧分配失败，未进入协程体。
+          self->CompleteBackgroundTick(state, /*reschedule=*/false);
+        }
+      });
+    } catch (...) {
+      self->CompleteBackgroundTick(state, /*reschedule=*/false);
+      throw;
+    }
+  }
+
+  // 单次后台刷新任务；参数按值保存在协程帧中，跨越 co_await 保活。
+  static DetachedTick RunDetachedTick(std::shared_ptr<Impl> self,
+                                      std::shared_ptr<BackgroundState> state) {
+    try {
+      // 已停用的代际不再发起 RPC，但仍需完成收尾。
+      if (state->active.load(std::memory_order_acquire)) {
+        (void)co_await self->GetTimestamp();
+      }
+    } catch (...) {
+      // 单次异常不终止周期刷新，统计由 GetTimestamp 维护。
+    }
+    self->CompleteBackgroundTick(state, /*reschedule=*/true);
+  }
+
+  void CompleteBackgroundTick(const std::shared_ptr<BackgroundState>& state,
+                              bool reschedule) noexcept {
+    {
+      std::lock_guard<std::mutex> lock(background_mutex_);
+      if (reschedule && state->active.load(std::memory_order_acquire) &&
+          background_state_ == state && !state->timer_scheduled) {
+        bool scheduled = false;
+        try {
+          ScheduleBackgroundTimerLocked(state, state->interval_ms);
+          scheduled = state->timer_scheduled;
+        } catch (...) {
+          state->timer_scheduled = false;
+          state->timer_id = 0;
+        }
+        if (!scheduled) {
+          // 排期失败（异常或未拿到定时器）时停用代际，避免永久卡住。
+          state->active.store(false, std::memory_order_release);
+          if (background_state_ == state) {
+            background_state_.reset();
+          }
+        }
+      } else if (!reschedule) {
+        state->active.store(false, std::memory_order_release);
+        if (background_state_ == state) {
+          background_state_.reset();
+        }
+      }
+    }
+    in_flight_ticks_.fetch_sub(1, std::memory_order_release);
+  }
+
+  Task<StatusOr<uint64_t>> GetTimestampOnce() {
     uint32_t redirects = 0;
     for (uint32_t attempt = 0; attempt < channel_.max_attempts();
          ++attempt) {
@@ -410,9 +619,18 @@ class TsoClient::Impl {
         "PD TSO 请求连接或重试超限");
   }
 
- private:
   PdRpcChannel channel_;
   uint32_t max_redirects_;
+  mutable std::mutex snapshot_mutex_;
+  bool snapshot_valid_ = false;
+  uint64_t last_tso_ = 0;
+  uint64_t last_latency_us_ = 0;
+  uint64_t updated_at_unix_ms_ = 0;
+  uint64_t fetch_successes_ = 0;
+  uint64_t fetch_failures_ = 0;
+  mutable std::mutex background_mutex_;
+  std::shared_ptr<BackgroundState> background_state_;
+  std::atomic<std::size_t> in_flight_ticks_{0};
 };
 
 PdClient::PdClient(raftkv::EventLoop* loop,
@@ -428,12 +646,39 @@ Task<StatusOr<RegionRoute>> PdClient::GetRegionByKey(
 
 TsoClient::TsoClient(raftkv::EventLoop* loop,
                      PdClientOptions options)
-    : impl_(std::make_unique<Impl>(loop, std::move(options))) {}
+    : impl_(std::make_shared<Impl>(loop, std::move(options))) {}
 
-TsoClient::~TsoClient() = default;
+TsoClient::~TsoClient() {
+  // 先取消后台定时器再释放 Impl；在途 RPC 由协程强引用保活，
+  // 调用方须保持 EventLoop 运行至该次刷新完成后再销毁 EventLoop。
+  if (impl_ != nullptr) {
+    try {
+      impl_->StopBackgroundRefresh();
+    } catch (...) {
+      // 析构函数不能传播 CancelTimer 的异常。
+    }
+  }
+  impl_.reset();
+}
 
 Task<StatusOr<uint64_t>> TsoClient::GetTimestamp() {
   co_return co_await impl_->GetTimestamp();
+}
+
+TsoSnapshot TsoClient::GetCachedTsoSnapshot() const {
+  return impl_->GetCachedTsoSnapshot();
+}
+
+void TsoClient::StartBackgroundRefresh(uint64_t interval_ms) {
+  impl_->StartBackgroundRefresh(interval_ms);
+}
+
+void TsoClient::StopBackgroundRefresh() {
+  impl_->StopBackgroundRefresh();
+}
+
+bool TsoClient::HasInFlightBackgroundRefresh() const {
+  return impl_->HasInFlightBackgroundRefresh();
 }
 
 }  // namespace raftproxy

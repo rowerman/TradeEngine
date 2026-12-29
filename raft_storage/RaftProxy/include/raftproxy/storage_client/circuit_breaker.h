@@ -21,6 +21,19 @@ struct CircuitBreakerOptions {
   uint32_t half_open_max_calls = 1;
 };
 
+// 熔断器只读快照，供管理面并发读取。
+struct CircuitBreakerSnapshot {
+  CircuitState state = CircuitState::kClosed;
+  // kHalfOpen 为惰性呈现，保留 Open 时的 consecutive_failures == failure_threshold。
+  uint32_t consecutive_failures = 0;
+  uint32_t half_open_in_flight = 0;
+  // 累计成功/失败包含熔断打开后到达的迟到响应。
+  uint64_t total_successes = 0;
+  uint64_t total_failures = 0;
+  uint64_t total_rejected = 0;
+  uint64_t open_transitions = 0;
+};
+
 // 线程安全的连续失败熔断器。
 class CircuitBreaker {
  public:
@@ -38,6 +51,9 @@ class CircuitBreaker {
   // 返回当前状态；Open 到期后按 HalfOpen 报告。
   CircuitState state() const;
 
+  // 返回锁内一致的熔断器状态与累计计数。
+  CircuitBreakerSnapshot GetSnapshot() const;
+
  private:
   using Clock = std::chrono::steady_clock;
 
@@ -49,6 +65,10 @@ class CircuitBreaker {
   uint32_t consecutive_failures_ = 0;
   uint32_t half_open_in_flight_ = 0;
   Clock::time_point open_until_{};
+  uint64_t total_successes_ = 0;
+  uint64_t total_failures_ = 0;
+  uint64_t total_rejected_ = 0;
+  uint64_t open_transitions_ = 0;
 };
 
 }  // namespace raftproxy

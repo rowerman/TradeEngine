@@ -106,6 +106,13 @@ struct KvBackendClientOptions {
   CircuitBreakerOptions circuit_breaker;
 };
 
+// 单个 Store 通道的只读快照。
+struct StoreSnapshot {
+  std::string address;
+  bool connected = false;
+  CircuitBreakerSnapshot circuit_breaker;
+};
+
 // RaftKV 单 Key、Scan 与单 Region 原子批量写客户端。
 class KvBackendClient {
  public:
@@ -159,6 +166,9 @@ class KvBackendClient {
       std::string_view start_key,
       std::string_view end_key,
       std::size_t limit);
+
+  // 线程安全地导出所有 Store 通道与熔断器快照，按地址排序。
+  std::vector<StoreSnapshot> GetStoreSnapshots() const;
 
  private:
   class Impl;

@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1072,6 +1073,29 @@ class KvBackendClient::Impl {
     co_return raftkv::Status::Timeout("RaftKV Scan 重试次数已耗尽");
   }
 
+  std::vector<StoreSnapshot> GetStoreSnapshots() const {
+    std::vector<StoreSnapshot> snapshots;
+    {
+      std::shared_lock<std::shared_mutex> lock(stores_mutex_);
+      snapshots.reserve(stores_.size());
+      for (const auto& item : stores_) {
+        const StoreChannel& store = *item.second;
+        StoreSnapshot snapshot;
+        snapshot.address = store.address;
+        snapshot.connected = store.client->Connected();
+        snapshot.circuit_breaker = store.breaker.GetSnapshot();
+        snapshots.push_back(std::move(snapshot));
+      }
+    }
+    // 地址排序保证管理面输出稳定，且不占用 stores 共享锁。
+    std::sort(
+        snapshots.begin(), snapshots.end(),
+        [](const StoreSnapshot& lhs, const StoreSnapshot& rhs) {
+          return lhs.address < rhs.address;
+        });
+    return snapshots;
+  }
+
  private:
   struct StoreChannel {
     std::string address;
@@ -1111,9 +1135,14 @@ class KvBackendClient::Impl {
 
   StatusOr<StoreChannel*> FindOrCreateStore(
       std::string_view address) {
-    auto iterator = stores_.find(std::string(address));
-    if (iterator != stores_.end()) {
-      return iterator->second.get();
+    const std::string key(address);
+    {
+      // 热路径仅持共享锁查表，避免阻塞管理面快照读取。
+      std::shared_lock<std::shared_mutex> lock(stores_mutex_);
+      auto iterator = stores_.find(key);
+      if (iterator != stores_.end()) {
+        return iterator->second.get();
+      }
     }
 
     std::optional<Endpoint> endpoint = ParseEndpoint(address);
@@ -1122,12 +1151,17 @@ class KvBackendClient::Impl {
           "RaftKV Store 地址必须为 host:port");
     }
 
-    std::string key(address);
+    std::unique_lock<std::shared_mutex> lock(stores_mutex_);
+    auto iterator = stores_.find(key);
+    if (iterator != stores_.end()) {
+      return iterator->second.get();
+    }
+
     auto store = std::make_unique<StoreChannel>(
         loop_, key, std::move(*endpoint),
         options_.circuit_breaker);
     StoreChannel* raw = store.get();
-    stores_.emplace(std::move(key), std::move(store));
+    stores_.emplace(key, std::move(store));
     return raw;
   }
 
@@ -1300,6 +1334,7 @@ class KvBackendClient::Impl {
   uint64_t client_id_;
   std::atomic<uint64_t> next_sequence_;
   WriteGate write_gate_;
+  mutable std::shared_mutex stores_mutex_;
   std::unordered_map<std::string, std::unique_ptr<StoreChannel>>
       stores_;
 #if RAFTPROXY_ENABLE_TELEMETRY
@@ -1399,6 +1434,10 @@ Task<StatusOr<KvScanResult>> KvBackendClient::ExecuteScan(
   }
 #endif
   co_return result;
+}
+
+std::vector<StoreSnapshot> KvBackendClient::GetStoreSnapshots() const {
+  return impl_->GetStoreSnapshots();
 }
 
 }  // namespace raftproxy

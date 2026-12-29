@@ -1,6 +1,7 @@
 #ifndef RAFTPROXY_TXN_LOCK_RESOLVER_H_
 #define RAFTPROXY_TXN_LOCK_RESOLVER_H_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -42,6 +43,17 @@ struct LockResolverOptions {
   std::size_t max_scan_pages = 256;
 };
 
+// 锁解析统计快照；各字段来自独立 relaxed 原子，单字段单调但非跨字段事务。
+// 若协程因异常逃逸，resolve_attempts 已递增而 resolve_errors 不会补记。
+struct LockResolverStatsSnapshot {
+  uint64_t resolve_attempts = 0;
+  uint64_t skipped_future_locks = 0;
+  uint64_t lock_conflicts = 0;
+  uint64_t roll_forwards = 0;
+  uint64_t roll_backs = 0;
+  uint64_t resolve_errors = 0;
+};
+
 // 根据 Primary 状态补提交或回滚悬挂锁。
 class LockResolver final : public TxnLockResolver {
  public:
@@ -58,6 +70,9 @@ class LockResolver final : public TxnLockResolver {
       const MvccLockRecord& lock,
       std::string_view lock_value,
       std::uint64_t read_ts) override;
+
+  // 线程安全地读取原子计数快照。
+  LockResolverStatsSnapshot GetStatsSnapshot() const noexcept;
 
  private:
   struct CommittedWrite {
@@ -80,6 +95,12 @@ class LockResolver final : public TxnLockResolver {
 
   LockResolverBackend* backend_;
   LockResolverOptions options_;
+  std::atomic<uint64_t> resolve_attempts_{0};
+  std::atomic<uint64_t> skipped_future_locks_{0};
+  std::atomic<uint64_t> lock_conflicts_{0};
+  std::atomic<uint64_t> roll_forwards_{0};
+  std::atomic<uint64_t> roll_backs_{0};
+  std::atomic<uint64_t> resolve_errors_{0};
 };
 
 }  // namespace raftproxy

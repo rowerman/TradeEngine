@@ -1,10 +1,16 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include "pd.pb.h"
 #include "raftkv/net/event_loop.h"
@@ -452,6 +458,368 @@ TEST(PdClientTest, RotatesAcrossConfiguredPdEndpoints) {
   EXPECT_EQ(result->value().region_id, 71U);
   follower.Stop();
   leader.Stop();
+}
+
+struct MockTsoState {
+  bool ok = true;
+  uint64_t physical_ms = 123;
+  uint64_t logical = 7;
+};
+
+struct PollTask {
+  raftkv::EventLoop* loop = nullptr;
+  std::function<bool()> predicate;
+  std::function<void()> on_ready;
+  std::chrono::steady_clock::time_point deadline;
+  bool* timed_out = nullptr;
+};
+
+void PollTaskStep(std::shared_ptr<PollTask> task) {
+  if (task->predicate()) {
+    std::move(task->on_ready)();
+    return;
+  }
+  if (std::chrono::steady_clock::now() >= task->deadline) {
+    if (task->timed_out != nullptr) {
+      *task->timed_out = true;
+    }
+    task->loop->Quit();
+    return;
+  }
+  task->loop->RunAfter(1, [task = std::move(task)]() mutable {
+    PollTaskStep(std::move(task));
+  });
+}
+
+// 在 EventLoop 上小周期轮询 predicate；满足后执行 on_ready，超时退出循环。
+void WaitFor(raftkv::EventLoop* loop,
+             std::function<bool()> predicate,
+             std::function<void()> on_ready,
+             bool* timed_out,
+             uint64_t timeout_ms = 3000) {
+  auto task = std::make_shared<PollTask>();
+  task->loop = loop;
+  task->predicate = std::move(predicate);
+  task->on_ready = std::move(on_ready);
+  task->deadline = std::chrono::steady_clock::now() +
+                   std::chrono::milliseconds(timeout_ms);
+  task->timed_out = timed_out;
+  loop->RunAfter(0, [task = std::move(task)]() mutable {
+    PollTaskStep(std::move(task));
+  });
+}
+
+struct TsoSequenceOutcome {
+  std::vector<StatusOr<uint64_t>> results;
+  bool exception = false;
+};
+
+raftkv::Status RegisterTsoHandler(
+    raftkv::RpcServer* server,
+    const std::shared_ptr<MockTsoState>& state) {
+  return server->RegisterMethod(
+      raftpd::kPdGetTsoRpcMethod,
+      [state](const raftkv::RpcFrame&,
+              raftkv::RpcReplyCallback done) {
+        auto response =
+            std::make_shared<raftpd::proto::TsoResponse>();
+        if (!state->ok) {
+          response->set_error("InvalidArgument: injected failure");
+        } else {
+          response->set_physical_ms(state->physical_ms);
+          response->set_logical(state->logical);
+          response->set_count(1);
+        }
+        done(raftkv::Status::OK(), response.get());
+      });
+}
+
+Task<void> RunTsoSequence(
+    raftkv::EventLoop* loop,
+    TsoClient* client,
+    const std::shared_ptr<MockTsoState>& state,
+    std::size_t successes,
+    std::size_t failures,
+    TsoSequenceOutcome* outcome) {
+  try {
+    for (std::size_t index = 0; index < successes; ++index) {
+      state->ok = true;
+      outcome->results.emplace_back(
+          co_await client->GetTimestamp());
+    }
+    for (std::size_t index = 0; index < failures; ++index) {
+      state->ok = false;
+      outcome->results.emplace_back(
+          co_await client->GetTimestamp());
+    }
+  } catch (...) {
+    outcome->exception = true;
+  }
+  loop->Quit();
+}
+
+TEST(PdClientTest, CachedTsoSnapshotTracksFetches) {
+  raftkv::EventLoop loop;
+  raftkv::RpcServer server(&loop, "pd-tso-snapshot", 0);
+  auto state = std::make_shared<MockTsoState>();
+  ASSERT_TRUE(RegisterTsoHandler(&server, state).ok());
+  ASSERT_TRUE(server.Start().ok());
+
+  TsoClient client(&loop, MakeOptions(Endpoint(server.Port())));
+  TsoSnapshot snapshot = client.GetCachedTsoSnapshot();
+  EXPECT_FALSE(snapshot.valid);
+  EXPECT_EQ(snapshot.last_tso, 0U);
+  EXPECT_EQ(snapshot.last_latency_us, 0U);
+  EXPECT_EQ(snapshot.updated_at_unix_ms, 0U);
+  EXPECT_EQ(snapshot.fetch_successes, 0U);
+  EXPECT_EQ(snapshot.fetch_failures, 0U);
+
+  TsoSequenceOutcome outcome;
+  auto driver =
+      DriveTask(RunTsoSequence(&loop, &client, state, 1, 1, &outcome));
+  bool timed_out = false;
+  loop.QueueInLoop([&] { driver.Resume(); });
+  loop.RunAfter(3000, [&] {
+    timed_out = true;
+    loop.Quit();
+  });
+  loop.Loop();
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(outcome.exception);
+  ASSERT_EQ(outcome.results.size(), 2U);
+  ASSERT_TRUE(outcome.results[0].ok());
+  EXPECT_EQ(outcome.results[0].value(), (123U << 18U) | 7U);
+  EXPECT_FALSE(outcome.results[1].ok());
+
+  snapshot = client.GetCachedTsoSnapshot();
+  EXPECT_TRUE(snapshot.valid);
+  EXPECT_EQ(snapshot.last_tso, (123U << 18U) | 7U);
+  EXPECT_GT(snapshot.updated_at_unix_ms, 0U);
+  EXPECT_EQ(snapshot.fetch_successes, 1U);
+  EXPECT_EQ(snapshot.fetch_failures, 1U);
+
+  server.Stop();
+}
+
+TEST(PdClientTest, ConcurrentCachedTsoSnapshotReads) {
+  raftkv::EventLoop loop;
+  raftkv::RpcServer server(&loop, "pd-tso-concurrent", 0);
+  auto state = std::make_shared<MockTsoState>();
+  ASSERT_TRUE(RegisterTsoHandler(&server, state).ok());
+  ASSERT_TRUE(server.Start().ok());
+
+  TsoClient client(&loop, MakeOptions(Endpoint(server.Port())));
+  constexpr std::size_t kFetches = 50;
+  std::atomic<bool> finished{false};
+  std::atomic<bool> consistent{true};
+  std::thread reader([&] {
+    while (!finished.load(std::memory_order_acquire)) {
+      TsoSnapshot snapshot = client.GetCachedTsoSnapshot();
+      if (snapshot.valid != (snapshot.fetch_successes > 0)) {
+        consistent.store(false, std::memory_order_relaxed);
+      }
+      if (snapshot.valid && snapshot.last_tso == 0) {
+        consistent.store(false, std::memory_order_relaxed);
+      }
+      if (snapshot.fetch_failures != 0) {
+        consistent.store(false, std::memory_order_relaxed);
+      }
+    }
+  });
+
+  TsoSequenceOutcome outcome;
+  auto driver = DriveTask(
+      RunTsoSequence(&loop, &client, state, kFetches, 0, &outcome));
+  bool timed_out = false;
+  loop.QueueInLoop([&] { driver.Resume(); });
+  loop.RunAfter(5000, [&] {
+    timed_out = true;
+    loop.Quit();
+  });
+  loop.Loop();
+  finished.store(true, std::memory_order_release);
+  reader.join();
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(outcome.exception);
+  EXPECT_TRUE(consistent.load());
+  EXPECT_EQ(outcome.results.size(), kFetches);
+  for (const StatusOr<uint64_t>& result : outcome.results) {
+    EXPECT_TRUE(result.ok());
+  }
+  TsoSnapshot snapshot = client.GetCachedTsoSnapshot();
+  EXPECT_TRUE(snapshot.valid);
+  EXPECT_EQ(snapshot.fetch_successes, kFetches);
+  EXPECT_EQ(snapshot.fetch_failures, 0U);
+
+  server.Stop();
+}
+
+TEST(PdClientTest, BackgroundRefreshUpdatesCachedSnapshot) {
+  raftkv::EventLoop loop;
+  raftkv::RpcServer server(&loop, "pd-tso-background", 0);
+  auto state = std::make_shared<MockTsoState>();
+  ASSERT_TRUE(RegisterTsoHandler(&server, state).ok());
+  ASSERT_TRUE(server.Start().ok());
+
+  TsoClient client(&loop, MakeOptions(Endpoint(server.Port())));
+  EXPECT_THROW(client.StartBackgroundRefresh(0), std::invalid_argument);
+  std::atomic<bool> finished{false};
+  std::atomic<bool> consistent{true};
+  std::thread reader([&] {
+    while (!finished.load(std::memory_order_acquire)) {
+      TsoSnapshot snapshot = client.GetCachedTsoSnapshot();
+      if (snapshot.valid != (snapshot.fetch_successes > 0)) {
+        consistent.store(false, std::memory_order_relaxed);
+      }
+      if (snapshot.fetch_failures != 0) {
+        consistent.store(false, std::memory_order_relaxed);
+      }
+    }
+  });
+  client.StartBackgroundRefresh(5);
+  client.StartBackgroundRefresh(5);
+  bool timed_out = false;
+  WaitFor(
+      &loop,
+      [&] {
+        return client.GetCachedTsoSnapshot().fetch_successes >= 1U;
+      },
+      [&] {
+        client.StopBackgroundRefresh();
+        WaitFor(
+            &loop,
+            [&] { return !client.HasInFlightBackgroundRefresh(); },
+            [&] { loop.Quit(); }, &timed_out);
+      },
+      &timed_out);
+  loop.Loop();
+  finished.store(true, std::memory_order_release);
+  reader.join();
+
+  EXPECT_FALSE(timed_out);
+  EXPECT_TRUE(consistent.load());
+  TsoSnapshot snapshot = client.GetCachedTsoSnapshot();
+  EXPECT_TRUE(snapshot.valid);
+  EXPECT_EQ(snapshot.valid, snapshot.fetch_successes > 0);
+  EXPECT_GE(snapshot.fetch_successes, 1U);
+  EXPECT_EQ(snapshot.fetch_failures, 0U);
+
+  server.Stop();
+}
+
+TEST(PdClientTest, BackgroundRefreshLongIntervalStopNoLeak) {
+  raftkv::EventLoop loop;
+  raftkv::RpcServer server(&loop, "pd-tso-long-interval", 0);
+  auto state = std::make_shared<MockTsoState>();
+  ASSERT_TRUE(RegisterTsoHandler(&server, state).ok());
+  ASSERT_TRUE(server.Start().ok());
+
+  TsoClient client(&loop, MakeOptions(Endpoint(server.Port())));
+  const auto start = std::chrono::steady_clock::now();
+  client.StartBackgroundRefresh(5000);
+  bool timed_out = false;
+  WaitFor(
+      &loop,
+      [&] {
+        return client.GetCachedTsoSnapshot().fetch_successes >= 1U;
+      },
+      [&] {
+        client.StopBackgroundRefresh();
+        WaitFor(
+            &loop,
+            [&] { return !client.HasInFlightBackgroundRefresh(); },
+            [&] { loop.Quit(); }, &timed_out);
+      },
+      &timed_out);
+  loop.Loop();
+  const auto elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - start);
+
+  EXPECT_FALSE(timed_out);
+  EXPECT_LT(elapsed, std::chrono::milliseconds(1000));
+  EXPECT_FALSE(client.HasInFlightBackgroundRefresh());
+  TsoSnapshot snapshot = client.GetCachedTsoSnapshot();
+  EXPECT_TRUE(snapshot.valid);
+  EXPECT_EQ(snapshot.valid, snapshot.fetch_successes > 0);
+  EXPECT_GE(snapshot.fetch_successes, 1U);
+
+  server.Stop();
+}
+
+TEST(PdClientTest, BackgroundRefreshSupportsImmediateRestart) {
+  raftkv::EventLoop loop;
+  raftkv::RpcServer server(&loop, "pd-tso-restart", 0);
+  auto state = std::make_shared<MockTsoState>();
+  ASSERT_TRUE(RegisterTsoHandler(&server, state).ok());
+  ASSERT_TRUE(server.Start().ok());
+
+  TsoClient client(&loop, MakeOptions(Endpoint(server.Port())));
+  // 事件循环启动前停止并立即重启。
+  client.StartBackgroundRefresh(5000);
+  client.StopBackgroundRefresh();
+  client.StartBackgroundRefresh(5);
+  uint64_t baseline = 0;
+  bool timed_out = false;
+  WaitFor(
+      &loop,
+      [&] {
+        return client.GetCachedTsoSnapshot().fetch_successes >= 1U;
+      },
+      [&] {
+        client.StopBackgroundRefresh();
+        WaitFor(
+            &loop,
+            [&] { return !client.HasInFlightBackgroundRefresh(); },
+            [&] {
+              baseline = client.GetCachedTsoSnapshot().fetch_successes;
+              // 首轮刷新完成并 drain 后，再次启动 5000ms 刷新。
+              client.StartBackgroundRefresh(5000);
+              WaitFor(
+                  &loop,
+                  [&] {
+                    return client.GetCachedTsoSnapshot().fetch_successes >
+                           baseline;
+                  },
+                  [&] {
+                    client.StopBackgroundRefresh();
+                    // 停止后立即以 5ms 重启，不等待旧代际 drain。
+                    client.StartBackgroundRefresh(5);
+                    WaitFor(
+                        &loop,
+                        [&] {
+                          return client.GetCachedTsoSnapshot().fetch_successes >=
+                                 baseline + 2U;
+                        },
+                        [&] {
+                          client.StopBackgroundRefresh();
+                          WaitFor(
+                              &loop,
+                              [&] {
+                                return !client.HasInFlightBackgroundRefresh();
+                              },
+                              [&] { loop.Quit(); }, &timed_out);
+                        },
+                        &timed_out);
+                  },
+                  &timed_out);
+            },
+            &timed_out);
+      },
+      &timed_out);
+  loop.Loop();
+
+  ASSERT_FALSE(timed_out);
+  EXPECT_FALSE(client.HasInFlightBackgroundRefresh());
+  TsoSnapshot snapshot = client.GetCachedTsoSnapshot();
+  EXPECT_TRUE(snapshot.valid);
+  EXPECT_EQ(snapshot.valid, snapshot.fetch_successes > 0);
+  EXPECT_GE(snapshot.fetch_successes, baseline + 2U);
+  EXPECT_EQ(snapshot.fetch_failures, 0U);
+
+  server.Stop();
 }
 
 }  // namespace

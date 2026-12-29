@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <coroutine>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -104,6 +105,26 @@ class RegionCache::Impl {
     }
 
     co_return co_await RefreshForKey(std::move(key));
+  }
+
+  RegionSnapshotPage GetRegionSnapshots(
+      std::size_t offset, std::size_t limit) const {
+    std::shared_lock<std::shared_mutex> lock(cache_mutex_);
+    RegionSnapshotPage page;
+    page.total_regions = end_key_index_.size();
+    if (limit == 0 || offset >= page.total_regions) {
+      return page;
+    }
+    // 先算剩余数量，避免 limit 极大时预留或递增溢出。
+    const std::size_t remaining = page.total_regions - offset;
+    const std::size_t count = std::min(limit, remaining);
+    page.regions.reserve(count);
+    auto iterator = end_key_index_.begin();
+    std::advance(iterator, static_cast<std::ptrdiff_t>(offset));
+    for (std::size_t index = 0; index < count; ++index, ++iterator) {
+      page.regions.push_back(iterator->second);
+    }
+    return page;
   }
 
  private:
@@ -388,6 +409,11 @@ Task<StatusOr<CachedRegion>> RegionCache::LocateKey(
 Task<StatusOr<CachedRegion>> RegionCache::InvalidateAndRefresh(
     uint64_t region_id, std::string_view key_hint) {
   co_return co_await impl_->InvalidateAndRefresh(region_id, key_hint);
+}
+
+RegionSnapshotPage RegionCache::GetRegionSnapshots(
+    std::size_t offset, std::size_t limit) const {
+  return impl_->GetRegionSnapshots(offset, limit);
 }
 
 }  // namespace raftproxy

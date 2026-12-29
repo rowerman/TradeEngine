@@ -1,11 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -462,6 +465,185 @@ TEST(RegionCacheTest, RejectsInvalidRouteAndArguments) {
   EXPECT_EQ(summary.result->status().code(),
             raftkv::Code::kCorruption);
   EXPECT_EQ(request_count, 1U);
+
+  server.Stop();
+}
+
+struct PopulateSummary {
+  bool exception = false;
+};
+
+Task<void> RunPopulateRegions(
+    raftkv::EventLoop* loop,
+    RegionCache* cache,
+    const std::shared_ptr<MockRegionState>& state,
+    PopulateSummary* summary) {
+  try {
+    SetRoute(state.get(), 1, "", "m", 1);
+    (void)co_await cache->LocateKey("a");
+    SetRoute(state.get(), 2, "m", "z", 1);
+    (void)co_await cache->LocateKey("n");
+    SetRoute(state.get(), 3, "z", "", 1);
+    (void)co_await cache->LocateKey("zz");
+  } catch (...) {
+    summary->exception = true;
+  }
+  loop->Quit();
+}
+
+struct SnapshotStressSummary {
+  std::size_t iterations = 0;
+  bool exception = false;
+};
+
+Task<void> RunSnapshotStress(
+    raftkv::EventLoop* loop,
+    RegionCache* cache,
+    const std::shared_ptr<MockRegionState>& state,
+    std::atomic<bool>* finished,
+    SnapshotStressSummary* summary) {
+  try {
+    SetRoute(state.get(), 1, "", "z", 1);
+    (void)co_await cache->LocateKey("key");
+    for (std::size_t index = 0; index < 100; ++index) {
+      const uint64_t region_id = (index % 2 == 0) ? 1U : 2U;
+      SetRoute(state.get(), region_id, "", "z", index + 2);
+      (void)co_await cache->InvalidateAndRefresh(region_id, "key");
+      ++summary->iterations;
+    }
+  } catch (...) {
+    summary->exception = true;
+  }
+  finished->store(true, std::memory_order_release);
+  loop->Quit();
+}
+
+TEST(RegionCacheTest, ExportsPaginatedRegionSnapshots) {
+  raftkv::EventLoop loop;
+  raftkv::RpcServer server(&loop, "region-cache-snapshot-pd", 0);
+  auto state = std::make_shared<MockRegionState>();
+  std::size_t request_count = 0;
+  ASSERT_TRUE(RegisterRegionHandler(
+      &server, state, &request_count).ok());
+  ASSERT_TRUE(server.Start().ok());
+
+  PdClient pd_client(&loop, MakeOptions(Endpoint(server.Port())));
+  RegionCache cache(&loop, &pd_client);
+  PopulateSummary summary;
+  auto driver =
+      DriveTask(RunPopulateRegions(&loop, &cache, state, &summary));
+  loop.QueueInLoop([&] { driver.Resume(); });
+  bool timed_out = false;
+  loop.RunAfter(3000, [&] {
+    timed_out = true;
+    loop.Quit();
+  });
+  loop.Loop();
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+
+  RegionSnapshotPage page = cache.GetRegionSnapshots(0, 10);
+  EXPECT_EQ(page.total_regions, 3U);
+  ASSERT_EQ(page.regions.size(), 3U);
+  EXPECT_EQ(page.regions[0].region_id, 1U);
+  EXPECT_EQ(page.regions[1].region_id, 2U);
+  EXPECT_EQ(page.regions[2].region_id, 3U);
+
+  page = cache.GetRegionSnapshots(0, 0);
+  EXPECT_EQ(page.total_regions, 3U);
+  EXPECT_TRUE(page.regions.empty());
+
+  page = cache.GetRegionSnapshots(1, 1);
+  EXPECT_EQ(page.total_regions, 3U);
+  ASSERT_EQ(page.regions.size(), 1U);
+  EXPECT_EQ(page.regions[0].region_id, 2U);
+
+  page = cache.GetRegionSnapshots(2, 5);
+  EXPECT_EQ(page.total_regions, 3U);
+  ASSERT_EQ(page.regions.size(), 1U);
+  EXPECT_EQ(page.regions[0].region_id, 3U);
+
+  page = cache.GetRegionSnapshots(3, 5);
+  EXPECT_EQ(page.total_regions, 3U);
+  EXPECT_TRUE(page.regions.empty());
+
+  page = cache.GetRegionSnapshots(
+      std::numeric_limits<std::size_t>::max(),
+      std::numeric_limits<std::size_t>::max());
+  EXPECT_EQ(page.total_regions, 3U);
+  EXPECT_TRUE(page.regions.empty());
+
+  page = cache.GetRegionSnapshots(
+      1, std::numeric_limits<std::size_t>::max());
+  EXPECT_EQ(page.total_regions, 3U);
+  ASSERT_EQ(page.regions.size(), 2U);
+  EXPECT_EQ(page.regions[0].region_id, 2U);
+  EXPECT_EQ(page.regions[1].region_id, 3U);
+
+  server.Stop();
+}
+
+TEST(RegionCacheTest, ConcurrentSnapshotsDuringRefresh) {
+  raftkv::EventLoop loop;
+  raftkv::RpcServer server(&loop, "region-cache-stress-pd", 0);
+  auto state = std::make_shared<MockRegionState>();
+  std::size_t request_count = 0;
+  ASSERT_TRUE(RegisterRegionHandler(
+      &server, state, &request_count).ok());
+  ASSERT_TRUE(server.Start().ok());
+
+  PdClient pd_client(&loop, MakeOptions(Endpoint(server.Port())));
+  RegionCache cache(&loop, &pd_client);
+  std::atomic<bool> finished{false};
+  std::atomic<bool> consistent{true};
+  auto end_key_less = [](const std::string& lhs,
+                         const std::string& rhs) {
+    if (lhs.empty() != rhs.empty()) {
+      return !lhs.empty();
+    }
+    return lhs < rhs;
+  };
+  std::thread reader([&] {
+    while (!finished.load(std::memory_order_acquire)) {
+      RegionSnapshotPage page = cache.GetRegionSnapshots(0, 4);
+      if (page.regions.size() > page.total_regions) {
+        consistent.store(false, std::memory_order_relaxed);
+      }
+      for (std::size_t index = 0; index < page.regions.size(); ++index) {
+        const CachedRegion& region = page.regions[index];
+        if (region.region_id == 0) {
+          consistent.store(false, std::memory_order_relaxed);
+        }
+        if (index > 0 &&
+            !end_key_less(page.regions[index - 1].end_key,
+                          region.end_key)) {
+          consistent.store(false, std::memory_order_relaxed);
+        }
+      }
+    }
+  });
+
+  SnapshotStressSummary summary;
+  auto driver = DriveTask(
+      RunSnapshotStress(&loop, &cache, state, &finished, &summary));
+  loop.QueueInLoop([&] { driver.Resume(); });
+  bool timed_out = false;
+  loop.RunAfter(5000, [&] {
+    timed_out = true;
+    loop.Quit();
+  });
+  loop.Loop();
+  reader.join();
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  EXPECT_TRUE(consistent.load());
+  EXPECT_EQ(summary.iterations, 100U);
+  RegionSnapshotPage page = cache.GetRegionSnapshots(0, 10);
+  EXPECT_EQ(page.total_regions, 1U);
+  ASSERT_EQ(page.regions.size(), 1U);
+  EXPECT_EQ(page.regions[0].region_id, 2U);
 
   server.Stop();
 }

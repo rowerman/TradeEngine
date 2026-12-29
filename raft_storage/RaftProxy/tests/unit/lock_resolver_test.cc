@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -8,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -632,6 +634,183 @@ TEST(LockResolverTest, RejectsInvalidInputsAndCorruption) {
   status = RunTask(
       resolver.Resolve("secondary", lock, raw_lock, 200));
   EXPECT_EQ(status.code(), raftkv::Code::kCorruption);
+}
+
+TEST(LockResolverTest, StatsTrackInvalidFutureAndConflict) {
+  FakeLockBackend backend;
+  LockResolver resolver(&backend);
+  LockResolverStatsSnapshot stats = resolver.GetStatsSnapshot();
+  EXPECT_EQ(stats.resolve_attempts, 0U);
+  EXPECT_EQ(stats.skipped_future_locks, 0U);
+  EXPECT_EQ(stats.lock_conflicts, 0U);
+  EXPECT_EQ(stats.roll_forwards, 0U);
+  EXPECT_EQ(stats.roll_backs, 0U);
+  EXPECT_EQ(stats.resolve_errors, 0U);
+
+  MvccLockRecord lock;
+  lock.primary_key = "primary";
+  lock.start_ts = 100;
+  lock.ttl_ms = 3000;
+  lock.expire_at_ms = 100000;
+
+  raftkv::Status status = RunTask(
+      resolver.Resolve("secondary", lock, "", 200));
+  EXPECT_EQ(status.code(), raftkv::Code::kInvalidArgument);
+  stats = resolver.GetStatsSnapshot();
+  EXPECT_EQ(stats.resolve_attempts, 1U);
+  EXPECT_EQ(stats.resolve_errors, 1U);
+
+  MvccLockRecord future = lock;
+  future.start_ts = 300;
+  status = RunTask(
+      resolver.Resolve("secondary", future, "lock", 200));
+  EXPECT_TRUE(status.ok());
+  stats = resolver.GetStatsSnapshot();
+  EXPECT_EQ(stats.resolve_attempts, 2U);
+  EXPECT_EQ(stats.skipped_future_locks, 1U);
+  EXPECT_EQ(stats.resolve_errors, 1U);
+
+  backend.StoreData("secondary", 100, "pending");
+  const std::string raw_lock = backend.StoreLock(
+      "secondary", "primary", 100,
+      std::numeric_limits<std::uint64_t>::max());
+  backend.StoreLock(
+      "primary", "primary", 100,
+      std::numeric_limits<std::uint64_t>::max());
+  StatusOr<MvccLockRecord> decoded = DecodeLockValue(raw_lock);
+  ASSERT_TRUE(decoded.ok());
+  status = RunTask(resolver.Resolve(
+      "secondary", decoded.value(), raw_lock, 200));
+  EXPECT_EQ(status.code(), raftkv::Code::kTimeout);
+  stats = resolver.GetStatsSnapshot();
+  EXPECT_EQ(stats.resolve_attempts, 3U);
+  EXPECT_EQ(stats.lock_conflicts, 1U);
+  EXPECT_EQ(stats.resolve_errors, 1U);
+}
+
+TEST(LockResolverTest, StatsTrackRollForwardRollBackAndErrors) {
+  {
+    FakeLockBackend backend;
+    LockResolver resolver(&backend);
+    StaleTransaction transaction =
+        PrepareStaleTransaction(backend, 100000);
+    ASSERT_TRUE(RunTask(resolver.Resolve(
+        "secondary", transaction.secondary_lock,
+        transaction.secondary_lock_value, 200)).ok());
+    LockResolverStatsSnapshot stats = resolver.GetStatsSnapshot();
+    EXPECT_EQ(stats.resolve_attempts, 1U);
+    EXPECT_EQ(stats.roll_forwards, 1U);
+    EXPECT_EQ(stats.resolve_errors, 0U);
+  }
+  {
+    FakeLockBackend backend;
+    LockResolver resolver(&backend);
+    backend.StoreData("secondary", 100, "pending");
+    const std::string raw_lock =
+        backend.StoreLock("secondary", "primary", 100, 1);
+    StatusOr<MvccLockRecord> lock = DecodeLockValue(raw_lock);
+    ASSERT_TRUE(lock.ok());
+    ASSERT_TRUE(RunTask(resolver.Resolve(
+        "secondary", lock.value(), raw_lock, 200)).ok());
+    LockResolverStatsSnapshot stats = resolver.GetStatsSnapshot();
+    EXPECT_EQ(stats.roll_backs, 1U);
+    EXPECT_EQ(stats.resolve_errors, 0U);
+  }
+  {
+    FakeLockBackend backend;
+    LockResolver resolver(&backend);
+    StaleTransaction transaction =
+        PrepareStaleTransaction(backend, 100000);
+    StatusOr<std::string> write_key =
+        EncodeWriteKey("secondary", 150);
+    MvccWriteRecord record;
+    record.start_ts = 100;
+    record.operation = MvccOperation::kPut;
+    StatusOr<std::string> write_value = EncodeWriteValue(record);
+    ASSERT_TRUE(write_key.ok());
+    ASSERT_TRUE(write_value.ok());
+    backend.resolve_before_next_atomic = true;
+    backend.concurrent_write_key = write_key.value();
+    backend.concurrent_write_value = write_value.value();
+    ASSERT_TRUE(RunTask(resolver.Resolve(
+        "secondary", transaction.secondary_lock,
+        transaction.secondary_lock_value, 200)).ok());
+    LockResolverStatsSnapshot stats = resolver.GetStatsSnapshot();
+    EXPECT_EQ(stats.roll_forwards, 1U);
+    EXPECT_EQ(stats.resolve_errors, 0U);
+  }
+  {
+    FakeLockBackend backend;
+    LockResolver resolver(&backend);
+    backend.StoreData("secondary", 100, "pending");
+    const std::string raw_lock =
+        backend.StoreLock("secondary", "primary", 100, 1);
+    StatusOr<MvccLockRecord> lock = DecodeLockValue(raw_lock);
+    ASSERT_TRUE(lock.ok());
+    backend.resolve_before_next_atomic = true;
+    ASSERT_TRUE(RunTask(resolver.Resolve(
+        "secondary", lock.value(), raw_lock, 200)).ok());
+    LockResolverStatsSnapshot stats = resolver.GetStatsSnapshot();
+    EXPECT_EQ(stats.roll_backs, 1U);
+    EXPECT_EQ(stats.resolve_errors, 0U);
+  }
+  {
+    FakeLockBackend backend;
+    LockResolver resolver(&backend);
+    StaleTransaction transaction =
+        PrepareStaleTransaction(backend, 100000);
+    backend.fail_next_atomic = true;
+    const raftkv::Status status = RunTask(resolver.Resolve(
+        "secondary", transaction.secondary_lock,
+        transaction.secondary_lock_value, 200));
+    EXPECT_EQ(status.code(), raftkv::Code::kIOError);
+    LockResolverStatsSnapshot stats = resolver.GetStatsSnapshot();
+    EXPECT_EQ(stats.resolve_attempts, 1U);
+    EXPECT_EQ(stats.roll_forwards, 0U);
+    EXPECT_EQ(stats.resolve_errors, 1U);
+  }
+}
+
+TEST(LockResolverTest, ConcurrentStatsSnapshotsAreThreadSafe) {
+  FakeLockBackend backend;
+  LockResolver resolver(&backend);
+  MvccLockRecord lock;
+  lock.primary_key = "primary";
+  lock.start_ts = 300;
+  lock.ttl_ms = 3000;
+  lock.expire_at_ms = 100000;
+  constexpr int kCalls = 500;
+  std::atomic<bool> finished{false};
+  std::atomic<bool> consistent{true};
+  std::thread reader([&] {
+    std::uint64_t last_attempts = 0;
+    std::uint64_t last_skipped = 0;
+    while (!finished.load(std::memory_order_acquire)) {
+      LockResolverStatsSnapshot stats = resolver.GetStatsSnapshot();
+      if (stats.resolve_attempts < last_attempts ||
+          stats.skipped_future_locks < last_skipped) {
+        consistent.store(false, std::memory_order_relaxed);
+      }
+      last_attempts = stats.resolve_attempts;
+      last_skipped = stats.skipped_future_locks;
+    }
+  });
+
+  bool all_ok = true;
+  for (int index = 0; index < kCalls; ++index) {
+    all_ok = all_ok &&
+             RunTask(resolver.Resolve(
+                 "secondary", lock, "lock", 200)).ok();
+  }
+  finished.store(true, std::memory_order_release);
+  reader.join();
+
+  EXPECT_TRUE(all_ok);
+  EXPECT_TRUE(consistent.load());
+  LockResolverStatsSnapshot stats = resolver.GetStatsSnapshot();
+  EXPECT_EQ(stats.resolve_attempts, static_cast<std::uint64_t>(kCalls));
+  EXPECT_EQ(stats.skipped_future_locks,
+            static_cast<std::uint64_t>(kCalls));
 }
 
 }  // namespace

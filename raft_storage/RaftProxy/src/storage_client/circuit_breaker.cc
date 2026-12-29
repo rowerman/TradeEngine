@@ -24,6 +24,7 @@ bool CircuitBreaker::AllowRequest() {
 
   if (state_ == CircuitState::kOpen) {
     if (now < open_until_) {
+      ++total_rejected_;
       return false;
     }
     state_ = CircuitState::kHalfOpen;
@@ -32,6 +33,7 @@ bool CircuitBreaker::AllowRequest() {
 
   if (state_ == CircuitState::kHalfOpen) {
     if (half_open_in_flight_ >= options_.half_open_max_calls) {
+      ++total_rejected_;
       return false;
     }
     ++half_open_in_flight_;
@@ -41,6 +43,7 @@ bool CircuitBreaker::AllowRequest() {
 
 void CircuitBreaker::RecordSuccess() {
   std::lock_guard<std::mutex> lock(mutex_);
+  ++total_successes_;
   if (state_ == CircuitState::kHalfOpen) {
     state_ = CircuitState::kClosed;
     consecutive_failures_ = 0;
@@ -57,6 +60,7 @@ void CircuitBreaker::RecordSuccess() {
 
 void CircuitBreaker::RecordFailure() {
   std::lock_guard<std::mutex> lock(mutex_);
+  ++total_failures_;
   if (state_ == CircuitState::kOpen) {
     return;
   }
@@ -85,7 +89,27 @@ CircuitState CircuitBreaker::state() const {
   return state_;
 }
 
+CircuitBreakerSnapshot CircuitBreaker::GetSnapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  CircuitBreakerSnapshot snapshot;
+  snapshot.state =
+      (state_ == CircuitState::kOpen &&
+       Clock::now() >= open_until_)
+          ? CircuitState::kHalfOpen
+          : state_;
+  snapshot.consecutive_failures = consecutive_failures_;
+  snapshot.half_open_in_flight = half_open_in_flight_;
+  snapshot.total_successes = total_successes_;
+  snapshot.total_failures = total_failures_;
+  snapshot.total_rejected = total_rejected_;
+  snapshot.open_transitions = open_transitions_;
+  return snapshot;
+}
+
 void CircuitBreaker::OpenLocked(Clock::time_point now) {
+  if (state_ != CircuitState::kOpen) {
+    ++open_transitions_;
+  }
   state_ = CircuitState::kOpen;
   consecutive_failures_ = options_.failure_threshold;
   half_open_in_flight_ = 0;

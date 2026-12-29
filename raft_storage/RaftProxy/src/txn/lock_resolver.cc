@@ -1,5 +1,6 @@
 #include "raftproxy/txn/lock_resolver.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -71,60 +72,107 @@ Task<raftkv::Status> LockResolver::Resolve(
     const MvccLockRecord& lock,
     std::string_view lock_value,
     std::uint64_t read_ts) {
+  resolve_attempts_.fetch_add(1, std::memory_order_relaxed);
   if (user_key.empty() || lock.primary_key.empty() ||
       lock.start_ts == 0 || lock.ttl_ms == 0 ||
       lock_value.empty() || read_ts == 0) {
+    resolve_errors_.fetch_add(1, std::memory_order_relaxed);
     co_return raftkv::Status::InvalidArgument(
         "LockResolver 参数无效");
   }
   if (lock.start_ts > read_ts) {
+    skipped_future_locks_.fetch_add(1, std::memory_order_relaxed);
     co_return raftkv::Status::OK();
   }
 
   StatusOr<std::optional<CommittedWrite>> committed =
       co_await FindCommittedWrite(lock.primary_key, lock.start_ts);
   if (!committed.ok()) {
+    resolve_errors_.fetch_add(1, std::memory_order_relaxed);
     co_return committed.status();
   }
   if (committed.value().has_value()) {
-    co_return co_await RollForward(
+    const raftkv::Status status = co_await RollForward(
         user_key, lock, lock_value, *committed.value());
+    if (status.ok()) {
+      roll_forwards_.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      resolve_errors_.fetch_add(1, std::memory_order_relaxed);
+    }
+    co_return status;
   }
 
   StatusOr<std::string> primary_lock_key =
       EncodeLockKey(lock.primary_key);
   if (!primary_lock_key.ok()) {
+    resolve_errors_.fetch_add(1, std::memory_order_relaxed);
     co_return primary_lock_key.status();
   }
   StatusOr<KvResponse> primary_response =
       co_await backend_->Get(
           lock.primary_key, primary_lock_key.value());
   if (!primary_response.ok()) {
+    resolve_errors_.fetch_add(1, std::memory_order_relaxed);
     co_return primary_response.status();
   }
   if (primary_response.value().status == KvResponseStatus::kNotFound) {
-    co_return co_await RollBack(user_key, lock_value);
+    const raftkv::Status status =
+        co_await RollBack(user_key, lock_value);
+    if (status.ok()) {
+      roll_backs_.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      resolve_errors_.fetch_add(1, std::memory_order_relaxed);
+    }
+    co_return status;
   }
   if (primary_response.value().status != KvResponseStatus::kOk) {
+    resolve_errors_.fetch_add(1, std::memory_order_relaxed);
     co_return MapKvFailure(primary_response.value());
   }
 
   StatusOr<MvccLockRecord> primary_lock =
       DecodeLockValue(primary_response.value().value);
   if (!primary_lock.ok()) {
+    resolve_errors_.fetch_add(1, std::memory_order_relaxed);
     co_return primary_lock.status();
   }
   if (primary_lock.value().primary_key != lock.primary_key) {
+    resolve_errors_.fetch_add(1, std::memory_order_relaxed);
     co_return raftkv::Status::Corruption(
         "Primary Lock 指向了其他 Primary");
   }
   if (primary_lock.value().start_ts == lock.start_ts &&
       !Expired(primary_lock.value())) {
+    lock_conflicts_.fetch_add(1, std::memory_order_relaxed);
     co_return raftkv::Status::Timeout(
         "事务锁尚未过期");
   }
 
-  co_return co_await RollBack(user_key, lock_value);
+  const raftkv::Status status =
+      co_await RollBack(user_key, lock_value);
+  if (status.ok()) {
+    roll_backs_.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    resolve_errors_.fetch_add(1, std::memory_order_relaxed);
+  }
+  co_return status;
+}
+
+LockResolverStatsSnapshot LockResolver::GetStatsSnapshot() const noexcept {
+  LockResolverStatsSnapshot snapshot;
+  snapshot.resolve_attempts =
+      resolve_attempts_.load(std::memory_order_relaxed);
+  snapshot.skipped_future_locks =
+      skipped_future_locks_.load(std::memory_order_relaxed);
+  snapshot.lock_conflicts =
+      lock_conflicts_.load(std::memory_order_relaxed);
+  snapshot.roll_forwards =
+      roll_forwards_.load(std::memory_order_relaxed);
+  snapshot.roll_backs =
+      roll_backs_.load(std::memory_order_relaxed);
+  snapshot.resolve_errors =
+      resolve_errors_.load(std::memory_order_relaxed);
+  return snapshot;
 }
 
 Task<StatusOr<std::optional<LockResolver::CommittedWrite>>>

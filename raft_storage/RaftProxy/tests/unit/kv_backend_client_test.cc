@@ -1,11 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1176,6 +1179,128 @@ TEST(KvBackendClientTest, RejectsInvalidArguments) {
   EXPECT_EQ(pd_state->request_count, 0U);
 
   pd_server.Stop();
+}
+
+TEST(KvBackendClientTest, ExportsDeterministicStoreSnapshots) {
+  raftkv::EventLoop loop;
+  raftkv::RpcServer old_server(&loop, "kv-snapshot-old", 0);
+  raftkv::RpcServer new_server(&loop, "kv-snapshot-new", 0);
+  raftkv::RpcServer pd_server(&loop, "kv-snapshot-pd", 0);
+  auto old_state = std::make_shared<MockKvState>();
+  auto new_state = std::make_shared<MockKvState>();
+  auto pd_state = std::make_shared<MockPdState>();
+
+  old_state->get_status = raftkv::proto::STATUS_CODE_NOT_LEADER;
+  new_state->value = "snapshot-leader";
+
+  ASSERT_TRUE(RegisterKvHandlers(&old_server, old_state).ok());
+  ASSERT_TRUE(RegisterKvHandlers(&new_server, new_state).ok());
+  ASSERT_TRUE(old_server.Start().ok());
+  ASSERT_TRUE(new_server.Start().ok());
+  old_state->get_leader_hint = Endpoint(new_server.Port());
+  pd_state->kv_address = Endpoint(old_server.Port());
+  ASSERT_TRUE(RegisterPdHandler(&pd_server, pd_state).ok());
+  ASSERT_TRUE(pd_server.Start().ok());
+
+  PdClient pd_client(
+      &loop, MakePdOptions(Endpoint(pd_server.Port())));
+  RegionCache cache(&loop, &pd_client);
+  KvBackendClient client(&loop, &cache, MakeBackendOptions());
+  EXPECT_TRUE(client.GetStoreSnapshots().empty());
+
+  SingleCallSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunSingleCall(&loop, &client, "key", KvOperation::kGet, "",
+                    &summary),
+      &timed_out);
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_TRUE(summary.result.has_value());
+  ASSERT_TRUE(summary.result->ok());
+  EXPECT_EQ(summary.result->value().value, "snapshot-leader");
+
+  std::vector<StoreSnapshot> snapshots = client.GetStoreSnapshots();
+  ASSERT_EQ(snapshots.size(), 2U);
+  std::vector<std::string> expected_addresses{
+      Endpoint(old_server.Port()), Endpoint(new_server.Port())};
+  std::sort(expected_addresses.begin(), expected_addresses.end());
+  EXPECT_EQ(snapshots[0].address, expected_addresses[0]);
+  EXPECT_EQ(snapshots[1].address, expected_addresses[1]);
+  for (const StoreSnapshot& snapshot : snapshots) {
+    EXPECT_TRUE(snapshot.connected);
+    EXPECT_EQ(snapshot.circuit_breaker.state, CircuitState::kClosed);
+    EXPECT_EQ(snapshot.circuit_breaker.total_successes, 1U);
+    EXPECT_EQ(snapshot.circuit_breaker.total_failures, 0U);
+  }
+
+  pd_server.Stop();
+  new_server.Stop();
+  old_server.Stop();
+}
+
+TEST(KvBackendClientTest, ConcurrentStoreSnapshotsDuringRpcs) {
+  raftkv::EventLoop loop;
+  raftkv::RpcServer kv_server(&loop, "kv-concurrent-snapshot", 0);
+  raftkv::RpcServer pd_server(&loop, "kv-concurrent-snapshot-pd", 0);
+  auto kv_state = std::make_shared<MockKvState>();
+  auto pd_state = std::make_shared<MockPdState>();
+  ASSERT_TRUE(RegisterKvHandlers(&kv_server, kv_state).ok());
+  ASSERT_TRUE(kv_server.Start().ok());
+  pd_state->kv_address = Endpoint(kv_server.Port());
+  ASSERT_TRUE(RegisterPdHandler(&pd_server, pd_state).ok());
+  ASSERT_TRUE(pd_server.Start().ok());
+
+  PdClient pd_client(
+      &loop, MakePdOptions(Endpoint(pd_server.Port())));
+  RegionCache cache(&loop, &pd_client);
+  KvBackendClient client(&loop, &cache, MakeBackendOptions());
+
+  std::atomic<bool> stop{false};
+  std::atomic<bool> sorted{true};
+  std::thread reader([&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      std::vector<StoreSnapshot> snapshots =
+          client.GetStoreSnapshots();
+      for (std::size_t index = 1; index < snapshots.size(); ++index) {
+        if (snapshots[index - 1].address > snapshots[index].address) {
+          sorted.store(false, std::memory_order_relaxed);
+        }
+      }
+      for (const StoreSnapshot& snapshot : snapshots) {
+        if (snapshot.address.empty()) {
+          sorted.store(false, std::memory_order_relaxed);
+        }
+      }
+    }
+  });
+
+  ConcurrentSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop, RunConcurrentGets(&loop, &client, &summary), &timed_out,
+      10000);
+  stop.store(true, std::memory_order_release);
+  reader.join();
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_EQ(summary.results.size(), kConcurrentCalls);
+  for (const StatusOr<KvResponse>& result : summary.results) {
+    EXPECT_TRUE(result.ok());
+  }
+  EXPECT_TRUE(sorted.load());
+
+  std::vector<StoreSnapshot> snapshots = client.GetStoreSnapshots();
+  ASSERT_EQ(snapshots.size(), 1U);
+  EXPECT_EQ(snapshots[0].address, Endpoint(kv_server.Port()));
+  EXPECT_TRUE(snapshots[0].connected);
+  EXPECT_EQ(snapshots[0].circuit_breaker.total_successes,
+            kConcurrentCalls);
+
+  pd_server.Stop();
+  kv_server.Stop();
 }
 
 }  // namespace
