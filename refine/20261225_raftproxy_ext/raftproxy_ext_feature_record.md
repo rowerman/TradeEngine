@@ -2,7 +2,7 @@
 
 本清单将 `refine/20261225_raftproxy_ext` 拆分为 **5 个阶段（Phase 0–4）、18 个细粒度 Feature**，严格限定在既有 **`raft_storage/RaftProxy`（C++20）** 内部演进（复用已落地的 `common/net` 与 `common/coro`），遵守 **零改动 `RaftKV`/`RaftPD`/`common/*`、默认 `OFF` 开关安全接入** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）、Phase 1（F1.1–F1.5）、Phase 2（F2.1–F2.4）与 Phase 3（F3.1–F3.3）已完成并通过 `Gemini Helium (High)` 审查合入**，Phase 4 待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）、Phase 1（F1.1–F1.5）、Phase 2（F2.1–F2.4）、Phase 3（F3.1–F3.3）与 Phase 4（F4.1–F4.3）全部已完成并通过 `Gemini Helium (High)` 审查合入**。
 
 ---
 
@@ -115,20 +115,20 @@
 
 ## Phase 4：单变量基准对比与全组合回归
 
-### [ ] F4.1 单变量基准对比报告（串行 → 并发 Pipeline → `te::coro`）
+### [x] F4.1 单变量基准对比报告（串行 → 并发 Pipeline → `te::coro`）
 
 - **目标**：严格控制单变量对比 `legacy_net` vs `te::net`（均串行基线），再单独对比开启顺序屏障并发 Pipeline 及 `te::coro`。
 - **文件位置**：`raft_storage/RaftProxy/results/te_net_proxy_report.md`
 - **测试验收**：产出公平口径数据表与默认开关建议。
 
-### [ ] F4.2 管理面畸形 HTTP 输入与并发抓取测试
+### [x] F4.2 管理面畸形 HTTP 输入与并发抓取测试
 
 - **目标**：并发压测 4 个只读端点并注入畸形 URL、超大查询参数、不支持方法（400）与禁写方法（405）。
-- **文件位置**：`raft_storage/RaftProxy/tests/admin_http_test.cc`
+- **文件位置**：`raft_storage/RaftProxy/tests/unit/admin_http_test.cc`
 - **测试验收**：无崩溃、无 JSON 注入、不影响主 RESP 流量。
 
-### [ ] F4.3 四种开关组合与全 Sanitizer 回归验收
+### [x] F4.3 四种开关组合与全 Sanitizer 回归验收
 
 - **目标**：覆盖 `(USE_TE_NET, USE_TE_CORO)` 的 `(OFF,OFF)/(OFF,ON)/(ON,OFF)/(ON,ON)` 四组合及 Debug/ASan+UBSan/TSan。
-- **文件位置**：`raft_storage/RaftProxy/tests/`
+- **文件位置**：`raft_storage/RaftProxy/tests/`、`raft_storage/RaftProxy/results/phase4_regression_report.md`
 - **测试验收**：全部组合零编译警告、全量测试通过。
