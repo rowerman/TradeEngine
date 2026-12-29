@@ -2,7 +2,7 @@
 
 本清单将 `refine/20261225_raftkv_ts` 拆分为 **5 个阶段（Phase 0–4）、16 个细粒度 Feature**，严格限定在既有 **`raft_storage/RaftKV`（C++17）** 内部演进，遵守 **零 C++20 污染、保留 `Crc32()` 不变、兼容 v1 SSTable/MANIFEST/Snapshot、防 TTL 幽灵复活** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）、Phase 1（F1.1–F1.4）与 Phase 2（F2.1–F2.5）已完成并通过审查提交**，Phase 3–4 待开发。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）、Phase 1（F1.1–F1.4）、Phase 2（F2.1–F2.5）与 Phase 3（F3.1–F3.2）已完成并通过审查提交**，Phase 4 待开发。
 
 ---
 
@@ -92,13 +92,13 @@
 
 ## Phase 3：流式 Snapshot v2 与纯存储基准
 
-### [ ] F3.1 流式 `snapshot_bundle` v2（消除整文件读入内存 OOM）
+### [x] F3.1 流式 `snapshot_bundle` v2（消除整文件读入内存 OOM）（commit `16fcc96`）
 
 - **目标**：保留读取 `RFTSNP01` v1 兼容；新增 `kBundleVersion = 2`，改用固定 64KB 缓冲**流式 `Crc32cExtend`**（替换 `ComputeFileCrcInMemory` 整文件读 `std::string`）+ 可选分块 `MiniLz4` 压缩，并避免解包二次全文件扫描（解包先落盘 `.tmp`，校验通过后再原子 `rename`）。
 - **文件位置**：`raft_storage/RaftKV/include/raftkv/raft/snapshot_bundle.h`、`src/raft/snapshot_bundle.cc`
 - **测试验收**：大快照打包/解包峰值内存保持 KB 级常量；损坏 1B 立即拦截不覆盖旧状态；兼容读取 v1 快照。
 
-### [ ] F3.2 纯存储微基准（`ts_storage_bench.cc`）
+### [x] F3.2 纯存储微基准（`ts_storage_bench.cc`）（commit `4c5c92b`）
 
 - **目标**：独立测试顺序/乱序 Tick 写入吞吐、字节/Tick 压缩比与窄/宽时间窗 `Scan` QPS（将 RPC/网络抖动拆出避免职责混杂）。
 - **文件位置**：`raft_storage/RaftKV/tests/ts_storage_bench.cc`
