@@ -2,25 +2,25 @@
 
 本清单将 `refine/20261225_raftkv_ts` 拆分为 **5 个阶段（Phase 0–4）、16 个细粒度 Feature**，严格限定在既有 **`raft_storage/RaftKV`（C++17）** 内部演进，遵守 **零 C++20 污染、保留 `Crc32()` 不变、兼容 v1 SSTable/MANIFEST/Snapshot、防 TTL 幽灵复活** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；当前全部特性仍为待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）已完成并通过审查提交**，Phase 1–4 待开发。
 
 ---
 
 ## Phase 0：基础编码、独立 `Crc32c` 与自包含 `MiniLz4`（前移依赖）
 
-### [ ] F0.1 时序 Key 编码规范（`TsKeyCodec`）
+### [x] F0.1 时序 Key 编码规范（`TsKeyCodec`）（commit `56a7dec`）
 
 - **目标**：定义保序大端布局 `prefix + symbol_id(4B) + bucket_ts_ns(8B) + seq(8B)` 及安全前缀/边界解析函数（判定两个 Key 是否同 `symbol_id` 供时间剪枝使用）。
 - **文件位置**：`raft_storage/RaftKV/include/raftkv/storage/ts_key_codec.h`、`src/storage/ts_key_codec.cc`
 - **测试验收**：随机多标的多时间 Key 字典序严格等于数值序；同/跨 `symbol_id` 解析精确。
 
-### [ ] F0.2 新增独立 `Crc32c()` 与块压缩抽象（严禁修改既有 `Crc32()`）
+### [x] F0.2 新增独立 `Crc32c()` 与块压缩抽象（严禁修改既有 `Crc32()`）（commit `a485b83`）
 
 - **目标**：完整保留既有 `raftkv::Crc32()`（ISO-HDLC，供 v1 格式与 `RaftProxy` 共用）不变，新增独立 **`Crc32c()` / `Crc32cExtend()`**（流式分段更新 + 可选 SSE4.2）；定义 `BlockCodec` 抽象（`kNone`/`kMiniLz4`/`kTsColumnar`）。
 - **文件位置**：`raft_storage/RaftKV/include/raftkv/common/crc32.h`、`src/common/crc32.cc`、`include/raftkv/storage/block_codec.h`
 - **测试验收**：既有 `Crc32()` 全量测试无变动；`Crc32c()` 匹配 RFC `"123456789" -> 0xE3069283` 且流式与整块结果一致。
 
-### [ ] F0.3 自包含轻量 `MiniLz4` 块压缩器（前移至 Phase 0 消除顺序倒置）
+### [x] F0.3 自包含轻量 `MiniLz4` 块压缩器（前移至 Phase 0 消除顺序倒置）（commit `1cbcc8d`）
 
 - **目标**：零第三方依赖快速字节块压缩/解压，严格检查 `uncompressed_size <= kSSTableMaxBlockSize` 与输入/输出边界，不可压缩数据自动回退 `kNone`。
 - **文件位置**：`raft_storage/RaftKV/include/raftkv/common/mini_lz4.h`、`src/common/mini_lz4.cc`
