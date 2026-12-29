@@ -864,6 +864,7 @@ add_library(raftproxy_server STATIC
   src/server/command_dispatcher.cc
   src/server/scatter_gather.cc
   src/server/client_session.cc
+  src/server/pipeline_dispatcher.cc
   src/server/proxy_config.cc
   src/server/proxy_server.cc
 )
@@ -931,6 +932,30 @@ set_tests_properties(command_dispatcher_test PROPERTIES TIMEOUT 30)
 
 if(ENABLE_TSAN)
   set_tests_properties(command_dispatcher_test PROPERTIES
+    ENVIRONMENT
+      "TSAN_OPTIONS=suppressions=${RAFTPROXY_TSAN_SUPPRESSIONS}"
+  )
+endif()
+
+add_executable(pipeline_dispatcher_test
+  tests/unit/pipeline_dispatcher_test.cc
+)
+target_link_libraries(pipeline_dispatcher_test PRIVATE
+  raftproxy_server
+  GTest::gtest_main
+)
+
+if(RAFTPROXY_TSAN_TEST_LAUNCHER)
+  set_property(TARGET pipeline_dispatcher_test PROPERTY
+    CROSSCOMPILING_EMULATOR "${RAFTPROXY_TSAN_TEST_LAUNCHER}"
+  )
+endif()
+
+add_test(NAME pipeline_dispatcher_test COMMAND pipeline_dispatcher_test)
+set_tests_properties(pipeline_dispatcher_test PROPERTIES TIMEOUT 30)
+
+if(ENABLE_TSAN)
+  set_tests_properties(pipeline_dispatcher_test PROPERTIES
     ENVIRONMENT
       "TSAN_OPTIONS=suppressions=${RAFTPROXY_TSAN_SUPPRESSIONS}"
   )
