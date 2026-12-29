@@ -2,8 +2,10 @@
 
 #if RAFTPROXY_USE_TE_NET
 
+#include <algorithm>
 #include <any>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #if !RAFTPROXY_USE_TE_CORO
 #include <coroutine>
@@ -41,6 +43,13 @@
 
 namespace raftproxy {
 namespace {
+
+// 返回单调时钟毫秒时间戳，用于前端会话空闲超时判断。
+std::int64_t SteadyNowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
 
 // 在指定 EventLoop 线程同步执行 fn，并等待其完成；保留异常语义。
 template <typename Loop, typename Fn>
@@ -92,6 +101,8 @@ class TeNetProxyServer::Impl {
   std::uint16_t Port() const;
   std::size_t InFlightTaskCount() const;
   std::size_t ActiveSessionCount() const;
+  std::vector<SlowLogEntry> GetSlowLogEntries(std::size_t limit) const;
+  std::size_t RejectedConnectionCount() const;
 
  private:
   // 前端 EventLoop 存活门：后端回写响应前必须通过它投递，防止裸抓 EventLoop*。
@@ -122,11 +133,14 @@ class TeNetProxyServer::Impl {
   // 前端连接会话：由 TcpConnection context 与 server map 共同持有，
   // 后端仅持有 weak_ptr，避免跨 Loop 强引用环。
   struct FrontendSession {
-    explicit FrontendSession(std::uint64_t id) : session_id(id) {}
+    explicit FrontendSession(std::uint64_t id)
+        : session_id(id), last_active_steady_ms(SteadyNowMs()) {}
 
     std::atomic<bool> closing{false};
     std::weak_ptr<te::net::TcpConnection> connection;
     const std::uint64_t session_id;
+    // 最近活跃时间（单调时钟毫秒），建连与每次收到消息时更新。
+    std::atomic<std::int64_t> last_active_steady_ms{0};
   };
 
   // 后端会话：仅在 backend_loop 线程创建、执行、析构。
@@ -182,6 +196,7 @@ class TeNetProxyServer::Impl {
   void HandleConnection(const te::net::TcpConnectionPtr& connection);
   void HandleMessage(const te::net::TcpConnectionPtr& connection,
                      te::net::Buffer* input);
+  void CheckIdleFrontendSessions();
   void HandleBackendConnected(
       std::uint64_t session_id,
       std::weak_ptr<FrontendSession> weak_session);
@@ -203,12 +218,16 @@ class TeNetProxyServer::Impl {
   SessionFactory session_factory_;
   TokenBucketRateLimiter* rate_limiter_;
   std::shared_ptr<LoopAlive> frontend_alive_;
+  SlowLog slow_log_;
 
   // 仅在 frontend_loop 线程创建与析构。
   std::unique_ptr<te::net::TcpServer> tcp_server_;
+  // 空闲超时扫描定时器，仅在 frontend_loop 线程访问。
+  te::net::TimerId idle_timer_id_;
 
   std::atomic<std::uint64_t> next_session_id_{1};
   std::atomic<std::uint16_t> bound_port_{0};
+  std::atomic<std::uint64_t> rejected_connections_{0};
   std::atomic<bool> started_{false};
   std::atomic<bool> stopped_{false};
   std::atomic<bool> stopping_{false};
@@ -266,7 +285,8 @@ TeNetProxyServer::Impl::Impl(
       options_(std::move(options)),
       session_factory_(std::move(session_factory)),
       rate_limiter_(rate_limiter),
-      frontend_alive_(std::make_shared<LoopAlive>(frontend_loop)) {
+      frontend_alive_(std::make_shared<LoopAlive>(frontend_loop)),
+      slow_log_(options_.slowlog_options) {
 #if RAFTPROXY_USE_TE_CORO
   // backend_loop_ 可能为空（Start 时才校验），仅在非空时构造执行器。
   if (backend_loop_ != nullptr) {
@@ -349,6 +369,15 @@ raftkv::Status TeNetProxyServer::Impl::Start() {
           server->LocalAddress().Port(), std::memory_order_release);
       tcp_server_ = std::move(server);
       started_.store(true, std::memory_order_release);
+      if (options_.idle_timeout_ms > 0) {
+        // 扫描周期随超时缩短，限制在 10ms 到 1s 之间。
+        const double interval_seconds = std::max(
+            0.01, std::min(1.0,
+                           static_cast<double>(options_.idle_timeout_ms) /
+                               4000.0));
+        idle_timer_id_ = frontend_loop_->RunEvery(
+            interval_seconds, [this] { CheckIdleFrontendSessions(); });
+      }
     });
   } catch (const std::exception& error) {
     return raftkv::Status::IOError(
@@ -441,6 +470,11 @@ void TeNetProxyServer::Impl::Stop() {
   // 第 4 步：停前端 —— 在 frontend_loop 线程关闭回写门、清空会话表并销毁
   // TcpServer（其析构契约要求必须在所属 Loop 线程执行）。
   RunSyncOnLoop(frontend_loop_, [this] {
+    // 取消空闲扫描定时器，避免停服后沿悬垂 this 回调。
+    if (idle_timer_id_.Valid()) {
+      frontend_loop_->Cancel(idle_timer_id_);
+      idle_timer_id_ = te::net::TimerId();
+    }
     frontend_alive_->Disable();
     {
       std::lock_guard<std::mutex> lock(frontend_sessions_mutex_);
@@ -465,6 +499,15 @@ std::size_t TeNetProxyServer::Impl::InFlightTaskCount() const {
 std::size_t TeNetProxyServer::Impl::ActiveSessionCount() const {
   std::lock_guard<std::mutex> lock(frontend_sessions_mutex_);
   return frontend_sessions_.size();
+}
+
+std::vector<SlowLogEntry> TeNetProxyServer::Impl::GetSlowLogEntries(
+    std::size_t limit) const {
+  return slow_log_.Get(limit);
+}
+
+std::size_t TeNetProxyServer::Impl::RejectedConnectionCount() const {
+  return rejected_connections_.load(std::memory_order_relaxed);
 }
 
 void TeNetProxyServer::Impl::HandleConnection(
@@ -503,32 +546,45 @@ void TeNetProxyServer::Impl::HandleConnection(
     return;
   }
 
-  const std::uint64_t session_id =
-      next_session_id_.fetch_add(1, std::memory_order_relaxed);
-  auto session = std::make_shared<FrontendSession>(session_id);
-  session->connection = connection;
-  connection->SetContext(session);
-
+  std::uint64_t session_id = 0;
+  std::shared_ptr<FrontendSession> session;
   bool accepted = false;
   {
     std::lock_guard<std::mutex> lock(submit_mutex_);
     if (!stopping_.load(std::memory_order_acquire)) {
+      bool admitted = true;
       {
         std::lock_guard<std::mutex> sessions_lock(
             frontend_sessions_mutex_);
-        frontend_sessions_.emplace(connection->Name(), session);
+        // 超过最大连接数时拒绝：在分配会话前判定，不入表、不投递后端。
+        if (options_.max_connections > 0 &&
+            frontend_sessions_.size() >= options_.max_connections) {
+          rejected_connections_.fetch_add(1, std::memory_order_relaxed);
+          admitted = false;
+        } else {
+          session_id =
+              next_session_id_.fetch_add(1, std::memory_order_relaxed);
+          session = std::make_shared<FrontendSession>(session_id);
+          session->connection = connection;
+          connection->SetContext(session);
+          frontend_sessions_.emplace(connection->Name(), session);
+        }
       }
-      backend_loop_->QueueInLoop(
-          [this, session_id,
-           weak_session = std::weak_ptr<FrontendSession>(session)] {
-            HandleBackendConnected(session_id, weak_session);
-          });
-      accepted = true;
+      if (admitted) {
+        backend_loop_->QueueInLoop(
+            [this, session_id,
+             weak_session = std::weak_ptr<FrontendSession>(session)] {
+              HandleBackendConnected(session_id, weak_session);
+            });
+        accepted = true;
+      }
     }
   }
   if (!accepted) {
-    session->closing.store(true, std::memory_order_release);
-    connection->SetContext(std::any{});
+    if (session) {
+      session->closing.store(true, std::memory_order_release);
+      connection->SetContext(std::any{});
+    }
     connection->ForceClose();
   }
 }
@@ -557,6 +613,9 @@ void TeNetProxyServer::Impl::HandleMessage(
   if (session->closing.load(std::memory_order_acquire)) {
     return;
   }
+  // 收到客户端数据即刷新活跃时间。
+  session->last_active_steady_ms.store(
+      SteadyNowMs(), std::memory_order_relaxed);
 
   while (input->ReadableBytes() > 0) {
     RespValue command;
@@ -594,6 +653,40 @@ void TeNetProxyServer::Impl::HandleMessage(
       // 在提交门临界区外关闭连接，保持最小临界区。
       connection->ForceClose();
       return;
+    }
+  }
+}
+
+// 周期扫描并踢出空闲超时的前端会话；快照释放锁后再关闭连接。
+void TeNetProxyServer::Impl::CheckIdleFrontendSessions() {
+  if (stopping_.load(std::memory_order_acquire) ||
+      stopped_.load(std::memory_order_acquire) ||
+      options_.idle_timeout_ms == 0) {
+    return;
+  }
+  const std::int64_t now_ms = SteadyNowMs();
+  std::vector<std::shared_ptr<FrontendSession>> expired;
+  {
+    std::lock_guard<std::mutex> lock(frontend_sessions_mutex_);
+    for (const auto& entry : frontend_sessions_) {
+      const std::shared_ptr<FrontendSession>& session = entry.second;
+      if (session->closing.load(std::memory_order_relaxed)) {
+        continue;
+      }
+      const std::int64_t last_active_ms =
+          session->last_active_steady_ms.load(std::memory_order_relaxed);
+      // 无符号差值比较，避免超大 idle_timeout_ms 转 int64_t 溢出为负。
+      if (now_ms > last_active_ms &&
+          static_cast<std::uint64_t>(now_ms - last_active_ms) >=
+              options_.idle_timeout_ms) {
+        expired.push_back(session);
+      }
+    }
+  }
+  for (const std::shared_ptr<FrontendSession>& session : expired) {
+    session->closing.store(true, std::memory_order_release);
+    if (auto connection = session->connection.lock()) {
+      connection->ForceClose();
     }
   }
 }
@@ -830,14 +923,41 @@ Task<void> TeNetProxyServer::Impl::BackendSession::Drain(
         !self->rate_limiter_->Allow()) {
       response = MakeError("ERR rate limit exceeded");
     } else {
-      try {
-        response = co_await self->handler_->Execute(command);
-      } catch (const std::exception& error) {
-        response = MakeError(
-            std::string("ERR session execution failed: ") +
-            error.what());
-      } catch (...) {
-        response = MakeError("ERR session execution failed");
+      std::optional<RespValue> slowlog_response;
+      // 未认证或处于 MULTI 事务态时必须交给 handler，保证鉴权与事务语义。
+      if (self->handler_->is_authenticated() &&
+          !self->handler_->is_transaction_active()) {
+        try {
+          slowlog_response =
+              self->owner_->slow_log_.TryHandleSlowLogCommand(command);
+        } catch (...) {
+          slowlog_response = MakeError("ERR slowlog execution failed");
+        }
+      }
+      if (slowlog_response.has_value()) {
+        // SLOWLOG 诊断命令直接回包，不计入慢查询。
+        response = std::move(*slowlog_response);
+      } else {
+        const auto start = std::chrono::steady_clock::now();
+        try {
+          response = co_await self->handler_->Execute(command);
+        } catch (const std::exception& error) {
+          response = MakeError(
+              std::string("ERR session execution failed: ") +
+              error.what());
+        } catch (...) {
+          response = MakeError("ERR session execution failed");
+        }
+        const std::uint64_t duration_us =
+            static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - start)
+                    .count());
+        try {
+          self->owner_->slow_log_.MaybeRecord(duration_us, command);
+        } catch (...) {
+          // 慢日志记录失败不影响正常响应。
+        }
       }
     }
     // handler 可能在其他线程恢复协程，先切回 backend_loop 再访问会话状态。
@@ -912,12 +1032,29 @@ Task<void> TeNetProxyServer::Impl::BackendSession::Drain() {
       if (rate_limiter_ != nullptr && !rate_limiter_->Allow()) {
         response = MakeError("ERR rate limit exceeded");
       } else {
-        executed = true;
+        std::optional<RespValue> slowlog_response;
+        // 未认证或处于 MULTI 事务态时必须交给 handler，保证鉴权与事务语义。
+        if (handler_->is_authenticated() &&
+            !handler_->is_transaction_active()) {
+          try {
+            slowlog_response =
+                owner_->slow_log_.TryHandleSlowLogCommand(command);
+          } catch (...) {
+            slowlog_response = MakeError("ERR slowlog execution failed");
+          }
+        }
+        if (slowlog_response.has_value()) {
+          // SLOWLOG 诊断命令直接回包，不计入慢查询。
+          response = std::move(*slowlog_response);
+        } else {
+          executed = true;
+        }
       }
     } catch (...) {
       response = MakeError("ERR rate limit check failed");
     }
     if (executed) {
+      const auto start = std::chrono::steady_clock::now();
       try {
         response = co_await handler_->Execute(command);
       } catch (const std::exception& error) {
@@ -926,6 +1063,16 @@ Task<void> TeNetProxyServer::Impl::BackendSession::Drain() {
             error.what());
       } catch (...) {
         response = MakeError("ERR session execution failed");
+      }
+      const std::uint64_t duration_us =
+          static_cast<std::uint64_t>(
+              std::chrono::duration_cast<std::chrono::microseconds>(
+                  std::chrono::steady_clock::now() - start)
+                  .count());
+      try {
+        owner_->slow_log_.MaybeRecord(duration_us, command);
+      } catch (...) {
+        // 慢日志记录失败不影响正常响应。
       }
     }
     try {
@@ -993,6 +1140,15 @@ std::size_t TeNetProxyServer::InFlightTaskCount() const {
 
 std::size_t TeNetProxyServer::ActiveSessionCount() const {
   return impl_->ActiveSessionCount();
+}
+
+std::vector<SlowLogEntry> TeNetProxyServer::GetSlowLogEntries(
+    std::size_t limit) const {
+  return impl_->GetSlowLogEntries(limit);
+}
+
+std::size_t TeNetProxyServer::RejectedConnectionCount() const {
+  return impl_->RejectedConnectionCount();
 }
 
 }  // namespace raftproxy

@@ -12,6 +12,7 @@
 #include "raftkv/common/status.h"
 #include "raftproxy/protocol/resp_parser.h"
 #include "raftproxy/server/rate_limiter.h"
+#include "raftproxy/server/slow_log.h"
 
 namespace raftkv {
 class EventLoop;
@@ -33,6 +34,11 @@ struct TeNetProxyServerOptions {
   // 当前做非零校验，滞回背压联动将在 F2.4 接入。
   std::size_t high_water_mark = 64U * 1024U * 1024U;
   RespParserOptions parser_options{};
+  // 0 表示不限制最大连接数。
+  std::size_t max_connections = 0;
+  // 0 表示不启用空闲超时踢出。
+  std::uint64_t idle_timeout_ms = 0;
+  SlowLogOptions slowlog_options{};
 };
 
 // 基于 te::net 前端与 raftkv::EventLoop 后端的双 Loop RESP 代理服务。
@@ -68,6 +74,12 @@ class TeNetProxyServer {
 
   // 返回当前活跃前端会话数（用于测试与可观测性）。
   std::size_t ActiveSessionCount() const;
+
+  // 线程安全地获取慢查询记录（最新在前）。
+  std::vector<SlowLogEntry> GetSlowLogEntries(std::size_t limit = 0) const;
+
+  // 返回因超过最大连接数而被拒绝的累计连接数。
+  std::size_t RejectedConnectionCount() const;
 
  private:
   class Impl;

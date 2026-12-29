@@ -21,6 +21,8 @@
 
 #include "raftkv/net/event_loop.h"
 #include "raftproxy/coro/executor.h"
+#include "raftproxy/protocol/resp_parser.h"
+#include "raftproxy/server/client_session.h"
 #include "raftproxy/server/rate_limiter.h"
 #include "raftproxy/server/session_handler.h"
 #include "raftproxy/server/te_net_proxy_server.h"
@@ -93,6 +95,25 @@ bool WaitUntil(Predicate predicate, int timeout_ms = 5000) {
   return true;
 }
 
+// 按 RESP 边界读取一个完整响应帧。
+std::string ReadRespFrame(int fd) {
+  std::string data;
+  char buffer[4096];
+  while (true) {
+    RespValue value;
+    std::size_t consumed = 0;
+    if (TryParse(data, &value, &consumed) == ParseResult::kOk) {
+      return data.substr(0, consumed);
+    }
+    const ssize_t count = ::recv(fd, buffer, sizeof(buffer), 0);
+    if (count <= 0) {
+      break;
+    }
+    data.append(buffer, static_cast<std::size_t>(count));
+  }
+  return data;
+}
+
 // 记录 SessionHandler 生命周期各阶段所在线程，用于归属断言。
 struct ThreadAudit {
   std::mutex mutex;
@@ -151,6 +172,90 @@ class TestSession final : public SessionHandler {
  private:
   std::size_t id_;
   std::shared_ptr<ThreadAudit> audit_;
+};
+
+// 模拟慢命令，确保执行耗时超过慢查询阈值。
+class SlowSession final : public SessionHandler {
+ public:
+  Task<RespValue> Execute(const RespValue&) override {
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    RespValue response;
+    response.type = RespType::kSimpleString;
+    response.text = "PONG";
+    co_return response;
+  }
+};
+
+// ClientSession 鉴权测试用最小依赖桩。
+class StubCommandExecutor final : public CommandExecutor {
+ public:
+  Task<RespValue> Execute(const RespValue&) override {
+    RespValue response;
+    response.type = RespType::kSimpleString;
+    response.text = "PONG";
+    co_return response;
+  }
+};
+
+class FixedTimestampOracle final : public TxnTimestampOracle {
+ public:
+  Task<StatusOr<std::uint64_t>> GetTimestamp() override {
+    co_return std::uint64_t{1};
+  }
+};
+
+class StubTxnBackend final : public TxnBackend,
+                             public TxnCoordinatorBackend {
+ public:
+  Task<StatusOr<KvResponse>> Get(std::string_view) override {
+    KvResponse response;
+    response.status = KvResponseStatus::kNotFound;
+    co_return response;
+  }
+
+  Task<StatusOr<KvScanResult>> Scan(std::string_view,
+                                    std::string_view,
+                                    std::size_t) override {
+    co_return KvScanResult{};
+  }
+
+  Task<StatusOr<RegionRoute>> LocateRegion(
+      std::string_view) override {
+    co_return RegionRoute{};
+  }
+
+  Task<StatusOr<KvResponse>> Get(std::string_view,
+                                 std::string_view) override {
+    KvResponse response;
+    response.status = KvResponseStatus::kNotFound;
+    co_return response;
+  }
+
+  Task<raftkv::Status> AtomicBatch(
+      std::string_view, std::vector<KvWriteEntry>,
+      std::vector<KvCondition>) override {
+    co_return raftkv::Status::OK();
+  }
+};
+
+class NoopLockResolver final : public TxnLockResolver {
+ public:
+  Task<raftkv::Status> Resolve(std::string_view,
+                               const MvccLockRecord&,
+                               std::string_view,
+                               std::uint64_t) override {
+    co_return raftkv::Status::OK();
+  }
+};
+
+struct ClientSessionDeps {
+  StubCommandExecutor executor;
+  FixedTimestampOracle oracle;
+  StubTxnBackend backend;
+  NoopLockResolver resolver;
+  TxnCoordinator coordinator;
+
+  ClientSessionDeps() : coordinator(&oracle, &backend, &resolver) {}
 };
 
 // 首条命令抛异常，后续命令正常响应。
@@ -682,6 +787,232 @@ TEST_F(TeNetProxyServerTest, HandlerExecuteExceptionReturnsErrorAndKeepsServing)
   }));
   EXPECT_NO_THROW(server_->Stop());
   EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+}
+
+TEST_F(TeNetProxyServerTest, RecordsSlowLogAndServesSlowLogGetOverTcp) {
+  TeNetProxyServerOptions options;
+  options.slowlog_options.max_entries = 8;
+  options.slowlog_options.threshold_us = 0;
+  ASSERT_TRUE(StartServer(
+      [] {
+        return std::unique_ptr<SessionHandler>(
+            std::make_unique<SlowSession>());
+      },
+      nullptr, options));
+
+  const int fd = ConnectTo(server_->Port());
+  ASSERT_GE(fd, 0);
+  ASSERT_TRUE(WriteAll(fd, kPing));
+  EXPECT_EQ(ReadBytes(fd, 7), "+PONG\r\n");
+
+  ASSERT_TRUE(WaitUntil(
+      [&] { return server_->GetSlowLogEntries().size() == 1U; }));
+  const std::vector<SlowLogEntry> entries = server_->GetSlowLogEntries();
+  ASSERT_EQ(entries.size(), 1U);
+  ASSERT_FALSE(entries[0].args.empty());
+  EXPECT_EQ(entries[0].args[0], "PING");
+  EXPECT_GT(entries[0].duration_us, 0U);
+
+  // SLOWLOG GET 经 TCP 返回标准嵌套数组，且不计入慢查询。
+  ASSERT_TRUE(WriteAll(
+      fd,
+      "*3\r\n$7\r\nSLOWLOG\r\n$3\r\nGET\r\n$1\r\n1\r\n"));
+  const std::string frame = ReadRespFrame(fd);
+  RespValue reply;
+  std::size_t consumed = 0;
+  ASSERT_EQ(TryParse(frame, &reply, &consumed), ParseResult::kOk);
+  ASSERT_EQ(reply.type, RespType::kArray);
+  ASSERT_EQ(reply.elements.size(), 1U);
+  const RespValue& item = reply.elements[0];
+  ASSERT_EQ(item.type, RespType::kArray);
+  ASSERT_EQ(item.elements.size(), 4U);
+  EXPECT_EQ(item.elements[0].integer, 0);
+  EXPECT_GT(item.elements[2].integer, 0);
+  ASSERT_EQ(item.elements[3].type, RespType::kArray);
+  ASSERT_FALSE(item.elements[3].elements.empty());
+  EXPECT_EQ(item.elements[3].elements[0].text, "PING");
+  EXPECT_EQ(server_->GetSlowLogEntries().size(), 1U);
+
+  ::close(fd);
+  server_->Stop();
+}
+
+TEST_F(TeNetProxyServerTest, RejectsConnectionStormOverMaxConnections) {
+  TeNetProxyServerOptions options;
+  options.max_connections = 2;
+  ASSERT_TRUE(StartServer(
+      [] {
+        return std::unique_ptr<SessionHandler>(
+            std::make_unique<TestSession>(1));
+      },
+      nullptr, options));
+
+  std::vector<int> accepted;
+  for (int index = 0; index < 2; ++index) {
+    const int fd = ConnectTo(server_->Port());
+    ASSERT_GE(fd, 0);
+    accepted.push_back(fd);
+  }
+  ASSERT_TRUE(WaitUntil(
+      [&] { return server_->ActiveSessionCount() == 2U; }));
+
+  constexpr int kThreads = 4;
+  constexpr int kPerThread = 6;
+  std::vector<std::vector<int>> extra(kThreads);
+  std::vector<std::thread> workers;
+  workers.reserve(kThreads);
+  for (int thread_index = 0; thread_index < kThreads; ++thread_index) {
+    workers.emplace_back([&, thread_index] {
+      for (int index = 0; index < kPerThread; ++index) {
+        const int fd = ConnectTo(server_->Port());
+        if (fd >= 0) {
+          extra[thread_index].push_back(fd);
+        }
+      }
+    });
+  }
+  for (std::thread& worker : workers) {
+    worker.join();
+  }
+  std::size_t extra_total = 0;
+  for (const std::vector<int>& fds : extra) {
+    extra_total += fds.size();
+  }
+  constexpr std::size_t kExpectedExtra =
+      static_cast<std::size_t>(kThreads * kPerThread);
+  EXPECT_EQ(extra_total, kExpectedExtra);
+
+  ASSERT_TRUE(WaitUntil([&] {
+    return server_->RejectedConnectionCount() >= extra_total;
+  }));
+  EXPECT_EQ(server_->RejectedConnectionCount(), extra_total);
+  EXPECT_EQ(server_->ActiveSessionCount(), 2U);
+  EXPECT_LE(server_->ActiveSessionCount(), options.max_connections);
+
+  // 活跃连接不受风暴影响。
+  ASSERT_TRUE(WriteAll(accepted[0], kPing));
+  EXPECT_EQ(ReadBytes(accepted[0], 7), "+PONG\r\n");
+  if (!extra[0].empty()) {
+    char byte = 0;
+    EXPECT_LE(::recv(extra[0][0], &byte, 1, 0), 0);
+  }
+
+  for (int fd : accepted) {
+    ::close(fd);
+  }
+  for (const std::vector<int>& fds : extra) {
+    for (int fd : fds) {
+      ::close(fd);
+    }
+  }
+  server_->Stop();
+}
+
+TEST_F(TeNetProxyServerTest, EnforcesMaxConnectionsWithMultipleIoThreads) {
+  TeNetProxyServerOptions options;
+  options.io_threads = 2;
+  options.max_connections = 2;
+  ASSERT_TRUE(StartServer(
+      [] {
+        return std::unique_ptr<SessionHandler>(
+            std::make_unique<TestSession>(1));
+      },
+      nullptr, options));
+
+  const int first = ConnectTo(server_->Port());
+  const int second = ConnectTo(server_->Port());
+  ASSERT_GE(first, 0);
+  ASSERT_GE(second, 0);
+  ASSERT_TRUE(WaitUntil(
+      [&] { return server_->ActiveSessionCount() == 2U; }));
+
+  constexpr std::size_t kExtra = 8;
+  std::vector<int> extra;
+  extra.reserve(kExtra);
+  for (std::size_t index = 0; index < kExtra; ++index) {
+    const int fd = ConnectTo(server_->Port());
+    ASSERT_GE(fd, 0);
+    extra.push_back(fd);
+  }
+  ASSERT_TRUE(WaitUntil([&] {
+    return server_->RejectedConnectionCount() >= kExtra;
+  }));
+  EXPECT_EQ(server_->RejectedConnectionCount(), kExtra);
+  EXPECT_EQ(server_->ActiveSessionCount(), 2U);
+
+  ASSERT_TRUE(WriteAll(first, kPing));
+  EXPECT_EQ(ReadBytes(first, 7), "+PONG\r\n");
+
+  for (int fd : extra) {
+    ::close(fd);
+  }
+  ::close(first);
+  ::close(second);
+  server_->Stop();
+}
+
+TEST_F(TeNetProxyServerTest, UnauthenticatedSlowLogReturnsNoAuth) {
+  auto deps = std::make_shared<ClientSessionDeps>();
+  TeNetProxyServerOptions options;
+  options.slowlog_options.max_entries = 8;
+  options.slowlog_options.threshold_us = 0;
+  ASSERT_TRUE(StartServer(
+      [deps] {
+        auto session = std::make_unique<ClientSession>(
+            &deps->executor, &deps->oracle, &deps->backend,
+            &deps->resolver, &deps->coordinator);
+        session->SetAuthToken("secret");
+        return std::unique_ptr<SessionHandler>(std::move(session));
+      },
+      nullptr, options));
+
+  const int fd = ConnectTo(server_->Port());
+  ASSERT_GE(fd, 0);
+  ASSERT_TRUE(WriteAll(
+      fd, "*2\r\n$7\r\nSLOWLOG\r\n$3\r\nGET\r\n"));
+  const std::string no_auth =
+      "-NOAUTH Authentication required.\r\n";
+  EXPECT_EQ(ReadBytes(fd, no_auth.size()), no_auth);
+
+  ::close(fd);
+  server_->Stop();
+}
+
+TEST_F(TeNetProxyServerTest, KicksIdleFrontendConnectionsOnTimeout) {
+  TeNetProxyServerOptions options;
+  options.idle_timeout_ms = 100;
+  ASSERT_TRUE(StartServer(
+      [] {
+        return std::unique_ptr<SessionHandler>(
+            std::make_unique<TestSession>(1));
+      },
+      nullptr, options));
+
+  const int fd = ConnectTo(server_->Port());
+  ASSERT_GE(fd, 0);
+  ASSERT_TRUE(WriteAll(fd, kPing));
+  EXPECT_EQ(ReadBytes(fd, 7), "+PONG\r\n");
+  ASSERT_TRUE(WaitUntil(
+      [&] { return server_->ActiveSessionCount() == 1U; }));
+
+  // 持续有请求时刷新活跃时间，不应被踢出。
+  for (int index = 0; index < 4; ++index) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    ASSERT_TRUE(WriteAll(fd, kPing));
+    EXPECT_EQ(ReadBytes(fd, 7), "+PONG\r\n");
+    EXPECT_EQ(server_->ActiveSessionCount(), 1U);
+  }
+
+  // 停止发送后超过空闲阈值，应被踢出并回收会话。
+  char byte = 0;
+  EXPECT_LE(::recv(fd, &byte, 1, 0), 0);
+  EXPECT_TRUE(WaitUntil([&] {
+    return server_->ActiveSessionCount() == 0U;
+  }));
+  EXPECT_EQ(server_->RejectedConnectionCount(), 0U);
+
+  ::close(fd);
+  server_->Stop();
 }
 
 TEST_F(TeNetProxyServerTest, StopBeforeStartIsIdempotent) {

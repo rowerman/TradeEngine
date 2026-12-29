@@ -10,6 +10,7 @@
 
 #include "raftkv/common/status.h"
 #include "raftproxy/server/rate_limiter.h"
+#include "raftproxy/server/slow_log.h"
 
 namespace raftkv {
 class EventLoop;
@@ -31,6 +32,11 @@ struct ProxyServerOptions {
   std::string listen_ip = "127.0.0.1";
   std::uint16_t port = 6379;
   std::size_t high_water_mark = 64U * 1024U * 1024U;
+  // 0 表示不限制最大连接数。
+  std::size_t max_connections = 0;
+  // 0 表示不启用空闲超时踢出。
+  std::uint64_t idle_timeout_ms = 0;
+  SlowLogOptions slowlog_options{};
 };
 
 // 活跃连接只读摘要，不持有连接指针。
@@ -77,6 +83,12 @@ class ProxyServer {
 
   // 线程安全地格式化 INFO 输出。
   std::string FormatInfo() const;
+
+  // 线程安全地获取慢查询记录（最新在前）。
+  std::vector<SlowLogEntry> GetSlowLogEntries(std::size_t limit = 0) const;
+
+  // 返回因超过最大连接数而被拒绝的累计连接数。
+  std::size_t RejectedConnectionCount() const;
 
  private:
   class Impl;

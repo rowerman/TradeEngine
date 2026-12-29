@@ -31,8 +31,11 @@ class ClientSession final : public SessionHandler {
   Task<RespValue> Execute(const RespValue& command) override;
 
   void SetAuthToken(std::string token);
-  bool is_authenticated() const noexcept {
+  bool is_authenticated() const noexcept override {
     return auth_guard_.is_authenticated();
+  }
+  bool is_transaction_active() const noexcept override {
+    return transaction_active();
   }
 
   bool transaction_active() const noexcept {

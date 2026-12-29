@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <condition_variable>
 #include <coroutine>
 #include <cstddef>
@@ -40,6 +41,17 @@
 
 namespace raftproxy {
 
+namespace {
+
+// 返回单调时钟毫秒时间戳，用于空闲超时判断。
+std::int64_t SteadyNowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+}  // namespace
+
 class ProxyServer::Impl {
  public:
   Impl(raftkv::EventLoop* loop,
@@ -51,7 +63,8 @@ class ProxyServer::Impl {
         session_factory_(std::move(session_factory)),
         rate_limiter_(rate_limiter),
         tcp_server_(
-            loop, "raftproxy", options_.port, 0, options_.listen_ip) {
+            loop, "raftproxy", options_.port, 0, options_.listen_ip),
+        slow_log_(options_.slowlog_options) {
     if (loop_ == nullptr) {
       throw std::invalid_argument("ProxyServer 的 EventLoop 不能为空");
     }
@@ -93,6 +106,13 @@ class ProxyServer::Impl {
       return status;
     }
     started_.store(true);
+    if (options_.idle_timeout_ms > 0) {
+      // 扫描周期随超时缩短，但限制在 10ms 到 1000ms 之间。
+      const std::uint64_t interval_ms = std::max<std::uint64_t>(
+          10, std::min<std::uint64_t>(1000, options_.idle_timeout_ms / 4));
+      idle_timer_id_ = loop_->RunEvery(
+          interval_ms, [this] { CheckIdleSessions(); });
+    }
     shutdown_thread_ = std::jthread(
         [this](std::stop_token token) {
           {
@@ -172,6 +192,14 @@ class ProxyServer::Impl {
            "\r\n";
   }
 
+  std::vector<SlowLogEntry> GetSlowLogEntries(std::size_t limit) const {
+    return slow_log_.Get(limit);
+  }
+
+  std::size_t RejectedConnectionCount() const {
+    return rejected_connections_.load(std::memory_order_relaxed);
+  }
+
 #if RAFTPROXY_ENABLE_TELEMETRY
   void SetMetricsRegistry(
       telemetry::MetricsRegistry* metrics,
@@ -207,7 +235,19 @@ class ProxyServer::Impl {
           owner_(owner),
           id_(session_id),
           name_(std::move(session_name)),
-          remove_callback_(std::move(remove_callback)) {}
+          remove_callback_(std::move(remove_callback)),
+          last_active_steady_ms_(SteadyNowMs()) {}
+
+    // 返回最近活跃时间（单调时钟毫秒）。
+    std::int64_t last_active_steady_ms() const {
+      return last_active_steady_ms_.load(std::memory_order_relaxed);
+    }
+
+    // 空闲超时关闭：标记停止并强制断开连接。
+    void ForceCloseForIdle() {
+      MarkClosing();
+      connection_->ForceClose();
+    }
 
     // 生成会话只读摘要，供诊断命令跨线程读取。
     ClientSessionSummary SnapshotSummary() const {
@@ -220,6 +260,8 @@ class ProxyServer::Impl {
     }
 
     void OnMessage(raftkv::Buffer* input) {
+      last_active_steady_ms_.store(
+          SteadyNowMs(), std::memory_order_relaxed);
       if (closing_) {
         return;
       }
@@ -405,15 +447,43 @@ class ProxyServer::Impl {
           command_scope.Finish(false);
 #endif
         } else {
-          try {
-            response = co_await self->handler_->Execute(command);
-          } catch (const std::exception& error) {
-            response = MakeError(
-                std::string("ERR session execution failed: ") +
-                error.what());
-          } catch (...) {
-            response = MakeError(
-                "ERR session execution failed");
+          std::optional<RespValue> slowlog_response;
+          // 未认证或处于 MULTI 事务态时必须交给 handler，保证鉴权与事务语义。
+          if (self->handler_->is_authenticated() &&
+              !self->handler_->is_transaction_active()) {
+            try {
+              slowlog_response =
+                  self->owner_->slow_log_.TryHandleSlowLogCommand(command);
+            } catch (...) {
+              slowlog_response = MakeError(
+                  "ERR slowlog execution failed");
+            }
+          }
+          if (slowlog_response.has_value()) {
+            // SLOWLOG 诊断命令直接回包，不计入慢查询。
+            response = std::move(*slowlog_response);
+          } else {
+            const auto start = std::chrono::steady_clock::now();
+            try {
+              response = co_await self->handler_->Execute(command);
+            } catch (const std::exception& error) {
+              response = MakeError(
+                  std::string("ERR session execution failed: ") +
+                  error.what());
+            } catch (...) {
+              response = MakeError(
+                  "ERR session execution failed");
+            }
+            const std::uint64_t duration_us =
+                static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count());
+            try {
+              self->owner_->slow_log_.MaybeRecord(duration_us, command);
+            } catch (...) {
+              // 慢日志记录失败不影响正常响应。
+            }
           }
 #if RAFTPROXY_ENABLE_TELEMETRY
           command_scope.Finish(
@@ -450,15 +520,43 @@ class ProxyServer::Impl {
           command_scope.Finish(false);
 #endif
         } else {
-          try {
-            response = co_await handler_->Execute(command);
-          } catch (const std::exception& error) {
-            response = MakeError(
-                std::string("ERR session execution failed: ") +
-                error.what());
-          } catch (...) {
-            response = MakeError(
-                "ERR session execution failed");
+          std::optional<RespValue> slowlog_response;
+          // 未认证或处于 MULTI 事务态时必须交给 handler，保证鉴权与事务语义。
+          if (handler_->is_authenticated() &&
+              !handler_->is_transaction_active()) {
+            try {
+              slowlog_response =
+                  owner_->slow_log_.TryHandleSlowLogCommand(command);
+            } catch (...) {
+              slowlog_response = MakeError(
+                  "ERR slowlog execution failed");
+            }
+          }
+          if (slowlog_response.has_value()) {
+            // SLOWLOG 诊断命令直接回包，不计入慢查询。
+            response = std::move(*slowlog_response);
+          } else {
+            const auto start = std::chrono::steady_clock::now();
+            try {
+              response = co_await handler_->Execute(command);
+            } catch (const std::exception& error) {
+              response = MakeError(
+                  std::string("ERR session execution failed: ") +
+                  error.what());
+            } catch (...) {
+              response = MakeError(
+                  "ERR session execution failed");
+            }
+            const std::uint64_t duration_us =
+                static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count());
+            try {
+              owner_->slow_log_.MaybeRecord(duration_us, command);
+            } catch (...) {
+              // 慢日志记录失败不影响正常响应。
+            }
           }
 #if RAFTPROXY_ENABLE_TELEMETRY
           command_scope.Finish(
@@ -511,6 +609,7 @@ class ProxyServer::Impl {
     std::string name_;
     std::atomic<std::uint64_t> commands_processed_{0};
     std::function<void()> remove_callback_;
+    std::atomic<std::int64_t> last_active_steady_ms_{0};
     std::deque<RespValue> commands_;
 #if RAFTPROXY_USE_TE_CORO
     bool draining_ = false;
@@ -539,6 +638,23 @@ class ProxyServer::Impl {
         session->OnConnectionClosed();
       }
       return;
+    }
+
+    {
+      // 超过最大连接数时拒绝新连接，不创建会话也不投递后端。
+      bool rejected = false;
+      {
+        std::lock_guard<std::mutex> lock(sessions_mutex_);
+        if (options_.max_connections > 0 &&
+            sessions_.size() >= options_.max_connections) {
+          rejected_connections_.fetch_add(1, std::memory_order_relaxed);
+          rejected = true;
+        }
+      }
+      if (rejected) {
+        connection->ForceClose();
+        return;
+      }
     }
 
     std::unique_ptr<SessionHandler> handler;
@@ -578,6 +694,32 @@ class ProxyServer::Impl {
     session->OnMessage(input);
   }
 
+  // 扫描并踢出空闲超时的会话；快照与关闭分离，避免持锁调用 ForceClose。
+  void CheckIdleSessions() {
+    if (stopped_.load() || options_.idle_timeout_ms == 0) {
+      return;
+    }
+    const std::int64_t now_ms = SteadyNowMs();
+    std::vector<std::shared_ptr<ConnectionState>> expired;
+    {
+      std::lock_guard<std::mutex> lock(sessions_mutex_);
+      for (const auto& entry : sessions_) {
+        const std::shared_ptr<ConnectionState>& session = entry.second;
+        const std::int64_t last_active_ms =
+            session->last_active_steady_ms();
+        // 无符号差值比较，避免超大 idle_timeout_ms 转 int64_t 溢出为负。
+        if (now_ms > last_active_ms &&
+            static_cast<std::uint64_t>(now_ms - last_active_ms) >=
+                options_.idle_timeout_ms) {
+          expired.push_back(session);
+        }
+      }
+    }
+    for (const std::shared_ptr<ConnectionState>& session : expired) {
+      session->ForceCloseForIdle();
+    }
+  }
+
 #if RAFTPROXY_USE_TE_CORO
   Task<void> JoinAndQuit() {
     try {
@@ -593,6 +735,11 @@ class ProxyServer::Impl {
   void StopInLoop() {
     if (stopped_.exchange(true)) {
       return;
+    }
+    if (idle_timer_id_ != 0) {
+      // 先取消空闲扫描定时器，防止停服后回调捕获已析构对象。
+      loop_->CancelTimer(idle_timer_id_);
+      idle_timer_id_ = 0;
     }
     tcp_server_.Stop();
 #if RAFTPROXY_USE_TE_CORO
@@ -639,6 +786,7 @@ class ProxyServer::Impl {
   SessionFactory session_factory_;
   TokenBucketRateLimiter* rate_limiter_;
   raftkv::TcpServer tcp_server_;
+  SlowLog slow_log_;
 #if RAFTPROXY_ENABLE_TELEMETRY
   // 连接状态先析构，让仍在协程中的守卫可以释放计数。
   telemetry::MetricsRegistry* metrics_ = nullptr;
@@ -648,6 +796,8 @@ class ProxyServer::Impl {
   SessionMap sessions_;
   std::atomic<std::uint64_t> next_session_id_{1};
   std::atomic<std::uint64_t> total_commands_processed_{0};
+  std::atomic<std::uint64_t> rejected_connections_{0};
+  raftkv::TimerId idle_timer_id_ = 0;
 #if RAFTPROXY_USE_TE_CORO
   te::coro::AsyncScope drain_scope_;
   te::coro::AsyncScope shutdown_scope_;
@@ -703,6 +853,15 @@ std::string ProxyServer::FormatClientList() const {
 
 std::string ProxyServer::FormatInfo() const {
   return impl_->FormatInfo();
+}
+
+std::vector<SlowLogEntry> ProxyServer::GetSlowLogEntries(
+    std::size_t limit) const {
+  return impl_->GetSlowLogEntries(limit);
+}
+
+std::size_t ProxyServer::RejectedConnectionCount() const {
+  return impl_->RejectedConnectionCount();
 }
 
 }  // namespace raftproxy

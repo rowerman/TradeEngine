@@ -12,6 +12,12 @@ class SessionHandler {
   virtual ~SessionHandler() = default;
 
   virtual Task<RespValue> Execute(const RespValue& command) = 0;
+
+  // 当前会话是否已通过鉴权；默认无鉴权。
+  virtual bool is_authenticated() const noexcept { return true; }
+
+  // 当前会话是否处于 MULTI 事务态；默认无事务。
+  virtual bool is_transaction_active() const noexcept { return false; }
 };
 
 }  // namespace raftproxy
