@@ -2,7 +2,7 @@
 
 本清单将 `refine/20261225_raftproxy_ext` 拆分为 **5 个阶段（Phase 0–4）、18 个细粒度 Feature**，严格限定在既有 **`raft_storage/RaftProxy`（C++20）** 内部演进（复用已落地的 `common/net` 与 `common/coro`），遵守 **零改动 `RaftKV`/`RaftPD`/`common/*`、默认 `OFF` 开关安全接入** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）已完成并通过 `Gemini Helium (High)` 审查合入**，Phase 1–4 待开发（`[ ]`）。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）与 Phase 1（F1.1–F1.5）已完成并通过 `Gemini Helium (High)` 审查合入**，Phase 2–4 待开发（`[ ]`）。
 
 ---
 
@@ -31,31 +31,31 @@
 
 ## Phase 1：RESP 协议扩展、顺序屏障 Pipeline 与安全治理
 
-### [ ] F1.1 RESP 诊断命令扩展（`PING` / `INFO` / `CLIENT LIST`）
+### [x] F1.1 RESP 诊断命令扩展（`PING` / `INFO` / `CLIENT LIST`）
 
 - **目标**：在 `command_dispatcher.h/.cc` 与 `proxy_server.cc`（活跃会话只读摘要）扩展 `PING [msg]`、`INFO` 与 `CLIENT LIST`（`command_executor.h` 为纯虚接口，无 `.cc`）。
 - **文件位置**：`raft_storage/RaftProxy/include/raftproxy/server/command_dispatcher.h`、`src/server/command_dispatcher.cc`、`src/server/proxy_server.cc`
 - **测试验收**：参数校验完整，异常输入返回标准 RESP `-ERR`。
 
-### [ ] F1.2 新增游标扫描命令 `RSCAN`（保留既有 `SCAN start end limit` 兼容）
+### [x] F1.2 新增游标扫描命令 `RSCAN`（保留既有 `SCAN start end limit` 兼容）
 
 - **目标**：**完整保留既有 4 参数 `SCAN <start_key> <end_key> <limit>` 不破坏回归**；另起命令 **`RSCAN cursor [MATCH prefix] [COUNT n]`**（裁剪 `COUNT` 上限）。
 - **文件位置**：`raft_storage/RaftProxy/src/server/command_dispatcher.cc`
 - **测试验收**：既有 `command_dispatcher_test` 与 `scatter_gather_test` 零破坏；`RSCAN` 游标遍历无遗漏。
 
-### [ ] F1.3 顺序屏障并发 `PipelineDispatcher`（含字节上限防队头 OOM）
+### [x] F1.3 顺序屏障并发 `PipelineDispatcher`（含字节上限防队头 OOM）
 
 - **目标**：仅当 **已鉴权、`session->transaction_active() == false` 且命令位于 `{GET, MGET, PING, INFO}` 严格只读白名单** 时才允许并发派发（`(USE_TE_NET=ON, USE_TE_CORO=OFF)` 无 `AsyncScope`，自动回落串行 Drain + 在途计数排空）；其余**全部命令**（写命令、`MULTI`/`BEGIN`/`EXEC`/`COMMIT`/`DISCARD`/`ROLLBACK`/`AUTH` 及未知命令）一律作为顺序屏障等待排空后串行执行；保序槽位受 `max_pipeline_depth` 与 **`max_pending_response_bytes`** 双上限约束。
 - **文件位置**：`raft_storage/RaftProxy/src/server/pipeline_dispatcher.h`、`src/server/pipeline_dispatcher.cc`
 - **测试验收**：① 只读乱序完成保序回写 `1..5`；② `SET k 1` + `GET k` 严守读己之写；③ `MULTI/SET/EXEC` 与 `AUTH/GET` 零交错；④ 大响应超字节上限不 OOM。
 
-### [ ] F1.4 共享层 `AuthGuard`（含 `MULTI` 态规则）
+### [x] F1.4 共享层 `AuthGuard`（含 `MULTI` 态规则）
 
 - **目标**：置于共享 `SessionHandler` 层同时覆盖 `legacy_net` 与 `te::net`；常量时间 token 比对，未认证仅允许 `AUTH`/`PING`；在 `MULTI` 队列内拒绝 `AUTH`。
 - **文件位置**：`raft_storage/RaftProxy/include/raftproxy/server/auth_guard.h`、`src/server/client_session.cc`
 - **测试验收**：未鉴权 `GET`/`SET` 返回 `-NOAUTH`；错密码返回错误；`MULTI` 内 `AUTH` 被拒。
 
-### [ ] F1.5 慢查询环形缓冲 `SlowLog` 与防 DoS 限制
+### [x] F1.5 慢查询环形缓冲 `SlowLog` 与防 DoS 限制
 
 - **目标**：定长环形缓冲记录耗时超过 `slowlog_threshold_us` 的命令（提供 `SLOWLOG GET`）；严格限制最大连接数与空闲超时踢出。
 - **文件位置**：`raft_storage/RaftProxy/include/raftproxy/server/slow_log.h`、`src/server/te_net_proxy_server.cc`、`src/server/proxy_server.cc`
