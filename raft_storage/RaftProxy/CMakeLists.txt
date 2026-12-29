@@ -33,6 +33,9 @@ option(RAFTPROXY_USE_TE_CORO
 option(RAFTPROXY_USE_TE_NET
   "Use te::net frontend TCP server in RaftProxy" OFF
 )
+option(RAFTPROXY_ENABLE_ADMIN_HTTP
+  "Enable HTTP/JSON admin server in RaftProxy" OFF
+)
 
 if(ENABLE_ASAN AND ENABLE_TSAN)
   message(FATAL_ERROR "ENABLE_ASAN 与 ENABLE_TSAN 不能同时启用")
@@ -164,7 +167,7 @@ if(RAFTPROXY_USE_TE_CORO AND NOT TARGET te::coro)
   unset(RAFTPROXY_TE_CORO_TSAN_WAS_DEFINED)
 endif()
 
-if(RAFTPROXY_USE_TE_NET AND NOT TARGET te::net)
+if((RAFTPROXY_USE_TE_NET OR RAFTPROXY_ENABLE_ADMIN_HTTP) AND NOT TARGET te::net)
   set(RAFTPROXY_TE_NET_BUILD_TESTS_WAS_DEFINED FALSE)
   if(DEFINED TE_NET_BUILD_TESTS)
     set(RAFTPROXY_TE_NET_BUILD_TESTS_WAS_DEFINED TRUE)
@@ -376,6 +379,15 @@ else()
     RAFTPROXY_USE_TE_NET=0
   )
 endif()
+if(RAFTPROXY_ENABLE_ADMIN_HTTP)
+  target_compile_definitions(raftproxy_options INTERFACE
+    RAFTPROXY_ENABLE_ADMIN_HTTP=1
+  )
+else()
+  target_compile_definitions(raftproxy_options INTERFACE
+    RAFTPROXY_ENABLE_ADMIN_HTTP=0
+  )
+endif()
 
 if(ENABLE_ASAN)
   target_compile_options(raftproxy_options INTERFACE
@@ -419,6 +431,39 @@ target_link_libraries(raftproxy_dependencies INTERFACE
 )
 
 enable_testing()
+
+if(RAFTPROXY_ENABLE_ADMIN_HTTP)
+  add_library(raftproxy_admin STATIC
+    src/admin/admin_http_server.cc
+  )
+  target_include_directories(raftproxy_admin PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  )
+  target_link_libraries(raftproxy_admin PUBLIC
+    raftproxy_options
+  )
+  target_link_libraries(raftproxy_admin PRIVATE
+    te::net
+  )
+
+  add_executable(admin_http_server_test
+    tests/unit/admin_http_server_test.cc
+  )
+  target_link_libraries(admin_http_server_test PRIVATE
+    raftproxy_admin
+    te::net
+    GTest::gtest_main
+  )
+
+  if(RAFTPROXY_TSAN_TEST_LAUNCHER)
+    set_property(TARGET admin_http_server_test PROPERTY
+      CROSSCOMPILING_EMULATOR "${RAFTPROXY_TSAN_TEST_LAUNCHER}"
+    )
+  endif()
+
+  add_test(NAME admin_http_server_test COMMAND admin_http_server_test)
+  set_tests_properties(admin_http_server_test PROPERTIES TIMEOUT 30)
+endif()
 
 add_executable(proxy_smoke_test tests/unit/proxy_smoke_test.cc)
 target_link_libraries(proxy_smoke_test PRIVATE
