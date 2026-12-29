@@ -31,7 +31,11 @@ struct TeNetProxyServerOptions {
   std::string listen_ip = "127.0.0.1";
   std::uint16_t port = 6379;
   int io_threads = 0;
-  // 当前做非零校验，滞回背压联动将在 F2.4 接入。
+  // 单连接输出缓冲高水位阈值（字节）；超过后触发滞回背压，
+  // 暂停该连接读取与后端排空，待写缓冲清空后恢复。
+  // 这是软上限：已跨双 Loop 边界（backend_loop_ -> frontend_loop_ ->
+  // io_loop）在途排队的响应可能使输出缓冲短暂超过该阈值，
+  // 随后 Drain() 才会观察到背压并暂停。
   std::size_t high_water_mark = 64U * 1024U * 1024U;
   RespParserOptions parser_options{};
   // 0 表示不限制最大连接数。
@@ -80,6 +84,12 @@ class TeNetProxyServer {
 
   // 返回因超过最大连接数而被拒绝的累计连接数。
   std::size_t RejectedConnectionCount() const;
+
+  // 返回触发输出高水位背压的累计次数。
+  std::size_t HighWaterMarkEventCount() const;
+
+  // 返回从背压恢复的累计次数。
+  std::size_t BackpressureResumeCount() const;
 
  private:
   class Impl;

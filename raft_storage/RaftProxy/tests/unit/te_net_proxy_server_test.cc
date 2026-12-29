@@ -32,10 +32,15 @@
 namespace raftproxy {
 namespace {
 
-int ConnectTo(uint16_t port) {
+// 连接监听端口；可选在 connect 前设置客户端接收缓冲以构造慢读场景。
+int ConnectTo(uint16_t port, int recv_buffer_bytes = 0) {
   const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) {
     return -1;
+  }
+  if (recv_buffer_bytes > 0) {
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &recv_buffer_bytes,
+                 sizeof(recv_buffer_bytes));
   }
   timeval timeout{};
   timeout.tv_sec = 2;
@@ -114,6 +119,21 @@ std::string ReadRespFrame(int fd) {
   return data;
 }
 
+// 构造带唯一序号的 ECHO 命令，便于校验响应 FIFO 顺序。
+std::string MakeEchoCommand(int index) {
+  const std::string arg = std::to_string(index);
+  return "*2\r\n$4\r\nECHO\r\n$" + std::to_string(arg.size()) +
+         "\r\n" + arg + "\r\n";
+}
+
+// 构造 LargeResponseSession 对应的预期大负载响应帧。
+std::string MakeLargeReply(int index, std::size_t payload_size) {
+  std::string payload = std::to_string(index);
+  payload.resize(payload_size, 'x');
+  return "$" + std::to_string(payload_size) + "\r\n" + payload +
+         "\r\n";
+}
+
 // 记录 SessionHandler 生命周期各阶段所在线程，用于归属断言。
 struct ThreadAudit {
   std::mutex mutex;
@@ -184,6 +204,39 @@ class SlowSession final : public SessionHandler {
     response.text = "PONG";
     co_return response;
   }
+};
+
+// 返回固定大负载并可选延迟，用于确定性构造慢读背压场景。
+class LargeResponseSession final : public SessionHandler {
+ public:
+  LargeResponseSession(std::size_t payload_size,
+                       std::shared_ptr<std::atomic<std::size_t>> executed,
+                       int delay_ms)
+      : payload_size_(payload_size),
+        executed_(std::move(executed)),
+        delay_ms_(delay_ms) {}
+
+  Task<RespValue> Execute(const RespValue& command) override {
+    executed_->fetch_add(1, std::memory_order_relaxed);
+    if (delay_ms_ > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms_));
+    }
+    std::string payload;
+    if (command.type == RespType::kArray &&
+        command.elements.size() >= 2) {
+      payload = command.elements[1].text;
+    }
+    payload.resize(payload_size_, 'x');
+    RespValue response;
+    response.type = RespType::kBulkString;
+    response.text = std::move(payload);
+    co_return response;
+  }
+
+ private:
+  std::size_t payload_size_;
+  std::shared_ptr<std::atomic<std::size_t>> executed_;
+  int delay_ms_;
 };
 
 // ClientSession 鉴权测试用最小依赖桩。
@@ -390,6 +443,101 @@ class TeNetProxyServerTest : public ::testing::Test {
     });
     std::unique_lock<std::mutex> lock(mutex);
     cv.wait(lock, [&done] { return done; });
+  }
+
+  // 端到端验证慢读者背压：暂停流水线、按序恢复并清零在途计数。
+  void RunSlowReaderBackpressureRoundTrip(
+      TeNetProxyServerOptions options) {
+    constexpr std::size_t kPayloadSize = 256U * 1024U;
+    constexpr int kCommandCount = 40;
+    options.high_water_mark = 4U * 1024U;
+    auto executed = std::make_shared<std::atomic<std::size_t>>(0);
+    ASSERT_TRUE(StartServer(
+        [executed, kPayloadSize] {
+          return std::unique_ptr<SessionHandler>(
+              std::make_unique<LargeResponseSession>(
+                  kPayloadSize, executed, 1));
+        },
+        nullptr, options));
+
+    const int fd = ConnectTo(server_->Port(), 4 * 1024);
+    ASSERT_GE(fd, 0);
+    std::string burst;
+    std::string expected;
+    for (int index = 0; index < kCommandCount; ++index) {
+      burst += MakeEchoCommand(index);
+      expected += MakeLargeReply(index, kPayloadSize);
+    }
+    ASSERT_TRUE(WriteAll(fd, burst));
+    ASSERT_TRUE(WaitUntil(
+        [&] { return server_->HighWaterMarkEventCount() >= 1U; }));
+    // 等待已启动的在途 Drain 收尾，确保后续命令不再被执行。
+    ASSERT_TRUE(WaitUntil(
+        [&] { return server_->InFlightTaskCount() == 0U; }));
+    const std::size_t stalled_executed =
+        executed->load(std::memory_order_relaxed);
+    EXPECT_LT(stalled_executed,
+              static_cast<std::size_t>(kCommandCount));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(executed->load(std::memory_order_relaxed),
+              stalled_executed);
+
+    // 背压暂停期间继续发送第二批命令，验证全部响应按严格 FIFO 顺序返回。
+    constexpr int kFollowUpCount = 10;
+    std::string follow_up;
+    for (int index = kCommandCount;
+         index < kCommandCount + kFollowUpCount; ++index) {
+      follow_up += MakeEchoCommand(index);
+      expected += MakeLargeReply(index, kPayloadSize);
+    }
+    ASSERT_TRUE(WriteAll(fd, follow_up));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(executed->load(std::memory_order_relaxed),
+              stalled_executed);
+
+    // 客户端读空响应后应完整恢复，且 FIFO 顺序与内容完全一致。
+    const std::string received = ReadBytes(fd, expected.size());
+    ASSERT_EQ(received.size(), expected.size());
+    EXPECT_EQ(received, expected);
+    ASSERT_TRUE(WaitUntil(
+        [&] { return server_->BackpressureResumeCount() >= 1U; }));
+    ASSERT_TRUE(WaitUntil(
+        [&] { return server_->InFlightTaskCount() == 0U; }));
+    ::close(fd);
+    server_->Stop();
+    EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+    EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+  }
+
+  // 背压暂停状态下调用 Stop，验证停机不挂起且资源回收干净。
+  void RunStopWhileBackpressured(TeNetProxyServerOptions options) {
+    options.high_water_mark = 4U * 1024U;
+    constexpr std::size_t kPayloadSize = 256U * 1024U;
+    constexpr int kCommandCount = 40;
+    auto executed = std::make_shared<std::atomic<std::size_t>>(0);
+    ASSERT_TRUE(StartServer(
+        [executed, kPayloadSize] {
+          return std::unique_ptr<SessionHandler>(
+              std::make_unique<LargeResponseSession>(
+                  kPayloadSize, executed, 1));
+        },
+        nullptr, options));
+
+    const int fd = ConnectTo(server_->Port(), 4 * 1024);
+    ASSERT_GE(fd, 0);
+    std::string burst;
+    for (int index = 0; index < kCommandCount; ++index) {
+      burst += MakeEchoCommand(index);
+    }
+    ASSERT_TRUE(WriteAll(fd, burst));
+    ASSERT_TRUE(WaitUntil(
+        [&] { return server_->HighWaterMarkEventCount() >= 1U; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    server_->Stop();
+    EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+    EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+    ::close(fd);
   }
 
   te::net::EventLoopThread frontend_thread_;
@@ -1056,6 +1204,125 @@ TEST_F(TeNetProxyServerTest, StopAndStartRejectLoopThreadCalls) {
   EXPECT_THROW(std::rethrow_exception(backend_error), std::logic_error);
 
   EXPECT_NO_THROW(server_->Stop());
+}
+
+TEST_F(TeNetProxyServerTest,
+       SlowReaderTriggersHysteresisBackpressureAndResumesInOrder) {
+  RunSlowReaderBackpressureRoundTrip(TeNetProxyServerOptions{});
+}
+
+TEST_F(TeNetProxyServerTest,
+       SlowReaderBackpressureResumesWithMultipleIoThreads) {
+  TeNetProxyServerOptions options;
+  options.io_threads = 2;
+  RunSlowReaderBackpressureRoundTrip(options);
+}
+
+TEST_F(TeNetProxyServerTest,
+       BackpressuredConnectionDoesNotBlockHealthyClient) {
+  TeNetProxyServerOptions options;
+  options.high_water_mark = 4U * 1024U;
+  constexpr std::size_t kPayloadSize = 256U * 1024U;
+  constexpr int kCommandCount = 40;
+  auto executed = std::make_shared<std::atomic<std::size_t>>(0);
+  ASSERT_TRUE(StartServer(
+      [executed, kPayloadSize] {
+        return std::unique_ptr<SessionHandler>(
+            std::make_unique<LargeResponseSession>(
+                kPayloadSize, executed, 1));
+      },
+      nullptr, options));
+
+  const int slow_fd = ConnectTo(server_->Port(), 4 * 1024);
+  ASSERT_GE(slow_fd, 0);
+  std::string burst;
+  for (int index = 0; index < kCommandCount; ++index) {
+    burst += MakeEchoCommand(index);
+  }
+  ASSERT_TRUE(WriteAll(slow_fd, burst));
+  ASSERT_TRUE(WaitUntil(
+      [&] { return server_->HighWaterMarkEventCount() >= 1U; }));
+  // 等待慢连接进入稳定背压暂停状态。
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  // 健康连接应不受慢连接背压影响，及时收到完整响应。
+  const int fast_fd = ConnectTo(server_->Port());
+  ASSERT_GE(fast_fd, 0);
+  const std::string expected_fast = MakeLargeReply(7, kPayloadSize);
+  ASSERT_TRUE(WriteAll(fast_fd, MakeEchoCommand(7)));
+  const std::string received_fast =
+      ReadBytes(fast_fd, expected_fast.size());
+  ASSERT_EQ(received_fast.size(), expected_fast.size());
+  EXPECT_EQ(received_fast, expected_fast);
+
+  ::close(slow_fd);
+  ::close(fast_fd);
+  server_->Stop();
+  EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+  EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+}
+
+TEST_F(TeNetProxyServerTest,
+       DisconnectWhileBackpressuredCleansSessionAndInFlight) {
+  TeNetProxyServerOptions options;
+  options.high_water_mark = 4U * 1024U;
+  options.io_threads = 2;
+  constexpr std::size_t kPayloadSize = 256U * 1024U;
+  constexpr int kCommandCount = 40;
+  auto executed = std::make_shared<std::atomic<std::size_t>>(0);
+  ASSERT_TRUE(StartServer(
+      [executed, kPayloadSize] {
+        return std::unique_ptr<SessionHandler>(
+            std::make_unique<LargeResponseSession>(
+                kPayloadSize, executed, 1));
+      },
+      nullptr, options));
+
+  const int fd = ConnectTo(server_->Port(), 4 * 1024);
+  ASSERT_GE(fd, 0);
+  std::string burst;
+  for (int index = 0; index < kCommandCount; ++index) {
+    burst += MakeEchoCommand(index);
+  }
+  ASSERT_TRUE(WriteAll(fd, burst));
+  ASSERT_TRUE(WaitUntil(
+      [&] { return server_->HighWaterMarkEventCount() >= 1U; }));
+  ASSERT_TRUE(WaitUntil(
+      [&] { return server_->ActiveSessionCount() == 1U; }));
+  ASSERT_TRUE(WaitUntil(
+      [&] { return server_->InFlightTaskCount() == 0U; }));
+  // 确认对端骤断发生在背压暂停期间，而非全部命令执行完毕之后。
+  EXPECT_LT(executed->load(std::memory_order_relaxed),
+            static_cast<std::size_t>(kCommandCount));
+
+  // 背压期间对端 RST 骤断，会话与在途任务应干净回收。
+  linger option{};
+  option.l_onoff = 1;
+  option.l_linger = 0;
+  ::setsockopt(fd, SOL_SOCKET, SO_LINGER, &option, sizeof(option));
+  ::close(fd);
+
+  ASSERT_TRUE(WaitUntil(
+      [&] {
+        return server_->ActiveSessionCount() == 0U &&
+               server_->InFlightTaskCount() == 0U;
+      },
+      5000));
+  server_->Stop();
+  EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+  EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+}
+
+TEST_F(TeNetProxyServerTest,
+       StopWhileBackpressuredCompletesWithoutHang) {
+  RunStopWhileBackpressured(TeNetProxyServerOptions{});
+}
+
+TEST_F(TeNetProxyServerTest,
+       StopWhileBackpressuredWithIoThreadsCompletesWithoutHang) {
+  TeNetProxyServerOptions options;
+  options.io_threads = 2;
+  RunStopWhileBackpressured(options);
 }
 
 TEST_F(TeNetProxyServerTest, StartFromFrontendLoopThreadFails) {

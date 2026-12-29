@@ -103,6 +103,8 @@ class TeNetProxyServer::Impl {
   std::size_t ActiveSessionCount() const;
   std::vector<SlowLogEntry> GetSlowLogEntries(std::size_t limit) const;
   std::size_t RejectedConnectionCount() const;
+  std::size_t HighWaterMarkEventCount() const;
+  std::size_t BackpressureResumeCount() const;
 
  private:
   // 前端 EventLoop 存活门：后端回写响应前必须通过它投递，防止裸抓 EventLoop*。
@@ -118,6 +120,12 @@ class TeNetProxyServer::Impl {
       }
     }
 
+    // 仅在存活门仍启用时返回 true，供回调先于一切 this 访问做守卫。
+    bool IsAlive() const {
+      std::lock_guard<std::mutex> lock(mutex);
+      return alive && loop != nullptr;
+    }
+
     // 必须在 frontend_loop 线程调用。
     void Disable() {
       std::lock_guard<std::mutex> lock(mutex);
@@ -125,9 +133,15 @@ class TeNetProxyServer::Impl {
       loop = nullptr;
     }
 
-    std::mutex mutex;
+    mutable std::mutex mutex;
     bool alive = true;
     te::net::EventLoop* loop = nullptr;
+  };
+
+  // 跨线程共享的背压观测计数；回调捕获 shared_ptr 保证停机后依然安全。
+  struct BackpressureStats {
+    std::atomic<std::size_t> high_water_mark_events{0};
+    std::atomic<std::size_t> backpressure_resume_events{0};
   };
 
   // 前端连接会话：由 TcpConnection context 与 server map 共同持有，
@@ -137,6 +151,7 @@ class TeNetProxyServer::Impl {
         : session_id(id), last_active_steady_ms(SteadyNowMs()) {}
 
     std::atomic<bool> closing{false};
+    std::atomic<bool> backpressured{false};
     std::weak_ptr<te::net::TcpConnection> connection;
     const std::uint64_t session_id;
     // 最近活跃时间（单调时钟毫秒），建连与每次收到消息时更新。
@@ -166,6 +181,9 @@ class TeNetProxyServer::Impl {
     // 通过前端存活门回写响应（只捕获 weak_ptr 与响应负载）。
     void SendResponse(const RespValue& response);
 
+    // 背压解除后在 backend_loop 线程恢复未完成的排空。
+    void ResumeDrain();
+
     void StartDrain();
     void FinishDrain();
 
@@ -178,6 +196,10 @@ class TeNetProxyServer::Impl {
 #endif
 
    private:
+    // 前端会话处于背压时暂停排空；会话失效时视为未背压。
+    static bool IsBackpressured(
+        const std::weak_ptr<FrontendSession>& frontend_session);
+
     std::uint64_t session_id_;
     std::weak_ptr<FrontendSession> frontend_session_;
     std::weak_ptr<LoopAlive> frontend_alive_;
@@ -202,6 +224,8 @@ class TeNetProxyServer::Impl {
       std::weak_ptr<FrontendSession> weak_session);
   void HandleBackendDisconnected(std::uint64_t session_id);
   void DispatchCommand(std::uint64_t session_id, RespValue command);
+  void HandleBackendResume(std::uint64_t session_id,
+                           std::weak_ptr<FrontendSession> weak_session);
 
   void RemoveBackendSession(std::uint64_t session_id);
   void AddInFlightTask();
@@ -218,6 +242,8 @@ class TeNetProxyServer::Impl {
   SessionFactory session_factory_;
   TokenBucketRateLimiter* rate_limiter_;
   std::shared_ptr<LoopAlive> frontend_alive_;
+  std::shared_ptr<BackpressureStats> backpressure_stats_ =
+      std::make_shared<BackpressureStats>();
   SlowLog slow_log_;
 
   // 仅在 frontend_loop 线程创建与析构。
@@ -510,6 +536,16 @@ std::size_t TeNetProxyServer::Impl::RejectedConnectionCount() const {
   return rejected_connections_.load(std::memory_order_relaxed);
 }
 
+std::size_t TeNetProxyServer::Impl::HighWaterMarkEventCount() const {
+  return backpressure_stats_->high_water_mark_events.load(
+      std::memory_order_relaxed);
+}
+
+std::size_t TeNetProxyServer::Impl::BackpressureResumeCount() const {
+  return backpressure_stats_->backpressure_resume_events.load(
+      std::memory_order_relaxed);
+}
+
 void TeNetProxyServer::Impl::HandleConnection(
     const te::net::TcpConnectionPtr& connection) {
   if (!connection->Connected()) {
@@ -527,6 +563,10 @@ void TeNetProxyServer::Impl::HandleConnection(
         had_session = true;
       }
     }
+    connection->SetHighWaterMarkCallback(
+        te::net::HighWaterMarkCallback{}, 0);
+    connection->SetWriteCompleteCallback(
+        te::net::WriteCompleteCallback{});
     connection->SetContext(std::any{});
     if (had_session) {
       // 前端断开只投递事件到后端 Loop，绝不在前端线程析构会话。
@@ -586,7 +626,118 @@ void TeNetProxyServer::Impl::HandleConnection(
       connection->SetContext(std::any{});
     }
     connection->ForceClose();
+    return;
   }
+
+  // 仅在准入成功后注册单连接背压回调；弱引用保证停机/断连后无悬垂捕获。
+  const std::weak_ptr<FrontendSession> weak_session(session);
+  const std::weak_ptr<LoopAlive> weak_alive = frontend_alive_;
+  const std::shared_ptr<BackpressureStats> stats = backpressure_stats_;
+  const std::size_t high_water_mark = options_.high_water_mark;
+
+  // 高水位回调：置位背压并停止读取；陈旧回调通过输出缓冲现状二次校验。
+  connection->SetHighWaterMarkCallback(
+      [weak_session, stats, high_water_mark](
+          const te::net::TcpConnectionPtr& conn, std::size_t) {
+        const std::shared_ptr<FrontendSession> frontend =
+            weak_session.lock();
+        if (!frontend ||
+            frontend->closing.load(std::memory_order_acquire) ||
+            !conn->Connected()) {
+          return;
+        }
+        // 回调异步投递，若输出缓冲已回落低于水位则放弃置位，避免死锁。
+        if (conn->OutputBuffer()->ReadableBytes() < high_water_mark) {
+          return;
+        }
+        if (!frontend->backpressured.exchange(
+                true, std::memory_order_acq_rel)) {
+          stats->high_water_mark_events.fetch_add(
+              1, std::memory_order_relaxed);
+          conn->StopRead();
+        }
+      },
+      high_water_mark);
+
+  // 写完成回调：解除背压，恢复读取、后端排空与前端残留输入解析。
+  connection->SetWriteCompleteCallback(
+      [this, weak_session, weak_alive, stats](
+          const te::net::TcpConnectionPtr& conn) {
+        const std::shared_ptr<FrontendSession> frontend =
+            weak_session.lock();
+        if (!frontend ||
+            frontend->closing.load(std::memory_order_acquire) ||
+            !conn->Connected()) {
+          return;
+        }
+        const std::shared_ptr<LoopAlive> alive = weak_alive.lock();
+        if (!alive || !alive->IsAlive()) {
+          return;
+        }
+        // 回调异步投递，若后续 SendInLoop 已再次填充输出缓冲则放弃提前恢复，
+        // 等待下一轮写空回调再解除背压（此时 IsWriting 仍为 true）。
+        if (conn->OutputBuffer()->ReadableBytes() > 0) {
+          return;
+        }
+        if (!frontend->backpressured.exchange(
+                false, std::memory_order_acq_rel)) {
+          return;
+        }
+        stats->backpressure_resume_events.fetch_add(
+            1, std::memory_order_relaxed);
+        conn->StartRead();
+        const std::uint64_t session_id = frontend->session_id;
+        {
+          std::lock_guard<std::mutex> lock(submit_mutex_);
+          if (!stopping_.load(std::memory_order_acquire) &&
+              !frontend->closing.load(std::memory_order_acquire)) {
+            try {
+              backend_loop_->QueueInLoop(
+                  [this, session_id, weak_session] {
+                    HandleBackendResume(session_id, weak_session);
+                  });
+            } catch (...) {
+              // 入队失败时交由连接关闭路径回收会话。
+            }
+          }
+        }
+        if (conn->InputBuffer()->ReadableBytes() > 0) {
+          const te::net::TcpConnectionPtr conn_copy = conn;
+          const std::weak_ptr<FrontendSession> weak = weak_session;
+          try {
+            conn->GetLoop()->QueueInLoop(
+                [this, weak, weak_alive, conn_copy] {
+                  const std::shared_ptr<LoopAlive> alive_copy =
+                      weak_alive.lock();
+                  if (!alive_copy || !alive_copy->IsAlive()) {
+                    return;
+                  }
+                  const std::shared_ptr<FrontendSession> session =
+                      weak.lock();
+                  if (!session ||
+                      session->closing.load(
+                          std::memory_order_acquire) ||
+                      !conn_copy->Connected()) {
+                    return;
+                  }
+                  if (session->backpressured.load(
+                          std::memory_order_acquire)) {
+                    return;
+                  }
+                  if (conn_copy->InputBuffer()->ReadableBytes() > 0) {
+                    try {
+                      HandleMessage(conn_copy,
+                                    conn_copy->InputBuffer());
+                    } catch (...) {
+                      // 重驱动解析异常不向事件循环抛出。
+                    }
+                  }
+                });
+          } catch (...) {
+            // 入队失败时等待后续可读事件驱动解析。
+          }
+        }
+      });
 }
 
 void TeNetProxyServer::Impl::HandleMessage(
@@ -618,6 +769,10 @@ void TeNetProxyServer::Impl::HandleMessage(
       SteadyNowMs(), std::memory_order_relaxed);
 
   while (input->ReadableBytes() > 0) {
+    // 背压期间暂停解析流水线，未消费字节留在 input 等待恢复重驱动。
+    if (session->backpressured.load(std::memory_order_acquire)) {
+      break;
+    }
     RespValue command;
     std::size_t consumed = 0;
     // 直接在 te::net::Buffer 上做零拷贝视图解析，仅在 kOk 后消费字节。
@@ -764,6 +919,39 @@ void TeNetProxyServer::Impl::DispatchCommand(
   }
 }
 
+void TeNetProxyServer::Impl::HandleBackendResume(
+    std::uint64_t session_id,
+    std::weak_ptr<FrontendSession> weak_session) {
+  if (stopping_.load(std::memory_order_acquire)) {
+    return;
+  }
+  const auto iterator = backend_sessions_.find(session_id);
+  if (iterator == backend_sessions_.end()) {
+    return;
+  }
+  const std::shared_ptr<BackendSession> session = iterator->second;
+  try {
+    session->ResumeDrain();
+  } catch (...) {
+    // 恢复排空异常时关闭会话并按无在途任务回收。
+    session->MarkClosing();
+    if (!session->IsDraining()) {
+      backend_sessions_.erase(session_id);
+    }
+    const std::shared_ptr<LoopAlive> alive = frontend_alive_;
+    if (alive) {
+      alive->Post([weak_session] {
+        if (auto frontend = weak_session.lock()) {
+          frontend->closing.store(true, std::memory_order_release);
+          if (auto connection = frontend->connection.lock()) {
+            connection->ForceClose();
+          }
+        }
+      });
+    }
+  }
+}
+
 void TeNetProxyServer::Impl::RemoveBackendSession(
     std::uint64_t session_id) {
   backend_sessions_.erase(session_id);
@@ -849,6 +1037,23 @@ bool TeNetProxyServer::Impl::BackendSession::IsDraining() const {
 #endif
 }
 
+bool TeNetProxyServer::Impl::BackendSession::IsBackpressured(
+    const std::weak_ptr<FrontendSession>& frontend_session) {
+  if (const std::shared_ptr<FrontendSession> frontend =
+          frontend_session.lock()) {
+    return frontend->backpressured.load(std::memory_order_acquire);
+  }
+  return false;
+}
+
+void TeNetProxyServer::Impl::BackendSession::ResumeDrain() {
+  if (closing_ || commands_.empty() ||
+      IsBackpressured(frontend_session_)) {
+    return;
+  }
+  StartDrain();
+}
+
 void TeNetProxyServer::Impl::BackendSession::SendResponse(
     const RespValue& response) {
   raftkv::Buffer buffer;
@@ -916,6 +1121,10 @@ Task<void> TeNetProxyServer::Impl::BackendSession::Drain(
   } guard{self.get()};
 
   while (!self->closing_ && !self->commands_.empty()) {
+    // 背压期间保留 commands_ 中的待执行命令并退出本轮排空。
+    if (IsBackpressured(self->frontend_session_)) {
+      break;
+    }
     RespValue command = std::move(self->commands_.front());
     self->commands_.pop_front();
     RespValue response;
@@ -970,7 +1179,9 @@ Task<void> TeNetProxyServer::Impl::BackendSession::Drain(
   self->draining_ = false;
   if (self->closing_) {
     self->owner_->RemoveBackendSession(self->session_id_);
-  } else if (!self->commands_.empty()) {
+  } else if (!self->commands_.empty() &&
+             !IsBackpressured(self->frontend_session_)) {
+    // 仅在非背压时续跑，避免背压期间自旋重派生 Drain。
     self->StartDrain();
   }
   self->owner_->RemoveInFlightTask();
@@ -1024,6 +1235,10 @@ void TeNetProxyServer::Impl::BackendSession::StartDrain() {
 
 Task<void> TeNetProxyServer::Impl::BackendSession::Drain() {
   while (!closing_ && !commands_.empty()) {
+    // 背压期间保留 commands_ 中的待执行命令并退出本轮排空。
+    if (IsBackpressured(frontend_session_)) {
+      break;
+    }
     RespValue command = std::move(commands_.front());
     commands_.pop_front();
     RespValue response;
@@ -1099,7 +1314,9 @@ void TeNetProxyServer::Impl::BackendSession::FinishDrain() {
     owner_->RemoveBackendSession(session_id_);
     return;
   }
-  if (!commands_.empty()) {
+  if (!commands_.empty() &&
+      !IsBackpressured(frontend_session_)) {
+    // 仅在非背压时续跑；背压解除后由 HandleBackendResume 驱动。
     try {
       StartDrain();
     } catch (...) {
@@ -1149,6 +1366,14 @@ std::vector<SlowLogEntry> TeNetProxyServer::GetSlowLogEntries(
 
 std::size_t TeNetProxyServer::RejectedConnectionCount() const {
   return impl_->RejectedConnectionCount();
+}
+
+std::size_t TeNetProxyServer::HighWaterMarkEventCount() const {
+  return impl_->HighWaterMarkEventCount();
+}
+
+std::size_t TeNetProxyServer::BackpressureResumeCount() const {
+  return impl_->BackpressureResumeCount();
 }
 
 }  // namespace raftproxy
