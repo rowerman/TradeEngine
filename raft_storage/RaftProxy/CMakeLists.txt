@@ -604,6 +604,32 @@ endif()
 add_test(NAME resp_parser_test COMMAND resp_parser_test)
 set_tests_properties(resp_parser_test PROPERTIES TIMEOUT 15)
 
+add_library(raftproxy_query STATIC
+  src/query/kvql_parser.cc
+)
+target_include_directories(raftproxy_query PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_link_libraries(raftproxy_query PUBLIC
+  raftproxy_options
+  raftproxy_dependencies
+)
+
+add_executable(kvql_parser_test tests/unit/kvql_parser_test.cc)
+target_link_libraries(kvql_parser_test PRIVATE
+  raftproxy_query
+  GTest::gtest_main
+)
+
+if(RAFTPROXY_TSAN_TEST_LAUNCHER)
+  set_property(TARGET kvql_parser_test PROPERTY
+    CROSSCOMPILING_EMULATOR "${RAFTPROXY_TSAN_TEST_LAUNCHER}"
+  )
+endif()
+
+add_test(NAME kvql_parser_test COMMAND kvql_parser_test)
+set_tests_properties(kvql_parser_test PROPERTIES TIMEOUT 15)
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/txn/mvcc_codec.cc")
   add_library(raftproxy_txn STATIC
     src/txn/mvcc_codec.cc

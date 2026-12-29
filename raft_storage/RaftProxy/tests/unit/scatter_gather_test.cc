@@ -404,6 +404,49 @@ struct BackendScanPagesSummary {
   bool exception = false;
 };
 
+struct ScanEntriesSummary {
+  std::optional<StatusOr<std::vector<KvKeyValue>>> result;
+  bool exception = false;
+};
+
+struct DoubleScanEntriesSummary {
+  std::optional<StatusOr<std::vector<KvKeyValue>>> first;
+  std::optional<StatusOr<std::vector<KvKeyValue>>> second;
+  bool exception = false;
+};
+
+Task<void> RunScanEntries(
+    raftkv::EventLoop* loop,
+    ScatterGather* scatter,
+    std::string start,
+    std::string end,
+    std::size_t limit,
+    ScanEntriesSummary* summary) {
+  try {
+    summary->result.emplace(
+        co_await scatter->ExecuteScanEntries(start, end, limit));
+  } catch (...) {
+    summary->exception = true;
+  }
+  loop->Quit();
+}
+
+Task<void> RunTwoScanEntries(
+    raftkv::EventLoop* loop,
+    ScatterGather* scatter,
+    DoubleScanEntriesSummary* summary) {
+  try {
+    summary->first.emplace(
+        co_await scatter->ExecuteScanEntries(
+            "g005", "s005", 1000));
+    summary->second.emplace(
+        co_await scatter->ExecuteScanEntries("", "", 17));
+  } catch (...) {
+    summary->exception = true;
+  }
+  loop->Quit();
+}
+
 Task<void> RunBackendScanPages(
     raftkv::EventLoop* loop,
     KvBackendClient* backend,
@@ -645,6 +688,293 @@ TEST(ScatterGatherTest, RejectsInvalidScanArguments) {
   ASSERT_FALSE(zero_limit.exception);
   ASSERT_TRUE(zero_limit.result.has_value());
   EXPECT_EQ(zero_limit.result->type, RespType::kError);
+}
+
+TEST(ScatterGatherTest, ScanEntriesReturnsKeysAndValuesAcrossFiveRegions) {
+  raftkv::EventLoop loop;
+  FiveShardCluster cluster(&loop);
+  ASSERT_TRUE(cluster.Start());
+  PopulateCluster(&cluster);
+
+  PdClient pd_client(
+      &loop, MakePdOptions(Endpoint(cluster.pd_port())));
+  RegionCache cache(&loop, &pd_client);
+  KvBackendClient backend(&loop, &cache, MakeBackendOptions());
+  ScatterGather scatter(&backend);
+
+  ScanEntriesSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunScanEntries(&loop, &scatter, "", "", 1000, &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_TRUE(summary.result.has_value());
+  ASSERT_TRUE(summary.result->ok());
+  const std::vector<KvKeyValue>& entries =
+      summary.result->value();
+  const std::vector<std::string> expected = AllKeys();
+  ASSERT_EQ(entries.size(), expected.size());
+  for (std::size_t index = 0; index < expected.size(); ++index) {
+    EXPECT_EQ(entries[index].key, expected[index]);
+    EXPECT_EQ(entries[index].value, ValueFor(expected[index]));
+  }
+}
+
+TEST(ScatterGatherTest, ScanEntriesHonorsRangeAndLimit) {
+  raftkv::EventLoop loop;
+  FiveShardCluster cluster(&loop);
+  ASSERT_TRUE(cluster.Start());
+  PopulateCluster(&cluster);
+
+  PdClient pd_client(
+      &loop, MakePdOptions(Endpoint(cluster.pd_port())));
+  RegionCache cache(&loop, &pd_client);
+  KvBackendClient backend(&loop, &cache, MakeBackendOptions());
+  ScatterGather scatter(&backend);
+
+  DoubleScanEntriesSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop, RunTwoScanEntries(&loop, &scatter, &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_TRUE(summary.first.has_value());
+  ASSERT_TRUE(summary.first->ok());
+  const std::vector<KvKeyValue>& ranged = summary.first->value();
+  std::vector<std::string> expected;
+  for (const std::string& key : AllKeys()) {
+    if (key >= "g005" && key < "s005") {
+      expected.push_back(key);
+    }
+  }
+  ASSERT_EQ(ranged.size(), expected.size());
+  for (std::size_t index = 0; index < expected.size(); ++index) {
+    EXPECT_EQ(ranged[index].key, expected[index]);
+    EXPECT_EQ(ranged[index].value, ValueFor(expected[index]));
+  }
+
+  ASSERT_TRUE(summary.second.has_value());
+  ASSERT_TRUE(summary.second->ok());
+  const std::vector<KvKeyValue>& limited = summary.second->value();
+  ASSERT_EQ(limited.size(), 17U);
+  EXPECT_EQ(limited.front().key, "a000");
+  EXPECT_EQ(limited.front().value, ValueFor("a000"));
+  EXPECT_EQ(limited.back().key, "a016");
+  EXPECT_EQ(limited.back().value, ValueFor("a016"));
+}
+
+TEST(ScatterGatherTest, ScanEntriesRejectsInvalidArguments) {
+  raftkv::EventLoop loop;
+  FiveShardCluster cluster(&loop);
+  ASSERT_TRUE(cluster.Start());
+
+  PdClient pd_client(
+      &loop, MakePdOptions(Endpoint(cluster.pd_port())));
+  RegionCache cache(&loop, &pd_client);
+  KvBackendClient backend(&loop, &cache, MakeBackendOptions());
+  ScatterGather scatter(&backend);
+
+  auto expect_invalid =
+      [&loop, &scatter](std::string start, std::string end,
+                        std::size_t limit) {
+        ScanEntriesSummary summary;
+        bool timed_out = false;
+        StartDriver(
+            &loop,
+            RunScanEntries(&loop, &scatter, std::move(start),
+                           std::move(end), limit, &summary),
+            &timed_out);
+        EXPECT_FALSE(timed_out);
+        EXPECT_FALSE(summary.exception);
+        EXPECT_TRUE(summary.result.has_value());
+        if (summary.result.has_value()) {
+          EXPECT_FALSE(summary.result->ok());
+          EXPECT_EQ(summary.result->status().code(),
+                    raftkv::Code::kInvalidArgument);
+        }
+      };
+
+  expect_invalid("", "", 0);
+  expect_invalid("z", "a", 10);
+  expect_invalid("g005", "g005", 10);
+}
+
+TEST(ScatterGatherTest, ScanEntriesAdvancesAcrossEmptyRegions) {
+  // 合法空结果区间：空 Region 内查询返回空结果且只访问一次。
+  {
+    raftkv::EventLoop loop;
+    FiveShardCluster cluster(&loop);
+    ASSERT_TRUE(cluster.Start());
+
+    PdClient pd_client(
+        &loop, MakePdOptions(Endpoint(cluster.pd_port())));
+    RegionCache cache(&loop, &pd_client);
+    KvBackendClient backend(
+        &loop, &cache, MakeBackendOptions());
+    ScatterGather scatter(&backend);
+
+    ScanEntriesSummary empty_range;
+    bool timed_out = false;
+    StartDriver(
+        &loop,
+        RunScanEntries(&loop, &scatter, "g000", "gzzz", 10,
+                       &empty_range),
+        &timed_out);
+    ASSERT_FALSE(timed_out);
+    ASSERT_FALSE(empty_range.exception);
+    ASSERT_TRUE(empty_range.result.has_value());
+    ASSERT_TRUE(empty_range.result->ok());
+    EXPECT_TRUE(empty_range.result->value().empty());
+    ASSERT_EQ(cluster.state(1)->scan_count, 1U);
+  }
+
+  // 跨空 Region：由后端 next_key 逐段推进并命中后续 Region 的 Key。
+  {
+    raftkv::EventLoop loop;
+    FiveShardCluster cluster(&loop);
+    ASSERT_TRUE(cluster.Start());
+    cluster.state(2)->values["m100"] = ValueFor("m100");
+
+    PdClient pd_client(
+        &loop, MakePdOptions(Endpoint(cluster.pd_port())));
+    RegionCache cache(&loop, &pd_client);
+    KvBackendClient backend(
+        &loop, &cache, MakeBackendOptions());
+    ScatterGather scatter(&backend);
+
+    ScanEntriesSummary crossed;
+    bool timed_out = false;
+    StartDriver(
+        &loop,
+        RunScanEntries(&loop, &scatter, "", "", 10, &crossed),
+        &timed_out);
+    ASSERT_FALSE(timed_out);
+    ASSERT_FALSE(crossed.exception);
+    ASSERT_TRUE(crossed.result.has_value());
+    ASSERT_TRUE(crossed.result->ok());
+    const std::vector<KvKeyValue>& entries =
+        crossed.result->value();
+    ASSERT_EQ(entries.size(), 1U);
+    EXPECT_EQ(entries[0].key, "m100");
+    EXPECT_EQ(entries[0].value, ValueFor("m100"));
+    for (std::size_t shard = 0; shard < kShardCount; ++shard) {
+      EXPECT_GE(cluster.state(shard)->scan_count, 1U);
+    }
+  }
+}
+
+TEST(ScatterGatherTest, ScanEntriesRejectsNonAdvancingCursor) {
+  raftkv::EventLoop loop;
+  int fetch_count = 0;
+  ScatterGather scatter(
+      nullptr,
+      [&fetch_count](std::string_view start_key,
+                     std::string_view, std::size_t)
+          -> Task<StatusOr<KvScanResult>> {
+        ++fetch_count;
+        KvScanResult page;
+        page.status = KvResponseStatus::kOk;
+        page.entries.push_back(KvEntry{"a000", "v0"});
+        // 游标未前进：等于当前 cursor。
+        page.next_key = std::string(start_key);
+        co_return page;
+      });
+
+  ScanEntriesSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunScanEntries(&loop, &scatter, "a000", "z", 10, &summary),
+      &timed_out);
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_TRUE(summary.result.has_value());
+  ASSERT_FALSE(summary.result->ok());
+  EXPECT_EQ(summary.result->status().code(),
+            raftkv::Code::kCorruption);
+  EXPECT_EQ(fetch_count, 1);
+}
+
+TEST(ScatterGatherTest, ScanEntriesMapsBackendBusinessStatus) {
+  raftkv::EventLoop loop;
+  struct StatusCase {
+    KvResponseStatus status;
+    raftkv::Code expected;
+  };
+  const std::vector<StatusCase> cases = {
+      {KvResponseStatus::kNotFound, raftkv::Code::kNotFound},
+      {KvResponseStatus::kNotLeader, raftkv::Code::kNotLeader},
+      {KvResponseStatus::kTimeout, raftkv::Code::kTimeout},
+      {KvResponseStatus::kInternal, raftkv::Code::kIOError},
+      {KvResponseStatus::kInvalidArgument,
+       raftkv::Code::kInvalidArgument},
+  };
+  for (const StatusCase& item : cases) {
+    const KvResponseStatus status = item.status;
+    ScatterGather scatter(
+        nullptr,
+        [status](std::string_view, std::string_view, std::size_t)
+            -> Task<StatusOr<KvScanResult>> {
+          KvScanResult page;
+          page.status = status;
+          page.message = "business failure";
+          co_return page;
+        });
+
+    ScanEntriesSummary summary;
+    bool timed_out = false;
+    StartDriver(
+        &loop,
+        RunScanEntries(&loop, &scatter, "a000", "z", 10,
+                       &summary),
+        &timed_out);
+    ASSERT_FALSE(timed_out);
+    ASSERT_FALSE(summary.exception);
+    ASSERT_TRUE(summary.result.has_value());
+    ASSERT_FALSE(summary.result->ok());
+    EXPECT_EQ(summary.result->status().code(), item.expected);
+    EXPECT_EQ(summary.result->status().message(),
+              "business failure");
+  }
+}
+
+TEST(ScatterGatherTest, ScanEntriesStopsAtOutOfRangeNextKey) {
+  raftkv::EventLoop loop;
+  std::vector<std::string> requested_starts;
+  ScatterGather scatter(
+      nullptr,
+      [&requested_starts](std::string_view start_key,
+                          std::string_view, std::size_t)
+          -> Task<StatusOr<KvScanResult>> {
+        requested_starts.emplace_back(start_key);
+        KvScanResult page;
+        page.status = KvResponseStatus::kOk;
+        page.entries.push_back(KvEntry{"a", "1"});
+        // 越界游标：>= end_key。
+        page.next_key = "z";
+        co_return page;
+      });
+
+  ScanEntriesSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunScanEntries(&loop, &scatter, "a", "m", 10, &summary),
+      &timed_out);
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_TRUE(summary.result.has_value());
+  ASSERT_TRUE(summary.result->ok());
+  ASSERT_EQ(summary.result->value().size(), 1U);
+  EXPECT_EQ(summary.result->value()[0].key, "a");
+  EXPECT_EQ(summary.result->value()[0].value, "1");
+  EXPECT_EQ(requested_starts,
+            (std::vector<std::string>{"a"}));
 }
 
 TEST(ScatterGatherTest, RejectsNullBackend) {
