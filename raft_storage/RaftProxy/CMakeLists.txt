@@ -30,6 +30,9 @@ option(RAFTPROXY_ENABLE_TELEMETRY
 option(RAFTPROXY_USE_TE_CORO
   "Use te::coro coroutine library in RaftProxy" OFF
 )
+option(RAFTPROXY_USE_TE_NET
+  "Use te::net frontend TCP server in RaftProxy" OFF
+)
 
 if(ENABLE_ASAN AND ENABLE_TSAN)
   message(FATAL_ERROR "ENABLE_ASAN 与 ENABLE_TSAN 不能同时启用")
@@ -159,6 +162,72 @@ if(RAFTPROXY_USE_TE_CORO AND NOT TARGET te::coro)
   unset(RAFTPROXY_TE_CORO_UBSAN_WAS_DEFINED)
   unset(RAFTPROXY_TE_CORO_TSAN_SAVED)
   unset(RAFTPROXY_TE_CORO_TSAN_WAS_DEFINED)
+endif()
+
+if(RAFTPROXY_USE_TE_NET AND NOT TARGET te::net)
+  set(RAFTPROXY_TE_NET_BUILD_TESTS_WAS_DEFINED FALSE)
+  if(DEFINED TE_NET_BUILD_TESTS)
+    set(RAFTPROXY_TE_NET_BUILD_TESTS_WAS_DEFINED TRUE)
+    set(RAFTPROXY_TE_NET_BUILD_TESTS_SAVED "${TE_NET_BUILD_TESTS}")
+  endif()
+  set(RAFTPROXY_TE_NET_ASAN_WAS_DEFINED FALSE)
+  if(DEFINED TE_NET_ENABLE_ASAN)
+    set(RAFTPROXY_TE_NET_ASAN_WAS_DEFINED TRUE)
+    set(RAFTPROXY_TE_NET_ASAN_SAVED "${TE_NET_ENABLE_ASAN}")
+  endif()
+  set(RAFTPROXY_TE_NET_UBSAN_WAS_DEFINED FALSE)
+  if(DEFINED TE_NET_ENABLE_UBSAN)
+    set(RAFTPROXY_TE_NET_UBSAN_WAS_DEFINED TRUE)
+    set(RAFTPROXY_TE_NET_UBSAN_SAVED "${TE_NET_ENABLE_UBSAN}")
+  endif()
+  set(RAFTPROXY_TE_NET_TSAN_WAS_DEFINED FALSE)
+  if(DEFINED TE_NET_ENABLE_TSAN)
+    set(RAFTPROXY_TE_NET_TSAN_WAS_DEFINED TRUE)
+    set(RAFTPROXY_TE_NET_TSAN_SAVED "${TE_NET_ENABLE_TSAN}")
+  endif()
+
+  set(TE_NET_BUILD_TESTS OFF)
+  if(ENABLE_ASAN)
+    set(TE_NET_ENABLE_ASAN ON)
+    set(TE_NET_ENABLE_UBSAN ON)
+  elseif(ENABLE_TSAN)
+    set(TE_NET_ENABLE_TSAN ON)
+  endif()
+
+  add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../common/net"
+    "${CMAKE_CURRENT_BINARY_DIR}/_deps/te_net"
+    EXCLUDE_FROM_ALL
+  )
+
+  if(RAFTPROXY_TE_NET_BUILD_TESTS_WAS_DEFINED)
+    set(TE_NET_BUILD_TESTS "${RAFTPROXY_TE_NET_BUILD_TESTS_SAVED}")
+  else()
+    unset(TE_NET_BUILD_TESTS)
+  endif()
+  if(RAFTPROXY_TE_NET_ASAN_WAS_DEFINED)
+    set(TE_NET_ENABLE_ASAN "${RAFTPROXY_TE_NET_ASAN_SAVED}")
+  else()
+    unset(TE_NET_ENABLE_ASAN)
+  endif()
+  if(RAFTPROXY_TE_NET_UBSAN_WAS_DEFINED)
+    set(TE_NET_ENABLE_UBSAN "${RAFTPROXY_TE_NET_UBSAN_SAVED}")
+  else()
+    unset(TE_NET_ENABLE_UBSAN)
+  endif()
+  if(RAFTPROXY_TE_NET_TSAN_WAS_DEFINED)
+    set(TE_NET_ENABLE_TSAN "${RAFTPROXY_TE_NET_TSAN_SAVED}")
+  else()
+    unset(TE_NET_ENABLE_TSAN)
+  endif()
+  unset(RAFTPROXY_TE_NET_BUILD_TESTS_SAVED)
+  unset(RAFTPROXY_TE_NET_BUILD_TESTS_WAS_DEFINED)
+  unset(RAFTPROXY_TE_NET_ASAN_SAVED)
+  unset(RAFTPROXY_TE_NET_ASAN_WAS_DEFINED)
+  unset(RAFTPROXY_TE_NET_UBSAN_SAVED)
+  unset(RAFTPROXY_TE_NET_UBSAN_WAS_DEFINED)
+  unset(RAFTPROXY_TE_NET_TSAN_SAVED)
+  unset(RAFTPROXY_TE_NET_TSAN_WAS_DEFINED)
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../RaftKV/CMakeLists.txt")
@@ -296,6 +365,15 @@ if(RAFTPROXY_USE_TE_CORO)
 else()
   target_compile_definitions(raftproxy_options INTERFACE
     RAFTPROXY_USE_TE_CORO=0
+  )
+endif()
+if(RAFTPROXY_USE_TE_NET)
+  target_compile_definitions(raftproxy_options INTERFACE
+    RAFTPROXY_USE_TE_NET=1
+  )
+else()
+  target_compile_definitions(raftproxy_options INTERFACE
+    RAFTPROXY_USE_TE_NET=0
   )
 endif()
 
@@ -756,6 +834,37 @@ target_link_libraries(raftproxy_server PUBLIC
 )
 if(RAFTPROXY_ENABLE_TELEMETRY)
   target_link_libraries(raftproxy_server PRIVATE telemetry::core)
+endif()
+
+if(RAFTPROXY_USE_TE_NET)
+  target_sources(raftproxy_server PRIVATE
+    src/server/te_net_proxy_server.cc
+  )
+  target_link_libraries(raftproxy_server PUBLIC te::net)
+
+  add_executable(te_net_proxy_server_test
+    tests/unit/te_net_proxy_server_test.cc
+  )
+  target_link_libraries(te_net_proxy_server_test PRIVATE
+    raftproxy_server
+    GTest::gtest_main
+  )
+
+  if(RAFTPROXY_TSAN_TEST_LAUNCHER)
+    set_property(TARGET te_net_proxy_server_test PROPERTY
+      CROSSCOMPILING_EMULATOR "${RAFTPROXY_TSAN_TEST_LAUNCHER}"
+    )
+  endif()
+
+  add_test(NAME te_net_proxy_server_test COMMAND te_net_proxy_server_test)
+  set_tests_properties(te_net_proxy_server_test PROPERTIES TIMEOUT 60)
+
+  if(ENABLE_TSAN)
+    set_tests_properties(te_net_proxy_server_test PROPERTIES
+      ENVIRONMENT
+        "TSAN_OPTIONS=suppressions=${RAFTPROXY_TSAN_SUPPRESSIONS}"
+    )
+  endif()
 endif()
 
 add_executable(command_dispatcher_test

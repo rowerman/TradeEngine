@@ -1,0 +1,745 @@
+#include <gtest/gtest.h>
+
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "raftkv/net/event_loop.h"
+#include "raftproxy/coro/executor.h"
+#include "raftproxy/server/rate_limiter.h"
+#include "raftproxy/server/session_handler.h"
+#include "raftproxy/server/te_net_proxy_server.h"
+#include "te/net/event_loop.h"
+#include "te/net/event_loop_thread.h"
+
+namespace raftproxy {
+namespace {
+
+int ConnectTo(uint16_t port) {
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return -1;
+  }
+  timeval timeout{};
+  timeout.tv_sec = 2;
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(port);
+  ::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+  if (::connect(fd, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)) != 0) {
+    ::close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+bool WriteAll(int fd, std::string_view text) {
+  std::size_t written = 0;
+  while (written < text.size()) {
+    const ssize_t count = ::send(
+        fd, text.data() + written, text.size() - written, MSG_NOSIGNAL);
+    if (count <= 0) {
+      return false;
+    }
+    written += static_cast<std::size_t>(count);
+  }
+  return true;
+}
+
+// 读取至多 expected 字节；遇到 EOF/超时提前返回已读内容。
+std::string ReadBytes(int fd, std::size_t expected) {
+  std::string result;
+  result.resize(expected);
+  std::size_t read_bytes = 0;
+  while (read_bytes < expected) {
+    const ssize_t count = ::recv(
+        fd, result.data() + read_bytes, expected - read_bytes, 0);
+    if (count <= 0) {
+      result.resize(read_bytes);
+      break;
+    }
+    read_bytes += static_cast<std::size_t>(count);
+  }
+  return result;
+}
+
+template <typename Predicate>
+bool WaitUntil(Predicate predicate, int timeout_ms = 5000) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (!predicate()) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+// 记录 SessionHandler 生命周期各阶段所在线程，用于归属断言。
+struct ThreadAudit {
+  std::mutex mutex;
+  std::thread::id backend_thread;
+  std::size_t constructed = 0;
+  std::size_t executed = 0;
+  std::size_t destroyed = 0;
+  std::size_t mismatches = 0;
+
+  void Record(std::size_t* counter) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (std::this_thread::get_id() != backend_thread) {
+      ++mismatches;
+    }
+    ++*counter;
+  }
+};
+
+class TestSession final : public SessionHandler {
+ public:
+  explicit TestSession(std::size_t id,
+                       std::shared_ptr<ThreadAudit> audit = nullptr)
+      : id_(id), audit_(std::move(audit)) {
+    if (audit_) {
+      audit_->Record(&audit_->constructed);
+    }
+  }
+
+  ~TestSession() override {
+    if (audit_) {
+      audit_->Record(&audit_->destroyed);
+    }
+  }
+
+  Task<RespValue> Execute(const RespValue& command) override {
+    if (audit_) {
+      audit_->Record(&audit_->executed);
+    }
+    RespValue response;
+    if (command.type == RespType::kArray && !command.elements.empty() &&
+        command.elements[0].text == "ID") {
+      response.type = RespType::kBulkString;
+      response.text = std::to_string(id_);
+    } else if (command.type == RespType::kArray &&
+               command.elements.size() >= 2 &&
+               command.elements[0].text == "ECHO") {
+      response.type = RespType::kBulkString;
+      response.text = command.elements[1].text;
+    } else {
+      response.type = RespType::kSimpleString;
+      response.text = "PONG";
+    }
+    co_return response;
+  }
+
+ private:
+  std::size_t id_;
+  std::shared_ptr<ThreadAudit> audit_;
+};
+
+// 首条命令抛异常，后续命令正常响应。
+class ThrowingSession final : public SessionHandler {
+ public:
+  Task<RespValue> Execute(const RespValue&) override {
+    if (fail_next_.exchange(false, std::memory_order_acq_rel)) {
+      throw std::runtime_error("boom");
+    }
+    RespValue response;
+    response.type = RespType::kSimpleString;
+    response.text = "PONG";
+    co_return response;
+  }
+
+ private:
+  std::atomic<bool> fail_next_{true};
+};
+
+// 在 AsyncEvent 上挂起，直到测试显式放行。
+class SuspendedSession final : public SessionHandler {
+ public:
+  SuspendedSession(std::shared_ptr<AsyncEvent> gate,
+                   std::shared_ptr<std::atomic<bool>> entered,
+                   std::shared_ptr<std::atomic<bool>> finished)
+      : gate_(std::move(gate)),
+        entered_(std::move(entered)),
+        finished_(std::move(finished)) {}
+
+  Task<RespValue> Execute(const RespValue&) override {
+    entered_->store(true, std::memory_order_release);
+    co_await gate_->Wait();
+    finished_->store(true, std::memory_order_release);
+    RespValue response;
+    response.type = RespType::kSimpleString;
+    response.text = "DRAINED";
+    co_return response;
+  }
+
+ private:
+  std::shared_ptr<AsyncEvent> gate_;
+  std::shared_ptr<std::atomic<bool>> entered_;
+  std::shared_ptr<std::atomic<bool>> finished_;
+};
+
+// 独立的双 Loop 测试夹具：先停服务，再停后端，最后停前端。
+class TeNetProxyServerTest : public ::testing::Test {
+ protected:
+  TeNetProxyServerTest() {
+    frontend_loop_ = frontend_thread_.StartLoop();
+    backend_thread_ = std::thread([this] {
+      raftkv::EventLoop loop;
+      {
+        std::lock_guard<std::mutex> lock(backend_mutex_);
+        backend_loop_ = &loop;
+        backend_thread_id_ = std::this_thread::get_id();
+        backend_ready_ = true;
+      }
+      backend_cv_.notify_all();
+      loop.Loop();
+      {
+        std::lock_guard<std::mutex> lock(backend_mutex_);
+        backend_loop_ = nullptr;
+      }
+      backend_cv_.notify_all();
+    });
+    std::unique_lock<std::mutex> lock(backend_mutex_);
+    backend_cv_.wait(lock, [this] { return backend_ready_; });
+  }
+
+  ~TeNetProxyServerTest() override {
+    // 析构顺序：服务四步停机 -> 停后端 Loop -> 停前端 Loop。
+    if (server_) {
+      server_->Stop();
+    }
+    server_.reset();
+    {
+      std::lock_guard<std::mutex> lock(backend_mutex_);
+      if (backend_loop_ != nullptr) {
+        backend_loop_->Quit();
+      }
+    }
+    if (backend_thread_.joinable()) {
+      backend_thread_.join();
+    }
+  }
+
+  bool StartServer(TeNetProxyServer::SessionFactory factory,
+                   TokenBucketRateLimiter* limiter = nullptr,
+                   TeNetProxyServerOptions options = {}) {
+    options.listen_ip = "127.0.0.1";
+    options.port = 0;
+    server_ = std::make_unique<TeNetProxyServer>(
+        frontend_loop_, backend_loop_, std::move(options),
+        std::move(factory), limiter);
+    return server_->Start().ok();
+  }
+
+  // 在 backend_loop 线程同步创建对象（AsyncEvent 等）。
+  template <typename Fn>
+  void RunOnBackend(Fn fn) {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool done = false;
+    backend_loop_->QueueInLoop([&] {
+      fn();
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        done = true;
+        // 持锁通知，避免等待方提前返回并销毁栈上条件变量。
+        cv.notify_all();
+      }
+    });
+    std::unique_lock<std::mutex> lock(mutex);
+    cv.wait(lock, [&done] { return done; });
+  }
+
+  // 在 frontend_loop 线程同步执行 fn。
+  template <typename Fn>
+  void RunOnFrontend(Fn fn) {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool done = false;
+    frontend_loop_->QueueInLoop([&] {
+      fn();
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        done = true;
+        // 持锁通知，避免等待方提前返回并销毁栈上条件变量。
+        cv.notify_all();
+      }
+    });
+    std::unique_lock<std::mutex> lock(mutex);
+    cv.wait(lock, [&done] { return done; });
+  }
+
+  te::net::EventLoopThread frontend_thread_;
+  te::net::EventLoop* frontend_loop_ = nullptr;
+
+  std::thread backend_thread_;
+  std::mutex backend_mutex_;
+  std::condition_variable backend_cv_;
+  bool backend_ready_ = false;
+  raftkv::EventLoop* backend_loop_ = nullptr;
+  std::thread::id backend_thread_id_;
+
+  std::unique_ptr<TeNetProxyServer> server_;
+};
+
+constexpr const char* kPing = "*1\r\n$4\r\nPING\r\n";
+constexpr const char* kId = "*1\r\n$2\r\nID\r\n";
+
+TEST_F(TeNetProxyServerTest, HandlesSequentialPipelineSplitAndBinaryPayload) {
+  auto created = std::make_shared<std::atomic<std::size_t>>(0);
+  ASSERT_TRUE(StartServer([created] {
+    const std::size_t id =
+        created->fetch_add(1, std::memory_order_relaxed) + 1;
+    return std::unique_ptr<SessionHandler>(std::make_unique<TestSession>(id));
+  }));
+
+  const int fd = ConnectTo(server_->Port());
+  ASSERT_GE(fd, 0);
+
+  // 多条顺序请求/响应。
+  ASSERT_TRUE(WriteAll(fd, kPing));
+  EXPECT_EQ(ReadBytes(fd, 7), "+PONG\r\n");
+  ASSERT_TRUE(WriteAll(fd, kId));
+  EXPECT_EQ(ReadBytes(fd, 7), "$1\r\n1\r\n");
+
+  // 同包 Pipeline 粘包。
+  const std::string pipeline = std::string(kPing) + kPing + kId;
+  ASSERT_TRUE(WriteAll(fd, pipeline));
+  const std::string expected_pipeline =
+      "+PONG\r\n+PONG\r\n$1\r\n1\r\n";
+  EXPECT_EQ(ReadBytes(fd, expected_pipeline.size()), expected_pipeline);
+
+  // 半包拆包：先发一半，确认无提前响应，再补全。
+  const std::string echo_cmd = "*2\r\n$4\r\nECHO\r\n$5\r\nhello\r\n";
+  const std::string first_half = echo_cmd.substr(0, echo_cmd.size() / 2);
+  const std::string second_half = echo_cmd.substr(echo_cmd.size() / 2);
+  ASSERT_TRUE(WriteAll(fd, first_half));
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  char probe = 0;
+  const ssize_t probe_count = ::recv(fd, &probe, 1, MSG_DONTWAIT);
+  EXPECT_LT(probe_count, 0);
+  ASSERT_TRUE(WriteAll(fd, second_half));
+  EXPECT_EQ(ReadBytes(fd, 11), "$5\r\nhello\r\n");
+
+  // 二进制安全负载（含 \0 与 \r\n）；显式长度避免被 \0 截断。
+  const std::string binary_cmd(
+      "*2\r\n$4\r\nECHO\r\n$5\r\na\0b\r\n\r\n", 25);
+  const std::string binary_expected("$5\r\na\0b\r\n\r\n", 11);
+  ASSERT_TRUE(WriteAll(fd, binary_cmd));
+  EXPECT_EQ(ReadBytes(fd, binary_expected.size()), binary_expected);
+
+  ::close(fd);
+  server_->Stop();
+}
+
+TEST_F(TeNetProxyServerTest, RejectsProtocolErrorAndOversizedBulk) {
+  ASSERT_TRUE(StartServer([] {
+    return std::unique_ptr<SessionHandler>(std::make_unique<TestSession>(1));
+  }));
+
+  const std::string expected_error = "-ERR Protocol error\r\n";
+
+  const int bad_fd = ConnectTo(server_->Port());
+  ASSERT_GE(bad_fd, 0);
+  ASSERT_TRUE(WriteAll(bad_fd, "bad\r\n"));
+  EXPECT_EQ(ReadBytes(bad_fd, expected_error.size()), expected_error);
+  char byte = 0;
+  EXPECT_EQ(::recv(bad_fd, &byte, 1, 0), 0);
+  ::close(bad_fd);
+
+  // 默认 Bulk 上限 16 MiB，16777217 字节应被立即拒绝并关闭连接。
+  const int large_fd = ConnectTo(server_->Port());
+  ASSERT_GE(large_fd, 0);
+  ASSERT_TRUE(WriteAll(large_fd, "$16777217\r\n"));
+  EXPECT_EQ(ReadBytes(large_fd, expected_error.size()), expected_error);
+  EXPECT_EQ(::recv(large_fd, &byte, 1, 0), 0);
+  ::close(large_fd);
+
+  server_->Stop();
+}
+
+TEST_F(TeNetProxyServerTest, SessionHandlerLifetimeRunsOnBackendLoopThread) {
+  auto audit = std::make_shared<ThreadAudit>();
+  audit->backend_thread = backend_thread_id_;
+  auto created = std::make_shared<std::atomic<std::size_t>>(0);
+
+  ASSERT_TRUE(StartServer([audit, created] {
+    const std::size_t id =
+        created->fetch_add(1, std::memory_order_relaxed) + 1;
+    return std::unique_ptr<SessionHandler>(
+        std::make_unique<TestSession>(id, audit));
+  }));
+
+  const int fd = ConnectTo(server_->Port());
+  ASSERT_GE(fd, 0);
+  ASSERT_TRUE(WriteAll(fd, std::string(kPing) + kId));
+  const std::string expected = "+PONG\r\n$1\r\n1\r\n";
+  ASSERT_EQ(ReadBytes(fd, expected.size()), expected);
+  ::close(fd);
+
+  ASSERT_TRUE(WaitUntil([&] {
+    std::lock_guard<std::mutex> lock(audit->mutex);
+    return audit->constructed >= 1 && audit->executed >= 2 &&
+           audit->destroyed >= 1;
+  }));
+
+  server_->Stop();
+
+  std::lock_guard<std::mutex> lock(audit->mutex);
+  EXPECT_EQ(audit->mismatches, 0U);
+  EXPECT_GE(audit->constructed, 1U);
+  EXPECT_GE(audit->executed, 2U);
+  EXPECT_GE(audit->destroyed, 1U);
+}
+
+TEST_F(TeNetProxyServerTest, SurvivesAbruptConnectSendDisconnectStorm) {
+  auto created = std::make_shared<std::atomic<std::size_t>>(0);
+  ASSERT_TRUE(StartServer([created] {
+    const std::size_t id =
+        created->fetch_add(1, std::memory_order_relaxed) + 1;
+    return std::unique_ptr<SessionHandler>(std::make_unique<TestSession>(id));
+  }));
+
+  constexpr int kThreads = 4;
+  constexpr int kConnectionsPerThread = 20;
+  const uint16_t port = server_->Port();
+  std::atomic<bool> connect_failed{false};
+  std::atomic<int> connected_count{0};
+  std::vector<std::thread> workers;
+  workers.reserve(kThreads);
+  for (int thread_index = 0; thread_index < kThreads; ++thread_index) {
+    workers.emplace_back([&, thread_index] {
+      for (int i = 0; i < kConnectionsPerThread; ++i) {
+        const int fd = ConnectTo(port);
+        if (fd < 0) {
+          connect_failed.store(true, std::memory_order_release);
+          continue;
+        }
+        connected_count.fetch_add(1, std::memory_order_relaxed);
+        // 部分连接以 RST 骤断，制造发送与对端关闭竞争。
+        if ((i + thread_index) % 2 == 0) {
+          linger option{};
+          option.l_onoff = 1;
+          option.l_linger = 0;
+          ::setsockopt(fd, SOL_SOCKET, SO_LINGER, &option, sizeof(option));
+        }
+        const std::string batch =
+            std::string(kPing) + kPing + kId + kPing;
+        WriteAll(fd, batch);
+        ::close(fd);
+      }
+    });
+  }
+  for (std::thread& worker : workers) {
+    worker.join();
+  }
+  EXPECT_FALSE(connect_failed.load(std::memory_order_acquire));
+  EXPECT_GE(connected_count.load(std::memory_order_relaxed),
+            kThreads * kConnectionsPerThread);
+
+  ASSERT_TRUE(WaitUntil(
+      [&] {
+        return server_->ActiveSessionCount() == 0 &&
+               server_->InFlightTaskCount() == 0;
+      },
+      8000));
+  EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+  EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+  server_->Stop();
+}
+
+TEST_F(TeNetProxyServerTest, StopDrainsInFlightAsyncCommandAndIsIdempotent) {
+  auto entered = std::make_shared<std::atomic<bool>>(false);
+  auto finished = std::make_shared<std::atomic<bool>>(false);
+  std::shared_ptr<AsyncEvent> gate;
+  RunOnBackend([&] { gate = std::make_shared<AsyncEvent>(backend_loop_); });
+
+  ASSERT_TRUE(StartServer([gate, entered, finished] {
+    return std::unique_ptr<SessionHandler>(std::make_unique<SuspendedSession>(
+        gate, entered, finished));
+  }));
+
+  const int fd = ConnectTo(server_->Port());
+  ASSERT_GE(fd, 0);
+  ASSERT_TRUE(WriteAll(fd, "*1\r\n$4\r\nWAIT\r\n"));
+  ASSERT_TRUE(WaitUntil(
+      [&] { return entered->load(std::memory_order_acquire); }));
+  ASSERT_TRUE(WaitUntil([&] { return server_->InFlightTaskCount() >= 1; }));
+
+  std::atomic<bool> stop_done{false};
+  std::thread stop_thread([&] {
+    server_->Stop();
+    stop_done.store(true, std::memory_order_release);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_FALSE(stop_done.load(std::memory_order_acquire));
+  EXPECT_FALSE(finished->load(std::memory_order_acquire));
+
+  // 放行挂起命令后，Stop 四步排空应全部收尾并返回。
+  gate->Notify();
+  stop_thread.join();
+  EXPECT_TRUE(stop_done.load(std::memory_order_acquire));
+  EXPECT_TRUE(finished->load(std::memory_order_acquire));
+  EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+  EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+
+  // 幂等 Stop。
+  EXPECT_NO_THROW(server_->Stop());
+  ::close(fd);
+}
+
+TEST_F(TeNetProxyServerTest, StopClosesConnectedClientAndCleansSession) {
+  ASSERT_TRUE(StartServer([] {
+    return std::unique_ptr<SessionHandler>(std::make_unique<TestSession>(1));
+  }));
+
+  const int fd = ConnectTo(server_->Port());
+  ASSERT_GE(fd, 0);
+  ASSERT_TRUE(WriteAll(fd, kPing));
+  EXPECT_EQ(ReadBytes(fd, 7), "+PONG\r\n");
+  ASSERT_TRUE(WaitUntil([&] { return server_->ActiveSessionCount() == 1; }));
+
+  server_->Stop();
+  EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+  EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+
+  char byte = 0;
+  EXPECT_LE(::recv(fd, &byte, 1, 0), 0);
+  EXPECT_NO_THROW(server_->Stop());
+  ::close(fd);
+}
+
+TEST_F(TeNetProxyServerTest, AppliesTokenBucketRateLimiter) {
+  TokenBucketRateLimiter limiter(2, 0.0);
+  ASSERT_TRUE(
+      StartServer(
+          [] {
+            return std::unique_ptr<SessionHandler>(
+                std::make_unique<TestSession>(1));
+          },
+          &limiter));
+
+  const int fd = ConnectTo(server_->Port());
+  ASSERT_GE(fd, 0);
+  ASSERT_TRUE(WriteAll(fd, std::string(kPing) + kPing + kPing));
+  const std::string expected =
+      "+PONG\r\n+PONG\r\n-ERR rate limit exceeded\r\n";
+  EXPECT_EQ(ReadBytes(fd, expected.size()), expected);
+  ::close(fd);
+  server_->Stop();
+}
+
+TEST_F(TeNetProxyServerTest, MultiIoThreadsStormAndStopPreservesBackendAffinity) {
+  auto audit = std::make_shared<ThreadAudit>();
+  audit->backend_thread = backend_thread_id_;
+  auto created = std::make_shared<std::atomic<std::size_t>>(0);
+  TeNetProxyServerOptions options;
+  options.io_threads = 2;
+  ASSERT_TRUE(StartServer(
+      [audit, created] {
+        const std::size_t id =
+            created->fetch_add(1, std::memory_order_relaxed) + 1;
+        return std::unique_ptr<SessionHandler>(
+            std::make_unique<TestSession>(id, audit));
+      },
+      nullptr, options));
+
+  constexpr int kThreads = 4;
+  constexpr int kConnectionsPerThread = 12;
+  const uint16_t port = server_->Port();
+  std::atomic<bool> connect_failed{false};
+  std::atomic<int> connected_count{0};
+  std::mutex persistent_mutex;
+  std::vector<int> persistent_fds;
+  std::vector<std::thread> workers;
+  workers.reserve(kThreads);
+  for (int thread_index = 0; thread_index < kThreads; ++thread_index) {
+    workers.emplace_back([&, thread_index] {
+      for (int i = 0; i < kConnectionsPerThread; ++i) {
+        const int fd = ConnectTo(port);
+        if (fd < 0) {
+          connect_failed.store(true, std::memory_order_release);
+          continue;
+        }
+        connected_count.fetch_add(1, std::memory_order_relaxed);
+        if (i == kConnectionsPerThread - 1) {
+          // 保留连接等待停机阶段统一关闭与排空。
+          if (WriteAll(fd, kPing) && ReadBytes(fd, 7) == "+PONG\r\n") {
+            std::lock_guard<std::mutex> lock(persistent_mutex);
+            persistent_fds.push_back(fd);
+          } else {
+            ::close(fd);
+          }
+          continue;
+        }
+        if ((i + thread_index) % 2 == 0) {
+          linger option{};
+          option.l_onoff = 1;
+          option.l_linger = 0;
+          ::setsockopt(fd, SOL_SOCKET, SO_LINGER, &option,
+                       sizeof(option));
+        }
+        const std::string batch =
+            std::string(kPing) + kPing + kId + kPing;
+        WriteAll(fd, batch);
+        ::close(fd);
+      }
+    });
+  }
+  for (std::thread& worker : workers) {
+    worker.join();
+  }
+  EXPECT_FALSE(connect_failed.load(std::memory_order_acquire));
+  EXPECT_GE(connected_count.load(std::memory_order_relaxed),
+            kThreads * kConnectionsPerThread);
+  {
+    std::lock_guard<std::mutex> lock(persistent_mutex);
+    EXPECT_EQ(persistent_fds.size(), static_cast<std::size_t>(kThreads));
+  }
+
+  server_->Stop();
+  {
+    std::lock_guard<std::mutex> lock(persistent_mutex);
+    for (int fd : persistent_fds) {
+      ::close(fd);
+    }
+  }
+  EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+  EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+
+  std::lock_guard<std::mutex> lock(audit->mutex);
+  EXPECT_EQ(audit->mismatches, 0U);
+  EXPECT_GE(audit->constructed, 1U);
+  EXPECT_EQ(audit->constructed, audit->destroyed);
+}
+
+TEST_F(TeNetProxyServerTest, SessionFactoryFailureClosesConnectionWithoutLeak) {
+  auto attempt = std::make_shared<std::atomic<int>>(0);
+  ASSERT_TRUE(StartServer([attempt]() -> std::unique_ptr<SessionHandler> {
+    const int index = attempt->fetch_add(1, std::memory_order_relaxed);
+    if (index % 2 == 0) {
+      return nullptr;
+    }
+    throw std::runtime_error("factory boom");
+  }));
+
+  for (int i = 0; i < 2; ++i) {
+    const int fd = ConnectTo(server_->Port());
+    ASSERT_GE(fd, 0);
+    static_cast<void>(WriteAll(fd, kPing));
+    char byte = 0;
+    EXPECT_LE(::recv(fd, &byte, 1, 0), 0);
+    ::close(fd);
+  }
+  ASSERT_TRUE(WaitUntil([&] {
+    return server_->ActiveSessionCount() == 0 &&
+           server_->InFlightTaskCount() == 0;
+  }));
+  EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+  EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+  EXPECT_NO_THROW(server_->Stop());
+  EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+  EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+}
+
+TEST_F(TeNetProxyServerTest, HandlerExecuteExceptionReturnsErrorAndKeepsServing) {
+  ASSERT_TRUE(StartServer([] {
+    return std::unique_ptr<SessionHandler>(
+        std::make_unique<ThrowingSession>());
+  }));
+
+  const int fd = ConnectTo(server_->Port());
+  ASSERT_GE(fd, 0);
+  ASSERT_TRUE(WriteAll(fd, kPing));
+  const std::string expected_error =
+      "-ERR session execution failed: boom\r\n";
+  EXPECT_EQ(ReadBytes(fd, expected_error.size()), expected_error);
+  ASSERT_TRUE(WriteAll(fd, kPing));
+  EXPECT_EQ(ReadBytes(fd, 7), "+PONG\r\n");
+  ::close(fd);
+
+  ASSERT_TRUE(WaitUntil([&] {
+    return server_->ActiveSessionCount() == 0 &&
+           server_->InFlightTaskCount() == 0;
+  }));
+  EXPECT_NO_THROW(server_->Stop());
+  EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+}
+
+TEST_F(TeNetProxyServerTest, StopBeforeStartIsIdempotent) {
+  server_ = std::make_unique<TeNetProxyServer>(
+      frontend_loop_, backend_loop_, TeNetProxyServerOptions{},
+      [] {
+        return std::unique_ptr<SessionHandler>(
+            std::make_unique<TestSession>(1));
+      });
+  EXPECT_NO_THROW(server_->Stop());
+  EXPECT_NO_THROW(server_->Stop());
+  EXPECT_EQ(server_->ActiveSessionCount(), 0U);
+  EXPECT_EQ(server_->InFlightTaskCount(), 0U);
+}
+
+TEST_F(TeNetProxyServerTest, StopAndStartRejectLoopThreadCalls) {
+  ASSERT_TRUE(StartServer([] {
+    return std::unique_ptr<SessionHandler>(std::make_unique<TestSession>(1));
+  }));
+
+  std::exception_ptr frontend_error;
+  RunOnFrontend([&] {
+    try {
+      server_->Stop();
+    } catch (...) {
+      frontend_error = std::current_exception();
+    }
+  });
+  ASSERT_NE(frontend_error, nullptr);
+  EXPECT_THROW(std::rethrow_exception(frontend_error), std::logic_error);
+
+  std::exception_ptr backend_error;
+  RunOnBackend([&] {
+    try {
+      server_->Stop();
+    } catch (...) {
+      backend_error = std::current_exception();
+    }
+  });
+  ASSERT_NE(backend_error, nullptr);
+  EXPECT_THROW(std::rethrow_exception(backend_error), std::logic_error);
+
+  EXPECT_NO_THROW(server_->Stop());
+}
+
+TEST_F(TeNetProxyServerTest, StartFromFrontendLoopThreadFails) {
+  server_ = std::make_unique<TeNetProxyServer>(
+      frontend_loop_, backend_loop_, TeNetProxyServerOptions{},
+      [] {
+        return std::unique_ptr<SessionHandler>(
+            std::make_unique<TestSession>(1));
+      });
+
+  raftkv::Status status = raftkv::Status::OK();
+  RunOnFrontend([&] { status = server_->Start(); });
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.code(), raftkv::Code::kInvalidArgument);
+}
+
+}  // namespace
+}  // namespace raftproxy
