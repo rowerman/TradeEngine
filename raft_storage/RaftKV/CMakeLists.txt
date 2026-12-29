@@ -496,6 +496,12 @@ target_link_libraries(ts_block_test PRIVATE
   GTest::gtest_main
 )
 
+add_executable(ts_storage_bench tests/ts_storage_bench.cc)
+target_link_libraries(ts_storage_bench PRIVATE
+  raftkv_storage
+)
+add_test(NAME ts_storage_bench_help COMMAND ts_storage_bench --help)
+
 add_executable(raft_log_test tests/raft_log_test.cc)
 target_link_libraries(raft_log_test PRIVATE
   raftkv_raft
@@ -687,6 +693,9 @@ if(RAFTKV_TSAN_TEST_LAUNCHER)
     "${RAFTKV_TSAN_TEST_LAUNCHER}"
   )
   set_property(TARGET ts_block_test PROPERTY CROSSCOMPILING_EMULATOR
+    "${RAFTKV_TSAN_TEST_LAUNCHER}"
+  )
+  set_property(TARGET ts_storage_bench PROPERTY CROSSCOMPILING_EMULATOR
     "${RAFTKV_TSAN_TEST_LAUNCHER}"
   )
   set_property(TARGET raft_log_test PROPERTY CROSSCOMPILING_EMULATOR
