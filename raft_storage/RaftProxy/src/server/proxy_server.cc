@@ -1,6 +1,8 @@
 #include "raftproxy/server/proxy_server.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <condition_variable>
 #include <coroutine>
 #include <cstddef>
@@ -14,6 +16,7 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "raftkv/net/buffer.h"
 #include "raftkv/common/slice.h"
@@ -115,6 +118,60 @@ class ProxyServer::Impl {
 
   uint16_t Port() const { return tcp_server_.Port(); }
 
+  std::vector<ClientSessionSummary> GetClientSummaries() const {
+    std::vector<ClientSessionSummary> summaries;
+    {
+      // 持锁期间只做轻量值拷贝，避免暴露会话对象。
+      std::lock_guard<std::mutex> lock(sessions_mutex_);
+      summaries.reserve(sessions_.size());
+      for (const auto& entry : sessions_) {
+        summaries.push_back(entry.second->SnapshotSummary());
+      }
+    }
+    std::sort(
+        summaries.begin(), summaries.end(),
+        [](const ClientSessionSummary& left,
+           const ClientSessionSummary& right) {
+          return left.id < right.id;
+        });
+    return summaries;
+  }
+
+  std::string FormatClientList() const {
+    const std::vector<ClientSessionSummary> summaries =
+        GetClientSummaries();
+    std::string output;
+    for (const ClientSessionSummary& summary : summaries) {
+      // 替换名称中的空白与换行，保证每行一个连接。
+      std::string safe_name = summary.name;
+      for (char& character : safe_name) {
+        if (std::isspace(static_cast<unsigned char>(character)) != 0) {
+          character = '_';
+        }
+      }
+      output += "id=" + std::to_string(summary.id) +
+                " name=" + safe_name +
+                " cmds=" +
+                std::to_string(summary.commands_processed) + "\n";
+    }
+    return output;
+  }
+
+  std::string FormatInfo() const {
+    std::size_t connected_clients = 0;
+    {
+      std::lock_guard<std::mutex> lock(sessions_mutex_);
+      connected_clients = sessions_.size();
+    }
+    return "# Server\r\nraftproxy_version:0.1.0\r\n"
+           "# Clients\r\nconnected_clients:" +
+           std::to_string(connected_clients) +
+           "\r\n# Stats\r\ntotal_commands_processed:" +
+           std::to_string(
+               total_commands_processed_.load(std::memory_order_relaxed)) +
+           "\r\n";
+  }
+
 #if RAFTPROXY_ENABLE_TELEMETRY
   void SetMetricsRegistry(
       telemetry::MetricsRegistry* metrics,
@@ -139,18 +196,28 @@ class ProxyServer::Impl {
         raftkv::TcpConnectionPtr connection,
         std::unique_ptr<SessionHandler> handler,
         TokenBucketRateLimiter* rate_limiter,
-#if RAFTPROXY_ENABLE_TELEMETRY || RAFTPROXY_USE_TE_CORO
         Impl* owner,
-#endif
+        std::uint64_t session_id,
+        std::string session_name,
         std::function<void()> remove_callback)
         : loop_(loop),
           connection_(std::move(connection)),
           handler_(std::move(handler)),
           rate_limiter_(rate_limiter),
-#if RAFTPROXY_ENABLE_TELEMETRY || RAFTPROXY_USE_TE_CORO
           owner_(owner),
-#endif
+          id_(session_id),
+          name_(std::move(session_name)),
           remove_callback_(std::move(remove_callback)) {}
+
+    // 生成会话只读摘要，供诊断命令跨线程读取。
+    ClientSessionSummary SnapshotSummary() const {
+      ClientSessionSummary summary;
+      summary.id = id_;
+      summary.name = name_;
+      summary.commands_processed =
+          commands_processed_.load(std::memory_order_relaxed);
+      return summary;
+    }
 
     void OnMessage(raftkv::Buffer* input) {
       if (closing_) {
@@ -326,6 +393,7 @@ class ProxyServer::Impl {
              !self->commands_.empty()) {
         RespValue command = std::move(self->commands_.front());
         self->commands_.pop_front();
+        self->RecordCommandProcessed();
 
         RespValue response;
 #if RAFTPROXY_ENABLE_TELEMETRY
@@ -370,6 +438,7 @@ class ProxyServer::Impl {
              !commands_.empty()) {
         RespValue command = std::move(commands_.front());
         commands_.pop_front();
+        RecordCommandProcessed();
 
         RespValue response;
 #if RAFTPROXY_ENABLE_TELEMETRY
@@ -412,6 +481,13 @@ class ProxyServer::Impl {
     }
 #endif
 
+    void RecordCommandProcessed() {
+      // 统计出队待处理命令数，包含被限流与执行失败的命令。
+      commands_processed_.fetch_add(1, std::memory_order_relaxed);
+      owner_->total_commands_processed_.fetch_add(
+          1, std::memory_order_relaxed);
+    }
+
     void RemoveSession() {
       if (remove_callback_) {
         auto callback = std::move(remove_callback_);
@@ -430,9 +506,10 @@ class ProxyServer::Impl {
     raftkv::TcpConnectionPtr connection_;
     std::unique_ptr<SessionHandler> handler_;
     TokenBucketRateLimiter* rate_limiter_;
-#if RAFTPROXY_ENABLE_TELEMETRY || RAFTPROXY_USE_TE_CORO
     Impl* owner_;
-#endif
+    std::uint64_t id_ = 0;
+    std::string name_;
+    std::atomic<std::uint64_t> commands_processed_{0};
     std::function<void()> remove_callback_;
     std::deque<RespValue> commands_;
 #if RAFTPROXY_USE_TE_CORO
@@ -477,11 +554,11 @@ class ProxyServer::Impl {
     }
 
     const std::string connection_name = connection->Name();
+    const std::uint64_t session_id =
+        next_session_id_.fetch_add(1, std::memory_order_relaxed);
     auto session = std::make_shared<ConnectionState>(
-        loop_, connection, std::move(handler), rate_limiter_,
-#if RAFTPROXY_ENABLE_TELEMETRY || RAFTPROXY_USE_TE_CORO
-        this,
-#endif
+        loop_, connection, std::move(handler), rate_limiter_, this,
+        session_id, connection_name,
         [this, connection_name] {
           std::lock_guard<std::mutex> lock(sessions_mutex_);
           sessions_.erase(connection_name);
@@ -567,8 +644,10 @@ class ProxyServer::Impl {
   telemetry::MetricsRegistry* metrics_ = nullptr;
   std::atomic<std::uint64_t> inflight_commands_{0};
 #endif
-  std::mutex sessions_mutex_;
+  mutable std::mutex sessions_mutex_;
   SessionMap sessions_;
+  std::atomic<std::uint64_t> next_session_id_{1};
+  std::atomic<std::uint64_t> total_commands_processed_{0};
 #if RAFTPROXY_USE_TE_CORO
   te::coro::AsyncScope drain_scope_;
   te::coro::AsyncScope shutdown_scope_;
@@ -611,6 +690,19 @@ void ProxyServer::RequestStop() {
 
 uint16_t ProxyServer::Port() const {
   return impl_->Port();
+}
+
+std::vector<ClientSessionSummary> ProxyServer::GetClientSummaries()
+    const {
+  return impl_->GetClientSummaries();
+}
+
+std::string ProxyServer::FormatClientList() const {
+  return impl_->FormatClientList();
+}
+
+std::string ProxyServer::FormatInfo() const {
+  return impl_->FormatInfo();
 }
 
 }  // namespace raftproxy

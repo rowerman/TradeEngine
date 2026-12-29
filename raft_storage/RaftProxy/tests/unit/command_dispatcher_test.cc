@@ -351,6 +351,20 @@ void StartDriver(raftkv::EventLoop* loop,
   loop->Loop();
 }
 
+// 仅用于诊断命令测试，不访问真实后端。
+struct DiagnosticFixture {
+  explicit DiagnosticFixture(raftkv::EventLoop* loop)
+      : pd_client(loop, MakePdOptions("127.0.0.1:1")),
+        cache(loop, &pd_client),
+        backend(loop, &cache, MakeBackendOptions()),
+        dispatcher(&backend) {}
+
+  PdClient pd_client;
+  RegionCache cache;
+  KvBackendClient backend;
+  CommandDispatcher dispatcher;
+};
+
 TEST(CommandDispatcherTest, RoutesSetGetAcrossThreeShards) {
   raftkv::EventLoop loop;
   ThreeShardCluster cluster(&loop);
@@ -584,6 +598,296 @@ TEST(CommandDispatcherTest, DispatchesMGetMSetAndScan) {
       "*2\r\n"
       "$5\r\nalpha\r\n"
       "$6\r\nmiddle\r\n");
+}
+
+TEST(CommandDispatcherTest, PingHandlesArgsAndBinaryEcho) {
+  raftkv::EventLoop loop;
+  DiagnosticFixture fixture(&loop);
+  const std::string binary("a\0b\r\n", 5);
+
+  std::vector<RespValue> commands;
+  commands.push_back(Command({"PING"}));
+  commands.push_back(Command({"ping", "hello"}));
+  commands.push_back(Command({"PING", binary}));
+  commands.push_back(Command({"PING", "a", "b"}));
+
+  CommandBatchSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunCommands(&loop, &fixture.dispatcher, std::move(commands),
+                  &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_EQ(summary.responses.size(), 4U);
+  EXPECT_EQ(summary.responses[0], "+PONG\r\n");
+  EXPECT_EQ(summary.responses[1], "$5\r\nhello\r\n");
+  EXPECT_EQ(summary.responses[2], EncodeToString(StringValue(binary)));
+  EXPECT_EQ(summary.responses[3],
+            "-ERR wrong number of arguments for 'PING' command\r\n");
+}
+
+TEST(CommandDispatcherTest, InfoFallsBackToDefaultSections) {
+  raftkv::EventLoop loop;
+  DiagnosticFixture fixture(&loop);
+
+  std::vector<RespValue> commands;
+  commands.push_back(Command({"INFO"}));
+  commands.push_back(Command({"info", "server"}));
+  commands.push_back(Command({"INFO", "CLIENTS"}));
+  commands.push_back(Command({"INFO", "stats"}));
+  commands.push_back(Command({"INFO", "unknown"}));
+  commands.push_back(Command({"INFO", "server", "extra"}));
+
+  CommandBatchSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunCommands(&loop, &fixture.dispatcher, std::move(commands),
+                  &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_EQ(summary.responses.size(), 6U);
+  EXPECT_EQ(summary.responses[0],
+            EncodeToString(StringValue(
+                "# Server\r\nraftproxy_version:0.1.0\r\n"
+                "# Clients\r\nconnected_clients:0\r\n"
+                "# Stats\r\ntotal_commands_processed:0\r\n")));
+  EXPECT_EQ(summary.responses[1],
+            EncodeToString(StringValue(
+                "# Server\r\nraftproxy_version:0.1.0\r\n")));
+  EXPECT_EQ(summary.responses[2],
+            EncodeToString(StringValue(
+                "# Clients\r\nconnected_clients:0\r\n")));
+  EXPECT_EQ(summary.responses[3],
+            EncodeToString(StringValue(
+                "# Stats\r\ntotal_commands_processed:0\r\n")));
+  EXPECT_EQ(summary.responses[4],
+            "-ERR unknown INFO section 'unknown'\r\n");
+  EXPECT_EQ(summary.responses[5],
+            "-ERR wrong number of arguments for 'INFO' command\r\n");
+}
+
+TEST(CommandDispatcherTest, InfoUsesProviderAndFiltersSections) {
+  raftkv::EventLoop loop;
+  DiagnosticFixture fixture(&loop);
+  const std::string info_text =
+      "# Server\r\nraftproxy_version:9.9.9\r\n"
+      "# Clients\r\nconnected_clients:3\r\n"
+      "# Stats\r\ntotal_commands_processed:7\r\n";
+  fixture.dispatcher.SetDiagnosticsProvider(DiagnosticsProvider{
+      [info_text] { return info_text; }, nullptr});
+
+  std::vector<RespValue> commands;
+  commands.push_back(Command({"INFO"}));
+  commands.push_back(Command({"INFO", "all"}));
+  commands.push_back(Command({"INFO", "default"}));
+  commands.push_back(Command({"INFO", "everything"}));
+  commands.push_back(Command({"INFO", "SeRvEr"}));
+  commands.push_back(Command({"INFO", "clients"}));
+  commands.push_back(Command({"INFO", "stats"}));
+
+  CommandBatchSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunCommands(&loop, &fixture.dispatcher, std::move(commands),
+                  &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_EQ(summary.responses.size(), 7U);
+  const std::string full = EncodeToString(StringValue(info_text));
+  EXPECT_EQ(summary.responses[0], full);
+  EXPECT_EQ(summary.responses[1], full);
+  EXPECT_EQ(summary.responses[2], full);
+  EXPECT_EQ(summary.responses[3], full);
+  EXPECT_EQ(summary.responses[4],
+            EncodeToString(StringValue(
+                "# Server\r\nraftproxy_version:9.9.9\r\n")));
+  EXPECT_EQ(summary.responses[5],
+            EncodeToString(StringValue(
+                "# Clients\r\nconnected_clients:3\r\n")));
+  EXPECT_EQ(summary.responses[6],
+            EncodeToString(StringValue(
+                "# Stats\r\ntotal_commands_processed:7\r\n")));
+}
+
+TEST(CommandDispatcherTest, InfoSectionFilterHandlesEdgeCases) {
+  raftkv::EventLoop loop;
+  DiagnosticFixture fixture(&loop);
+  const std::string raw_text =
+      "# Server\nv1\n"
+      "# ServerExtra\nx\n"
+      "# Server\nv2\n"
+      "# Stats\nno_newline_tail";
+  fixture.dispatcher.SetDiagnosticsProvider(DiagnosticsProvider{
+      [raw_text] { return raw_text; }, nullptr});
+
+  std::vector<RespValue> commands;
+  commands.push_back(Command({"INFO", "SERVER"}));
+  commands.push_back(Command({"INFO", "CLIENTS"}));
+  commands.push_back(Command({"INFO", "STATS"}));
+
+  CommandBatchSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunCommands(&loop, &fixture.dispatcher, std::move(commands),
+                  &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_EQ(summary.responses.size(), 3U);
+  EXPECT_EQ(summary.responses[0],
+            EncodeToString(StringValue(
+                "# Server\nv1\n"
+                "# Server\nv2\n")));
+  EXPECT_EQ(summary.responses[1],
+            EncodeToString(StringValue("")));
+  EXPECT_EQ(summary.responses[2],
+            EncodeToString(StringValue(
+                "# Stats\nno_newline_tail")));
+}
+
+TEST(CommandDispatcherTest, InfoAndClientArgsSanitizeInjection) {
+  raftkv::EventLoop loop;
+  DiagnosticFixture fixture(&loop);
+
+  std::vector<RespValue> commands;
+  commands.push_back(Command({"INFO", "bad\r\n# Stats"}));
+  commands.push_back(Command({"CLIENT", "FOO\r\nBAR"}));
+
+  CommandBatchSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunCommands(&loop, &fixture.dispatcher, std::move(commands),
+                  &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_EQ(summary.responses.size(), 2U);
+  EXPECT_EQ(summary.responses[0],
+            "-ERR unknown INFO section 'bad  # Stats'\r\n");
+  EXPECT_EQ(summary.responses[1],
+            "-ERR unknown subcommand 'FOO  BAR' for 'CLIENT'\r\n");
+}
+
+TEST(CommandDispatcherTest, InfoProviderExceptionConvertsToError) {
+  raftkv::EventLoop loop;
+  DiagnosticFixture fixture(&loop);
+  fixture.dispatcher.SetDiagnosticsProvider(DiagnosticsProvider{
+      []() -> std::string {
+        throw std::runtime_error("boom\r\nline");
+      },
+      nullptr});
+
+  std::vector<RespValue> commands;
+  commands.push_back(Command({"INFO"}));
+
+  CommandBatchSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunCommands(&loop, &fixture.dispatcher, std::move(commands),
+                  &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_EQ(summary.responses.size(), 1U);
+  EXPECT_EQ(summary.responses[0],
+            "-ERR command execution failed: boom  line\r\n");
+}
+
+TEST(CommandDispatcherTest, ClientListDelegatesAndValidates) {
+  raftkv::EventLoop loop;
+  DiagnosticFixture fixture(&loop);
+
+  std::vector<RespValue> first_commands;
+  first_commands.push_back(Command({"CLIENT", "LIST"}));
+  first_commands.push_back(Command({"CLIENT"}));
+  first_commands.push_back(Command({"CLIENT", "LIST", "extra"}));
+  first_commands.push_back(Command({"CLIENT", "FOO"}));
+
+  CommandBatchSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunCommands(&loop, &fixture.dispatcher, std::move(first_commands),
+                  &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_EQ(summary.responses.size(), 4U);
+  EXPECT_EQ(summary.responses[0], "$0\r\n\r\n");
+  EXPECT_EQ(summary.responses[1],
+            "-ERR wrong number of arguments for 'CLIENT' command\r\n");
+  EXPECT_EQ(summary.responses[2],
+            "-ERR wrong number of arguments for 'CLIENT LIST' command\r\n");
+  EXPECT_EQ(summary.responses[3],
+            "-ERR unknown subcommand 'FOO' for 'CLIENT'\r\n");
+
+  raftkv::EventLoop second_loop;
+  DiagnosticFixture second_fixture(&second_loop);
+  const std::string client_list = "id=1 name=c1 cmds=2\n";
+  second_fixture.dispatcher.SetDiagnosticsProvider(
+      DiagnosticsProvider{
+          nullptr,
+          [client_list] { return client_list; }});
+
+  std::vector<RespValue> second_commands;
+  second_commands.push_back(Command({"client", "list"}));
+
+  CommandBatchSummary second_summary;
+  bool second_timed_out = false;
+  StartDriver(
+      &second_loop,
+      RunCommands(&second_loop, &second_fixture.dispatcher,
+                  std::move(second_commands), &second_summary),
+      &second_timed_out);
+
+  ASSERT_FALSE(second_timed_out);
+  ASSERT_FALSE(second_summary.exception);
+  ASSERT_EQ(second_summary.responses.size(), 1U);
+  EXPECT_EQ(second_summary.responses[0],
+            EncodeToString(StringValue(client_list)));
+}
+
+TEST(CommandDispatcherTest, ClientListProviderExceptionConvertsToError) {
+  raftkv::EventLoop loop;
+  DiagnosticFixture fixture(&loop);
+  fixture.dispatcher.SetDiagnosticsProvider(DiagnosticsProvider{
+      nullptr,
+      []() -> std::string {
+        throw std::runtime_error("boom\r\nline");
+      }});
+
+  std::vector<RespValue> commands;
+  commands.push_back(Command({"CLIENT", "LIST"}));
+
+  CommandBatchSummary summary;
+  bool timed_out = false;
+  StartDriver(
+      &loop,
+      RunCommands(&loop, &fixture.dispatcher, std::move(commands),
+                  &summary),
+      &timed_out);
+
+  ASSERT_FALSE(timed_out);
+  ASSERT_FALSE(summary.exception);
+  ASSERT_EQ(summary.responses.size(), 1U);
+  EXPECT_EQ(summary.responses[0],
+            "-ERR command execution failed: boom  line\r\n");
 }
 
 TEST(CommandDispatcherTest, RejectsNullBackend) {

@@ -50,6 +50,13 @@ RespValue MakeProtocolError(std::string_view detail) {
   return MakeError("ERR Protocol error: " + SingleLine(detail));
 }
 
+RespValue MakeSimpleString(std::string value) {
+  RespValue response;
+  response.type = RespType::kSimpleString;
+  response.text = std::move(value);
+  return response;
+}
+
 RespValue MakeBulkString(std::string value) {
   RespValue response;
   response.type = RespType::kBulkString;
@@ -81,6 +88,61 @@ RespValue WrongArity(std::string_view command_name) {
       SingleLine(command_name) + "' command");
 }
 
+constexpr std::string_view kDefaultServerInfo =
+    "# Server\r\nraftproxy_version:0.1.0\r\n";
+constexpr std::string_view kDefaultClientsInfo =
+    "# Clients\r\nconnected_clients:0\r\n";
+constexpr std::string_view kDefaultStatsInfo =
+    "# Stats\r\ntotal_commands_processed:0\r\n";
+
+std::string DefaultInfoSection(std::string_view section) {
+  if (section == "SERVER") {
+    return std::string(kDefaultServerInfo);
+  }
+  if (section == "CLIENTS") {
+    return std::string(kDefaultClientsInfo);
+  }
+  if (section == "STATS") {
+    return std::string(kDefaultStatsInfo);
+  }
+  return std::string(kDefaultServerInfo) +
+         std::string(kDefaultClientsInfo) +
+         std::string(kDefaultStatsInfo);
+}
+
+// 从完整 INFO 文本中提取指定 "# <Section>" 段落。
+std::string FilterInfoSection(const std::string& info,
+                              std::string_view section) {
+  const std::string target = "# " + UpperAscii(section);
+  std::string result;
+  bool matching = false;
+  std::size_t start = 0;
+  while (start < info.size()) {
+    std::size_t end = info.find('\n', start);
+    const bool has_newline = end != std::string::npos;
+    if (!has_newline) {
+      end = info.size();
+    }
+    const std::string_view line(info.data() + start, end - start);
+    std::string trimmed(line);
+    while (!trimmed.empty() &&
+           (trimmed.back() == '\r' || trimmed.back() == ' ')) {
+      trimmed.pop_back();
+    }
+    if (!trimmed.empty() && trimmed.front() == '#') {
+      matching = UpperAscii(trimmed) == target;
+    }
+    if (matching) {
+      result.append(line.data(), line.size());
+      if (has_newline) {
+        result.push_back('\n');
+      }
+    }
+    start = end + 1;
+  }
+  return result;
+}
+
 }  // namespace
 
 CommandDispatcher::CommandDispatcher(KvBackendClient* backend)
@@ -88,6 +150,11 @@ CommandDispatcher::CommandDispatcher(KvBackendClient* backend)
   if (backend_ == nullptr) {
     throw std::invalid_argument("CommandDispatcher 的后端不能为空");
   }
+}
+
+void CommandDispatcher::SetDiagnosticsProvider(
+    DiagnosticsProvider provider) {
+  diagnostics_ = std::move(provider);
 }
 
 Task<RespValue> CommandDispatcher::Execute(
@@ -212,6 +279,66 @@ Task<RespValue> CommandDispatcher::Execute(
       co_return co_await scatter_gather_.ExecuteScan(
           command.elements[1].text, command.elements[2].text,
           parsed_limit);
+    }
+
+    if (command_name == "PING") {
+      if (command.elements.size() == 1) {
+        co_return MakeSimpleString("PONG");
+      }
+      if (command.elements.size() == 2) {
+        // 带参时以 BulkString 原样回显，保持二进制安全。
+        co_return MakeBulkString(command.elements[1].text);
+      }
+      co_return WrongArity(command_name);
+    }
+
+    if (command_name == "INFO") {
+      if (command.elements.size() > 2) {
+        co_return WrongArity(command_name);
+      }
+      std::string section = "ALL";
+      if (command.elements.size() == 2) {
+        section = UpperAscii(command.elements[1].text);
+        if (section != "DEFAULT" && section != "ALL" &&
+            section != "SERVER" && section != "CLIENTS" &&
+            section != "STATS" && section != "EVERYTHING") {
+          co_return MakeRedisError(
+              "unknown INFO section '" +
+              SingleLine(command.elements[1].text) + "'");
+        }
+      }
+      const bool single_section = section == "SERVER" ||
+                                  section == "CLIENTS" ||
+                                  section == "STATS";
+      if (diagnostics_.info_provider) {
+        std::string info = diagnostics_.info_provider();
+        if (single_section) {
+          info = FilterInfoSection(info, section);
+        }
+        co_return MakeBulkString(std::move(info));
+      }
+      co_return MakeBulkString(
+          DefaultInfoSection(single_section ? section : "ALL"));
+    }
+
+    if (command_name == "CLIENT") {
+      if (command.elements.size() < 2) {
+        co_return WrongArity(command_name);
+      }
+      const std::string subcommand =
+          UpperAscii(command.elements[1].text);
+      if (subcommand == "LIST") {
+        if (command.elements.size() != 2) {
+          co_return WrongArity("CLIENT LIST");
+        }
+        co_return MakeBulkString(
+            diagnostics_.client_list_provider
+                ? diagnostics_.client_list_provider()
+                : std::string());
+      }
+      co_return MakeRedisError(
+          "unknown subcommand '" +
+          SingleLine(command.elements[1].text) + "' for 'CLIENT'");
     }
 
     co_return MakeRedisError(

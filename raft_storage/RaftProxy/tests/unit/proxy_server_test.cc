@@ -15,6 +15,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "raftkv/net/event_loop.h"
 #include "raftproxy/server/proxy_server.h"
@@ -181,6 +182,7 @@ class RunningProxy {
   std::size_t Created() const {
     return created->load(std::memory_order_relaxed);
   }
+  ProxyServer* Server() const { return server.get(); }
 
   ~RunningProxy() { Stop(); }
 
@@ -239,6 +241,73 @@ TEST(ProxyServerTest, CreatesIndependentSessionPerConnection) {
   EXPECT_EQ(proxy.Created(), 2U);
   ::close(first);
   ::close(second);
+  proxy.Stop();
+}
+
+TEST(ProxyServerTest, ReportsClientSummariesAndStats) {
+  TokenBucketRateLimiter limiter(100, 0.0);
+  RunningProxy proxy(&limiter);
+  ASSERT_TRUE(proxy.Start());
+  ProxyServer* server = proxy.Server();
+
+  const std::string command = "*1\r\n$2\r\nID\r\n";
+  const int first = ConnectTo(proxy.Port());
+  ASSERT_GE(first, 0);
+  ASSERT_TRUE(WriteAll(first, command + command));
+  const std::string first_expected =
+      "$1\r\n1\r\n$1\r\n1\r\n";
+  EXPECT_EQ(
+      ReadBytes(first, first_expected.size()), first_expected);
+
+  const int second = ConnectTo(proxy.Port());
+  ASSERT_GE(second, 0);
+  ASSERT_TRUE(WriteAll(second, command));
+  const std::string second_expected = "$1\r\n2\r\n";
+  EXPECT_EQ(
+      ReadBytes(second, second_expected.size()), second_expected);
+
+  const std::vector<ClientSessionSummary> summaries =
+      server->GetClientSummaries();
+  ASSERT_EQ(summaries.size(), 2U);
+  EXPECT_LT(summaries[0].id, summaries[1].id);
+  EXPECT_EQ(summaries[0].id, 1U);
+  EXPECT_EQ(summaries[1].id, 2U);
+  EXPECT_FALSE(summaries[0].name.empty());
+  EXPECT_FALSE(summaries[1].name.empty());
+  EXPECT_EQ(summaries[0].commands_processed, 2U);
+  EXPECT_EQ(summaries[1].commands_processed, 1U);
+
+  std::string expected_client_list;
+  for (const ClientSessionSummary& summary : summaries) {
+    expected_client_list +=
+        "id=" + std::to_string(summary.id) +
+        " name=" + summary.name +
+        " cmds=" + std::to_string(summary.commands_processed) + "\n";
+  }
+  EXPECT_EQ(server->FormatClientList(), expected_client_list);
+  EXPECT_EQ(
+      server->FormatInfo(),
+      "# Server\r\nraftproxy_version:0.1.0\r\n"
+      "# Clients\r\nconnected_clients:2\r\n"
+      "# Stats\r\ntotal_commands_processed:3\r\n");
+
+  ::close(first);
+  ::close(second);
+
+  // 等待服务端将断开的连接从会话表移除。
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!server->GetClientSummaries().empty() &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_TRUE(server->GetClientSummaries().empty());
+  EXPECT_TRUE(server->FormatClientList().empty());
+  EXPECT_EQ(
+      server->FormatInfo(),
+      "# Server\r\nraftproxy_version:0.1.0\r\n"
+      "# Clients\r\nconnected_clients:0\r\n"
+      "# Stats\r\ntotal_commands_processed:3\r\n");
   proxy.Stop();
 }
 
