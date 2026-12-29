@@ -1,6 +1,6 @@
 # TradeEngine 版本更新记录（CHANGELOG）
 
-本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **25 个演进批次**（合计 **416 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34`、Batch 21 之后的文档提交 `87a587d`、Batch 22 之后的文档提交 `7de09ca` 以及 Batch 23 与 Batch 24 之间的 `common_ds::DoubleBuffer` 内存序修复提交 `60af07b`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）、事件驱动量化回测引擎（`trade_engine/BacktestEngine`）、策略 SDK 与 Avellaneda-Stoikov 做市引擎（`trade_engine/MarketMaker`）、保证金、实时风险度与多资产清算引擎（`trade_engine/MarginClearing`）以及旁路异常交易监控与合规审计引擎（`trade_engine/Surveillance`）的完整历程。
+本文档按功能实现脉络将仓库自首个提交（`a26864d`，2026-11-24）至当前的核心演进划分为 **26 个演进批次**（合计 **438 个批次内 commit**；另含 Batch 12 与 Batch 13 之间的 3 个文档/目录重构提交 `04bdef7`、`84dd0db`、`7fd172a`、Batch 14 与 Batch 15 之间的文档提交 `ca8471a`、Batch 15 之后的文档/审查修复提交 `d59685b`、`909bb61`、Batch 16 与 Batch 17 之间的收尾/规划文档提交 `a59c0bf`、`7937d87`、Batch 17 与 Batch 18 之间的文档提交 `50d88a2`、Batch 20 之后的文档提交 `c9d1a34`、Batch 21 之后的文档提交 `87a587d`、Batch 22 之后的文档提交 `7de09ca` 以及 Batch 23 与 Batch 24 之间的 `common_ds::DoubleBuffer` 内存序修复提交 `60af07b`），用于追踪整个交易系统从分布式存储底座到核心交易引擎、V2 架构演进、全链路可观测性接入、通用 Reactor 网络库（`common/net`）、轻量级 C++20 协程库（`common/coro`）、分层内存分配器（`common/tcmalloc_lite`）、三者向主体模块的可选接入与基准对比（`refine/20261225`）、零依赖原生 Linux 异步 I/O 引擎（`common/io_uring`）、零拷贝 SBE 二进制编解码库（`common/sbe`）、纳秒级无锁 Flight Recorder 与链路追踪库（`common/tracing`）、协程化异步 RPC 框架（`common/rpc`）、算法交易与智能拆单引擎（`trade_engine/AlgoEngine`）、事件驱动量化回测引擎（`trade_engine/BacktestEngine`）、策略 SDK 与 Avellaneda-Stoikov 做市引擎（`trade_engine/MarketMaker`）、保证金、实时风险度与多资产清算引擎（`trade_engine/MarginClearing`）、旁路异常交易监控与合规审计引擎（`trade_engine/Surveillance`）以及 `RaftKV` 时序存储与压缩增强（`refine/20261225_raftkv_ts`）的完整历程。
 
 ## 演进路线总览
 
@@ -30,6 +30,7 @@ flowchart LR
     B22 --> B23["Batch 23: trade_engine/MarketMaker\n策略 SDK 与做市引擎 (17)"]
     B23 --> B24["Batch 24: trade_engine/MarginClearing\n保证金与多资产清算引擎 (17)"]
     B24 --> B25["Batch 25: trade_engine/Surveillance\n旁路监控与合规审计引擎 (17)"]
+    B25 --> B26["Batch 26: RaftKV\n时序存储与压缩增强 (22)"]
 ```
 
 | 批次 | 主题 | 时间范围 | Commit 数 | 范围（起 → 止） |
@@ -59,7 +60,8 @@ flowchart LR
 | **Batch 23** | `trade_engine/MarketMaker`（策略 SDK 与 Avellaneda-Stoikov 做市引擎，F0.1–F4.3 + P2 收尾） | 2026-12-27 | 17 | `e58b9a9` → `a535ce0` |
 | **Batch 24** | `trade_engine/MarginClearing`（保证金、实时风险度与多资产清算引擎，F0.1–F4.3） | 2026-12-27 | 17 | `f9a6c60` → `a2bf0eb` |
 | **Batch 25** | `trade_engine/Surveillance`（旁路异常交易监控与合规审计引擎，F0.1–F4.2 + P2 清理） | 2026-12-27 | 17 | `f5c13e8` → `08ee5c6` |
-| **合计** | — | 2026-11-24 ~ 2026-12-27 | **416** | `a26864d` → `08ee5c6` |
+| **Batch 26** | `raft_storage/RaftKV`（时序存储与压缩增强，`refine/20261225_raftkv_ts`，F0.1–F4.2） | 2026-12-29 | 22 | `56a7dec` → `69710c0` |
+| **合计** | — | 2026-11-24 ~ 2026-12-29 | **438** | `a26864d` → `69710c0` |
 
 ---
 
@@ -916,3 +918,48 @@ flowchart LR
 - **全量单元测试**：`trade_engine/Surveillance/build/debug`（`-Wall -Wextra -Wpedantic -Werror` 零警告）**223/223 测试通过**。
 - **6 类操纵剧本 + 100k 真实良性噪声准确率（F4.1）**：检出率 **100%（6/6，隔离与时间交错混合均命中）**，误报 **0 / 100,000（0.000%）**；噪声流实测覆盖全部 6 类检测器前置门槛（`orders_ge_1000=462`、`orders_ge_500=906`、`bidirectional_pairs=2,412`、`max_orders_per_10s=79`、`max_cancel_ratio_10s=0.73`、`max_mid_swing_bps=494.7`、`auction_events=2,598`）。
 - **单核吞吐与零反压基准（F4.2，1,000,000 事件 + 50,000 预热）**：**953,623 events/sec**（≥ 300k 目标的 **3.18×**），单事件延迟 P50 **631 ns**、P95 **4,513 ns**、P99 **6,534 ns**、P99.9 **11,338 ns**，主动上下文切换 **0**；SPSC 环（容量 `65,536`）回绕测试 `0` 阻塞等待、平均发布 **11.88 ns**。
+
+---
+
+## Batch 26：`raft_storage/RaftKV` — 时序存储与压缩增强（`refine/20261225_raftkv_ts`）（22 commits）
+
+严格限定在既有 `raft_storage/RaftKV`（**C++17**）内部演进，遵守 **零 C++20 污染、完整保留既有 `raftkv::Crc32()`（ISO-HDLC）不变、向后兼容 v1 SSTable/MANIFEST/Snapshot、防 TTL 幽灵复活** 约束，完成 Phase 0–4 全部 16 个特性并全量通过 Debug / ASan+UBSan / TSan 回归（详见 [raftkv_ts_technical_design.md](refine/20261225_raftkv_ts/raftkv_ts_technical_design.md) 与 [raftkv_ts_feature_record.md](refine/20261225_raftkv_ts/raftkv_ts_feature_record.md)）。
+
+### Phase 0 — 基础编码、独立 `Crc32c` 与自包含 `MiniLz4`（4 commits）
+- `56a7dec` (2026-12-29) `feat(raftkv_ts): implement F0.1 TsKeyCodec with big-endian order-preserving layout`
+- `a485b83` (2026-12-29) `feat(raftkv_ts): implement F0.2 independent Crc32c and BlockCodec interface`
+- `1cbcc8d` (2026-12-29) `feat(raftkv_ts): implement F0.3 self-contained MiniLz4 block compressor`
+- `08dd23a` (2026-12-29) `docs(raftkv_ts): mark Phase 0 features F0.1-F0.3 completed`
+
+### Phase 1 — 列式压缩编码与 SSTable v2 磁盘格式（5 commits）
+- `e66d884` (2026-12-29) `feat(raftkv_ts): implement F1.1 BitWriter/BitReader and UB-free DeltaOfDelta codec`
+- `46045ce` (2026-12-29) `feat(raftkv_ts): implement F1.2 Gorilla double/int64 bit-exact codecs`
+- `42918e9` (2026-12-29) `feat(raftkv_ts): implement F1.3 columnar TsBlockBuilder and TsBlockReader`
+- `2072136` (2026-12-29) `feat(raftkv_ts): implement F1.4 SSTable v2 with 72B footer, compression header, and v1 compat`
+- `e95bc23` (2026-12-29) `docs(raftkv_ts): mark Phase 1 features F1.1-F1.4 completed`
+
+### Phase 2 — MANIFEST v2、范围剪枝、防复活 TTL 与 `Scan` 快照减锁（6 commits，`qodercn` + `Gemini Helium (High)` 双重审查）
+- `6f12436` (2026-12-29) `feat(raftkv_ts): implement F2.1 MANIFEST v2 with SSTableTimeMeta and v1 compat`
+- `86e2f6a` (2026-12-29) `feat(raftkv_ts): implement F2.2 key-range and single-symbol time pruning`
+- `63d34f9` (2026-12-29) `feat(raftkv_ts): implement F2.3 deterministic ghost-resurrection-proof TTL eviction`
+- `91f3a43` (2026-12-29) `feat(raftkv_ts): implement F2.4 hot/cold tier marking and targeted compaction compression`
+- `195f6ee` (2026-12-29) `feat(raftkv_ts): implement F2.5 lock-reduced Scan snapshot with max_sequence filtering`
+- `7491de5` (2026-12-29) `docs(raftkv_ts): mark Phase 2 features F2.1-F2.5 completed`
+
+### Phase 3 — 流式 Snapshot v2 与纯存储微基准（3 commits，`qodercn` + `Gemini Helium (High)` 双重审查）
+- `16fcc96` (2026-12-29) `feat(raftkv_ts): implement F3.1 streaming snapshot_bundle v2 with MiniLz4 and v1 compat`
+- `4c5c92b` (2026-12-29) `feat(raftkv_ts): implement F3.2 pure storage micro-benchmark ts_storage_bench`
+- `9920e52` (2026-12-29) `docs(raftkv_ts): mark Phase 3 features F3.1-F3.2 completed`
+
+### Phase 4 — 对比验收、损坏注入与全量 C++17 Sanitizer 回归（4 commits，`qodercn` + `Gemini Helium (High)` 双重审查）
+- `38a9773` (2026-12-29) `test(raftkv_ts): implement F4.1 FeedHub compression and pruned-scan compare test`
+- `02d9cdb` (2026-12-29) `test(raftkv_ts): implement F4.2 corruption injection and mixed upgrade test suite`
+- `ae4570a` (2026-12-29) `fix(raftkv_ts): copy SSTableTimeMeta by value in ts_compare_test and enable TSan launcher for config_file_test`
+- `69710c0` (2026-12-29) `docs(raftkv_ts): mark Phase 4 features F4.1-F4.2 completed`
+
+### 验证与基准摘要（`ts_storage_bench` Release `-O3` & 全量回归）
+
+- **全量 C++17 回归**：Debug（`build/raftkv-dev`）**397/397 通过**（40.21s）；ASan+UBSan（`build/raftkv-asan`）**0 警告**，修复 `ts_compare_test.cc` UAF 后全量通过；TSan（`build/raftkv-tsan`）**0 警告、397/397 通过**（67.59s，零 data race）。
+- **压缩对比（50,000 Ticks，4KB Block，raw `2,750,000 B`）**：`v1_none` `3,319,582 B`（`66.39 B/tick`，`1,189,880 ticks/s`）→ `v2_lz4` `2,221,175 B`（`44.42 B/tick`，**1.495× vs v1**，`1,122,065 ticks/s`）→ `v2_columnar` `1,251,192 B`（`25.02 B/tick`，**2.653× vs v1** / **2.198× vs raw**，`636,404 ticks/s`）；模拟 `FeedHub` JSON 对比（8,000 Ticks，`ts_compare_test`）**`10.34× vs raw text`** / **`4.25× vs binary v1`**。
+- **冷热分层 & 流式快照**：Compaction 热 L0 → 冷 L1 测试压缩比 **80,279 B → 9,323 B（节省 88.4%）**；256KB 重复快照 `snapshot_bundle` v2 压缩 **262,254 B → 1,242 B（~211×）**，固定 64KB 流式缓冲 + `.tmp` 原子 `rename`。
+- **剪枝扫描（8 个 v2 SSTable，200 次查询）**：窄窗单标的 **`2,512.21 QPS`**（avg `391` 行，P50 `348 µs` / P99 `634 µs`，`scanned=200` / `key_pruned=800` / `time_pruned=600`，每次仅读 1 文件）vs 宽窗全量 **`19.99 QPS`**（avg `50,000` 行，P50 `47.5 ms` / P99 `52.9 ms`，`scanned=1,600`）。

@@ -188,6 +188,16 @@ raft_storage/  ◄──  trade_engine/
 
 ---
 
+### `raft_storage/RaftKV/` 时序存储与压缩增强（`refine/20261225_raftkv_ts`）
+
+在既有 **C++17 `RaftKV`** 内部完成 Phase 0–4（`F0.1`–`F4.2`）全部 16 个特性（零 C++20 污染、完整保留 `Crc32()` 不变、兼容 v1 SSTable/MANIFEST/Snapshot，详见 [raftkv_ts_technical_design.md](refine/20261225_raftkv_ts/raftkv_ts_technical_design.md) 与 [raftkv_ts_feature_record.md](refine/20261225_raftkv_ts/raftkv_ts_feature_record.md)）：
+
+- **编码、压缩与 SSTable v2（Phase 0–1）**：大端保序 `TsKeyCodec`、独立 Castagnoli `Crc32c()`/`Crc32cExtend()`、自包含 `MiniLz4`、UB-free `DeltaOfDelta` 与位模式精确 `Gorilla`、列式 `TsBlockBuilder`/`TsBlockReader`（含 `kDeletion`/非 Tick 安全回退）、以及 72B Footer + 5B 压缩头 + 8B Trailer 的 SSTable v2（无缝兼容读取 v1 48B Footer）。
+- **MANIFEST v2、剪枝、防复活 TTL、分层与快照扫描（Phase 2）**：`kManifestFormatVersion = 2`（持久化时间/标的/`tier`/`ttl_watermark_ns`，只读 `ValidateDirectory()`，v1 恢复时原子升级）、`Get`/`Scan` Key 范围与单 symbol 时间剪枝、零 `wall_clock` 不动点闭包防幽灵复活 TTL 整表淘汰、冷热分层定向 Compaction 重压缩（`tier=0` 低延迟 `kNone` → `tier=1` `kMiniLz4`/`kTsColumnar`），以及基于 `shared_lock` 快照与 `MergingIterator` `max_sequence` 过滤的无撕裂减锁 `Scan()`。
+- **流式 Snapshot v2、基准与回归（Phase 3–4）**：`RFTSNP01` v2（固定 64KB 缓冲流式 `Crc32cExtend` + 可选分块 `MiniLz4` + 单遍 `.tmp` 暂存原子 `rename`，兼容 v1）、纯存储微基准 `ts_storage_bench`（Release `-O3` 下 `v2_columnar` **25.02 B/tick，2.653× vs v1**；窄窗单标的扫描 **`2,512.21 QPS`**、仅读 1/8 文件）、模拟 `FeedHub` 对比测试 `ts_compare_test`（**10.34× vs raw text**）与损坏注入测试 `ts_corruption_test`；**Debug / ASan+UBSan / TSan** 全量 **397/397 测试零警告通过**。
+
+---
+
 ## 十一、后续添加新功能 / 新模块应放在哪里
 
 | 需求类型 | 放置位置 | 说明 |
@@ -342,6 +352,15 @@ ctest --preset debug
 cmake --preset debug -B build/with_common \
   -DBUILD_NET=ON -DBUILD_CORO=ON -DBUILD_TCMALLOC_LITE=ON
 cmake --build build/with_common --target te_net te_coro te_tcmalloc_lite --parallel
+
+# 16. 构建并测试 RaftKV（含时序存储与压缩增强 raftkv_ts，支持 ENABLE_ASAN / ENABLE_TSAN）
+cmake -S raft_storage/RaftKV -B build/raftkv-dev -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/raftkv-dev --parallel
+ctest --test-dir build/raftkv-dev --output-on-failure
+# Release -O3 纯存储微基准：
+# cmake -S raft_storage/RaftKV -B build/raftkv-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+# cmake --build build/raftkv-release --target ts_storage_bench
+# ./build/raftkv-release/ts_storage_bench
 ```
 
 各子模块也可直接指定 `-S <layer>/<module>` 独立配置和运行其单元测试（如 `-S raft_storage/RaftKV`、`-S trade_engine/MatchEngine` 等）。
