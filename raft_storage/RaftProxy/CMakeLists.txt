@@ -1103,3 +1103,52 @@ if(RAFTPROXY_ENABLE_FULL_CLUSTER_TEST)
     )
   endif()
 endif()
+
+if(RAFTPROXY_ENABLE_ADMIN_HTTP)
+  add_library(raftproxy_admin_endpoints STATIC
+    src/admin/admin_endpoints.cc
+  )
+  target_include_directories(raftproxy_admin_endpoints PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  )
+  target_link_libraries(raftproxy_admin_endpoints PUBLIC
+    raftproxy_options
+    raftproxy_admin
+  )
+  target_link_libraries(raftproxy_admin_endpoints PRIVATE
+    raftproxy_route
+    raftproxy_region_cache
+    raftproxy_storage_client
+    raftproxy_txn
+  )
+
+  add_executable(admin_endpoints_test
+    tests/unit/admin_endpoints_test.cc
+  )
+  target_link_libraries(admin_endpoints_test PRIVATE
+    raftproxy_admin_endpoints
+    raftproxy_route
+    raftproxy_region_cache
+    raftproxy_storage_client
+    raftproxy_txn
+    raftproxy_coro
+    te::net
+    GTest::gtest_main
+  )
+
+  if(RAFTPROXY_TSAN_TEST_LAUNCHER)
+    set_property(TARGET admin_endpoints_test PROPERTY
+      CROSSCOMPILING_EMULATOR "${RAFTPROXY_TSAN_TEST_LAUNCHER}"
+    )
+  endif()
+
+  add_test(NAME admin_endpoints_test COMMAND admin_endpoints_test)
+  set_tests_properties(admin_endpoints_test PROPERTIES TIMEOUT 60)
+
+  if(ENABLE_TSAN)
+    set_tests_properties(admin_endpoints_test PROPERTIES
+      ENVIRONMENT
+        "TSAN_OPTIONS=suppressions=${RAFTPROXY_TSAN_SUPPRESSIONS}"
+    )
+  endif()
+endif()

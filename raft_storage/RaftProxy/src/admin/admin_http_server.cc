@@ -14,6 +14,7 @@
 #include <cstring>
 #include <exception>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -124,8 +125,48 @@ class AdminHttpServer::Impl {
         !handler) {
       return false;
     }
-    auto& methods = routes_[path];
-    return methods.emplace(method, std::move(handler)).second;
+    auto [path_it, created] = routes_.try_emplace(std::move(path));
+    try {
+      return path_it->second.emplace(std::move(method), std::move(handler))
+          .second;
+    } catch (...) {
+      if (created) {
+        routes_.erase(path_it);
+      }
+      throw;
+    }
+  }
+
+  // 原子批量注册：先完整校验参数与冲突，全部通过后才写入路由表。
+  bool RegisterRoutes(std::vector<RouteDefinition> routes) {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (state_ != State::kInit) {
+      return false;
+    }
+    std::set<std::pair<std::string_view, std::string_view>> seen;
+    for (const RouteDefinition& route : routes) {
+      if (route.path.empty() || route.path.front() != '/' ||
+          !IsSupportedMethod(route.method) || !route.handler) {
+        return false;
+      }
+      // 同批次内重复 (path, method) 视为冲突。
+      if (!seen.emplace(route.path, route.method).second) {
+        return false;
+      }
+      const auto path_it = routes_.find(route.path);
+      if (path_it != routes_.end() &&
+          path_it->second.find(route.method) != path_it->second.end()) {
+        return false;
+      }
+    }
+    // 先在副本上提交，swap 为 noexcept，保证强异常安全。
+    auto staged = routes_;
+    for (RouteDefinition& route : routes) {
+      auto& methods = staged[std::move(route.path)];
+      methods.emplace(std::move(route.method), std::move(route.handler));
+    }
+    routes_.swap(staged);
+    return true;
   }
 
   bool Start(std::string* error_message) {
@@ -412,6 +453,10 @@ bool AdminHttpServer::RegisterRoute(std::string path, std::string method,
                                     RouteHandler handler) {
   return impl_->RegisterRoute(std::move(path), std::move(method),
                               std::move(handler));
+}
+
+bool AdminHttpServer::RegisterRoutes(std::vector<RouteDefinition> routes) {
+  return impl_->RegisterRoutes(std::move(routes));
 }
 
 bool AdminHttpServer::RegisterGetRoute(std::string path, RouteHandler handler) {

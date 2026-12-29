@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #if RAFTPROXY_ENABLE_ADMIN_HTTP
 
@@ -48,6 +49,13 @@ class AdminHttpServer {
   using RouteHandler =
       std::function<AdminHttpResponse(const AdminHttpRequest&)>;
 
+  // 单条路由定义，用于原子批量注册。
+  struct RouteDefinition {
+    std::string path;
+    std::string method;
+    RouteHandler handler;
+  };
+
   explicit AdminHttpServer(AdminHttpServerOptions options = {});
   ~AdminHttpServer();
 
@@ -59,6 +67,8 @@ class AdminHttpServer {
   // 禁止在任意 admin loop / IO worker 线程中调用 Stop()。
   bool RegisterRoute(std::string path, std::string method,
                      RouteHandler handler);
+  // 原子注册一组路由；全部校验通过且无冲突才生效，否则不改动已有路由表并返回 false。
+  bool RegisterRoutes(std::vector<RouteDefinition> routes);
   // 注册 GET 路由的便捷方法。
   bool RegisterGetRoute(std::string path, RouteHandler handler);
 
