@@ -1131,6 +1131,11 @@ target_link_libraries(proxy_config_test PRIVATE
   raftproxy_server
   GTest::gtest_main
 )
+if(RAFTPROXY_TSAN_TEST_LAUNCHER)
+  set_property(TARGET proxy_config_test PROPERTY
+    CROSSCOMPILING_EMULATOR "${RAFTPROXY_TSAN_TEST_LAUNCHER}"
+  )
+endif()
 add_test(NAME proxy_config_test COMMAND proxy_config_test)
 set_tests_properties(proxy_config_test PROPERTIES TIMEOUT 30)
 
