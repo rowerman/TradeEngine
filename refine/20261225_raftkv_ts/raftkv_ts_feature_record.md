@@ -2,7 +2,7 @@
 
 本清单将 `refine/20261225_raftkv_ts` 拆分为 **5 个阶段（Phase 0–4）、16 个细粒度 Feature**，严格限定在既有 **`raft_storage/RaftKV`（C++17）** 内部演进，遵守 **零 C++20 污染、保留 `Crc32()` 不变、兼容 v1 SSTable/MANIFEST/Snapshot、防 TTL 幽灵复活** 约束。
 
-> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0（F0.1–F0.3）、Phase 1（F1.1–F1.4）、Phase 2（F2.1–F2.5）与 Phase 3（F3.1–F3.2）已完成并通过审查提交**，Phase 4 待开发。
+> **状态说明**：已完成首轮 `Gemini Helium (High)` 审查并按全部 P0/P1/P2 意见重构；**Phase 0–4（F0.1–F4.2，共 16 个 Feature）已全部完成并通过审查与 C++17 Debug / ASan+UBSan / TSan 全量回归提交**。
 
 ---
 
@@ -108,13 +108,13 @@
 
 ## Phase 4：对比验收、故障注入与全量回归
 
-### [ ] F4.1 行情压缩率与剪枝扫描对比测试
+### [x] F4.1 行情压缩率与剪枝扫描对比测试（commit `38a9773`, fix `ae4570a`）
 
 - **目标**：对比模拟 `FeedHub` 原始 KV 与 `TsKeyCodec` + `TsColumnar` 存储占用与扫描延迟。
 - **文件位置**：`raft_storage/RaftKV/tests/ts_compare_test.cc`
 - **测试验收**：定量验证压缩比与剪枝后文件读取数下降。
 
-### [ ] F4.2 损坏注入、混合升级与全量 C++17 Sanitizer 回归
+### [x] F4.2 损坏注入、混合升级与全量 C++17 Sanitizer 回归（commit `02d9cdb`, fix `ae4570a`）
 
 - **目标**：注入 v2 块/Footer/MANIFEST/压缩快照单比特翻转与截断 + 超大 `uncompressed_size` 解压炸弹；跑通全部既有 `RaftKV` 与新增测试。
 - **文件位置**：`raft_storage/RaftKV/tests/ts_corruption_test.cc`
